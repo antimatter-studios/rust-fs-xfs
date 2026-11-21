@@ -2,7 +2,7 @@
 
 use super::evidence::{finding, Damage, DamageKind, Extent, Integrity, Severity, WalkEnd};
 use crate::bmbt;
-use crate::endian::{be16, be64, le32, uuid_at};
+use crate::endian::{be16, be32, be64, le32, uuid_at};
 use crate::extent::{Extent as Record, EXTENT_RECORD_SIZE};
 use crate::inode::{offsets, Format, Inode, XFS_DINODE_MAGIC};
 use crate::superblock::{crc32c_with_zeroed_crc, Superblock};
@@ -285,6 +285,15 @@ pub fn walk_extents(
     sb: &Superblock,
     candidate: &InodeCandidate,
 ) -> ExtentMap {
+    walk_extents_inner(device, sb, candidate, false)
+}
+
+fn walk_extents_inner(
+    device: &dyn BlockRead,
+    sb: &Superblock,
+    candidate: &InodeCandidate,
+    symlink_storage: bool,
+) -> ExtentMap {
     let structure = format!("inode {}", candidate.ino);
     let mut map = ExtentMap {
         extents: Vec::new(),
@@ -405,8 +414,132 @@ pub fn walk_extents(
         // file data.
         _ => Vec::new(),
     };
-    place(sb, records, inode.size, &structure, candidate, &mut map);
+    let size = if symlink_storage && sb.is_v5() && inode.is_symlink() {
+        let block = u64::from(sb.blocksize);
+        inode.size.saturating_add(block).div_ceil(block) * block
+    } else {
+        inode.size
+    };
+    place(sb, records, size, &structure, candidate, &mut map);
     map
+}
+
+/// A recovered symlink target, its verified source ranges and any damage.
+#[derive(Clone, Debug)]
+pub struct SymlinkTarget {
+    pub bytes: Vec<u8>,
+    pub extents: Vec<FileExtent>,
+    pub damage: Vec<Damage>,
+    pub end: WalkEnd,
+}
+
+/// Recover a symlink without exposing remote metadata as target bytes.
+pub fn read_symlink_target(
+    device: &dyn BlockRead,
+    sb: &Superblock,
+    candidate: &InodeCandidate,
+) -> SymlinkTarget {
+    use crate::format::symlink::{self as sym, offsets as at};
+
+    let map = walk_extents_inner(device, sb, candidate, true);
+    let mut result = SymlinkTarget {
+        bytes: Vec::new(),
+        extents: Vec::new(),
+        damage: map.damage.clone(),
+        end: map.end,
+    };
+    let Some(inode) = candidate.inode.as_ref() else {
+        return result;
+    };
+    if !inode.is_symlink() || inode.size > sym::XFS_SYMLINK_MAXLEN as u64 {
+        result.end = WalkEnd::Broken;
+        result.damage.push(finding(
+            DamageKind::Malformed,
+            Severity::Error,
+            candidate.location,
+            format!("inode {} symlink", candidate.ino),
+            "not a symlink or target exceeds the XFS limit",
+        ));
+        return result;
+    }
+    let pieces = match map.inline {
+        Some(location) => vec![FileExtent {
+            file_offset: 0,
+            location,
+            unwritten: false,
+        }],
+        None => map.extents,
+    };
+    let mut next_storage_offset = 0;
+    for piece in pieces {
+        if result.bytes.len() >= inode.size as usize {
+            break;
+        }
+        let location = piece.location;
+        let mut buf = vec![0; location.length as usize];
+        let mut problem = None;
+        if piece.unwritten || piece.file_offset != next_storage_offset {
+            problem = Some((DamageKind::Broken, "missing or unwritten target storage"));
+        } else if device.read_at(location.offset, &mut buf).is_err() {
+            problem = Some((DamageKind::Unreadable, "cannot read target storage"));
+        }
+        let mut start = 0;
+        let mut length = buf.len();
+        if problem.is_none() && sb.is_v5() && map.inline.is_none() {
+            start = sym::XFS_SYMLINK_HDR_SIZE;
+            if buf.len() < start || be32(&buf, at::MAGIC) != sym::XFS_SYMLINK_MAGIC {
+                problem = Some((DamageKind::Signature, "invalid symlink header magic"));
+            } else if be64(&buf, at::OWNER) != candidate.ino
+                || be32(&buf, at::OFFSET) as usize != result.bytes.len()
+            {
+                problem = Some((
+                    DamageKind::Mismatch,
+                    "invalid symlink header owner or offset",
+                ));
+            } else if crc32c_with_zeroed_crc(&buf, at::CRC) != le32(&buf, at::CRC) {
+                problem = Some((DamageKind::Checksum, "invalid symlink checksum"));
+            } else {
+                length = be32(&buf, at::BYTES) as usize;
+                if length == 0
+                    || length > buf.len() - start
+                    || length > inode.size as usize - result.bytes.len()
+                {
+                    problem = Some((DamageKind::Malformed, "invalid symlink header byte count"));
+                }
+            }
+        } else if problem.is_none() {
+            length = length.min(inode.size as usize - result.bytes.len());
+        }
+        if let Some((kind, detail)) = problem {
+            result.damage.push(finding(
+                kind,
+                Severity::Error,
+                location,
+                format!("inode {} symlink", candidate.ino),
+                detail,
+            ));
+            result.end = WalkEnd::Broken;
+            break;
+        }
+        result.extents.push(FileExtent {
+            file_offset: result.bytes.len() as u64,
+            location: Extent::new(location.offset + start as u64, length as u64),
+            unwritten: false,
+        });
+        result.bytes.extend_from_slice(&buf[start..start + length]);
+        next_storage_offset = piece.file_offset + location.length;
+    }
+    if result.bytes.len() != inode.size as usize && result.end == WalkEnd::Complete {
+        result.damage.push(finding(
+            DamageKind::Broken,
+            Severity::Error,
+            candidate.location,
+            format!("inode {} symlink", candidate.ino),
+            "target storage ends early",
+        ));
+        result.end = WalkEnd::Broken;
+    }
+    result
 }
 
 /// The records of an in-inode extent list, each decoded on its own.

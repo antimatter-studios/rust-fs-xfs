@@ -11,7 +11,9 @@
 mod common;
 
 use common::{fixture, fixtures_matching, scratch};
+use fs_core::layers::SalvageAdapter;
 use fs_core::FileDevice;
+use fs_xfs::layers::XfsSalvage;
 use fs_xfs::salvage::{self, DamageKind, Extent, InodeState, Integrity, WalkEnd};
 use fs_xfs::{Filesystem, Superblock};
 use sha2::{Digest, Sha256};
@@ -117,7 +119,28 @@ fn every_file_reads_back_to_what_linux_hashed() {
                 entry.path,
                 candidate.damage
             );
-            let (bytes, map) = salvaged_bytes(&device, &sb, ino);
+            let (bytes, map) = if entry.kind == "link" {
+                let target = salvage::read_symlink_target(device.as_ref(), &sb, &candidate);
+                assert_eq!(
+                    target.end,
+                    WalkEnd::Complete,
+                    "{name}{}: {:?}",
+                    entry.path,
+                    target.damage
+                );
+                assert!(
+                    target.damage.is_empty(),
+                    "{name}{}: {:?}",
+                    entry.path,
+                    target.damage
+                );
+                (
+                    target.bytes,
+                    salvage::walk_extents(device.as_ref(), &sb, &candidate),
+                )
+            } else {
+                salvaged_bytes(&device, &sb, ino)
+            };
             assert_eq!(
                 map.end,
                 WalkEnd::Complete,
@@ -236,6 +259,72 @@ fn invert(path: &Path, at: u64) {
     f.seek(SeekFrom::Start(at)).unwrap();
     f.write_all(&byte).unwrap();
     f.sync_all().unwrap();
+}
+
+#[test]
+fn damaged_remote_symlink_header_is_reported_without_exposing_it() {
+    let image = fixture("xfsdata-1k.img");
+    let fs = Filesystem::mount(open(&image)).unwrap();
+    let ino = fs.lookup_path("/sub/link-remote").unwrap().ino;
+    let copy = damaged_copy("xfsdata-1k.img", "symlink-header");
+    let device = open(copy.path());
+    let sb = geometry(&device);
+    let candidate = salvage::read_inode(device.as_ref(), &sb, ino).unwrap();
+    let map = salvage::walk_extents(device.as_ref(), &sb, &candidate);
+    let block = map.extents[0].location.offset;
+    invert(copy.path(), block);
+    let target = salvage::read_symlink_target(device.as_ref(), &sb, &candidate);
+    assert!(target.bytes.is_empty());
+    assert_eq!(target.end, WalkEnd::Broken);
+    assert_eq!(target.damage[0].kind, DamageKind::Signature);
+    assert_eq!(target.damage[0].location.offset, block);
+}
+
+#[test]
+fn v4_and_v5_links_match_linux_through_the_adapter() {
+    for image_name in ["xfscli-v4.img", "xfsdata-1k.img"] {
+        let image = fixture(image_name);
+        let text = std::fs::read_to_string(image.with_extension("manifest")).unwrap();
+        let device = open(&image);
+        let sb = geometry(&device);
+        let fs = Filesystem::mount(device.clone()).unwrap();
+        let adapter = XfsSalvage::new(sb.clone());
+        for path in ["/link-short", "/sub/link-remote"] {
+            let fields: Vec<_> = text
+                .lines()
+                .find(|line| line.starts_with(&format!("{path}\t")))
+                .unwrap()
+                .split('\t')
+                .collect();
+            let expected = fields.last().unwrap().as_bytes();
+            let ino = fs.lookup_path(path).unwrap().ino;
+            let location = salvage::inode_location(&sb, ino);
+            let mut candidates = Vec::new();
+            adapter
+                .find_candidates(device.as_ref(), location, &mut candidates)
+                .unwrap();
+            let candidate = candidates
+                .iter()
+                .find(|candidate| candidate.detail.ino == ino)
+                .unwrap();
+            let target = adapter
+                .read_symlink_target(device.as_ref(), candidate)
+                .unwrap();
+            assert_eq!(target.bytes, expected, "{image_name}{path}");
+            assert!(target.damage.is_empty());
+            let walk = adapter.walk_extents(device.as_ref(), candidate).unwrap();
+            assert_eq!(walk.end, WalkEnd::Complete);
+            let mut bytes = Vec::new();
+            for extent in walk.extents {
+                let mut part = vec![0; extent.source.length as usize];
+                adapter
+                    .read_extent(device.as_ref(), extent.source, 0, &mut part)
+                    .unwrap();
+                bytes.extend(part);
+            }
+            assert_eq!(bytes, expected, "{image_name}{path}");
+        }
+    }
 }
 
 /// The inode of the B+tree-mapped file in the default data fixture, and

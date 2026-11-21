@@ -382,6 +382,18 @@ impl XfsSalvage {
         &self.sb
     }
 
+    /// Recover a symlink target and report any damaged storage.
+    pub fn read_symlink_target(
+        &self,
+        source: &dyn BlockRead,
+        candidate: &Candidate<InodeDetail>,
+    ) -> Result<salvage::SymlinkTarget, SalvageError> {
+        let found = self
+            .reread(source, candidate)
+            .map_err(|_| SalvageError::Bounds)?;
+        Ok(salvage::read_symlink_target(source, &self.sb, &found))
+    }
+
     fn capabilities_of() -> Capabilities {
         Capabilities {
             // XFS frees a file's blocks before it frees its inode, so a
@@ -496,6 +508,18 @@ impl SalvageAdapter for XfsSalvage {
                 })
             }
         };
+        if found.inode.as_ref().is_some_and(Inode::is_symlink) {
+            let target = salvage::read_symlink_target(source, &self.sb, &found);
+            return Ok(ExtentWalk {
+                extents: target
+                    .extents
+                    .into_iter()
+                    .map(|piece| WalkExtent::stored(piece.file_offset, piece.location))
+                    .collect(),
+                claimed: found.inode.as_ref().map_or(0, |inode| inode.size),
+                end: target.end,
+            });
+        }
         let map = salvage::walk_extents(source, &self.sb, &found);
         let pieces: Vec<WalkExtent> = match map.inline {
             Some(inline) => vec![WalkExtent::stored(0, inline)],

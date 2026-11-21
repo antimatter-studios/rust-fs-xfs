@@ -58,6 +58,6 @@ pub use headers::{
 };
 pub(crate) use inodes::candidate as inodes_candidate;
 pub use inodes::{
-    find_inodes, inode_location, inode_number_at, read_inode, read_mapped, walk_extents, ExtentMap,
-    FileExtent, InodeCandidate, InodeScan, InodeState,
+    find_inodes, inode_location, inode_number_at, read_inode, read_mapped, read_symlink_target,
+    walk_extents, ExtentMap, FileExtent, InodeCandidate, InodeScan, InodeState, SymlinkTarget,
 };
