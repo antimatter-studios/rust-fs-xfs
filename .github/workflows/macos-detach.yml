@@ -1,0 +1,48 @@
+name: macOS detach endurance
+on:
+  pull_request:
+  push:
+    branches: [main]
+  merge_group:
+
+jobs:
+  detach:
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run detach guards repeatedly
+        shell: bash
+        run: |
+          set -uo pipefail
+          sw_vers
+          uname -a
+          mkdir -p "$RUNNER_TEMP/hdiutil-trace"
+          cat > "$RUNNER_TEMP/hdiutil-trace/hdiutil" <<'SCRIPT'
+          #!/bin/bash
+          /usr/bin/hdiutil "$@"
+          status=$?
+          printf 'hdiutil %s: exit %s\n' "$*" "$status" >> "$HDIUTIL_TRACE"
+          exit "$status"
+          SCRIPT
+          chmod +x "$RUNNER_TEMP/hdiutil-trace/hdiutil"
+          export PATH="$RUNNER_TEMP/hdiutil-trace:$PATH"
+          export HDIUTIL_TRACE="$RUNNER_TEMP/hdiutil-results.log"
+          : > "$HDIUTIL_TRACE"
+          failures=0
+          for iteration in {1..20}; do
+            for script in test-temp-runner.sh test-temp-unprivileged.sh; do
+              printf '\nRun %s: %s\n' "$iteration" "$script"
+              if bash "tests/scripts/$script"; then
+                echo "PASS $script iteration $iteration"
+              else
+                status=$?
+                echo "FAIL $script iteration $iteration (exit $status)"
+                failures=$((failures + 1))
+              fi
+            done
+          done
+          cat "$HDIUTIL_TRACE"
+          echo "Failures: $failures of 40 runs"
+          hdiutil info
+          test "$failures" -eq 0
