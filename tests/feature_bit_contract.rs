@@ -413,12 +413,7 @@ impl BlockRead for Memory {
 impl BlockDevice for Memory {
     fn write_at(&self, offset: u64, buf: &[u8]) -> fs_core::Result<()> {
         let mut sectors = self.0.lock().unwrap();
-        for (i, b) in buf.iter().enumerate() {
-            let at = offset + i as u64;
-            sectors
-                .entry(at / 512)
-                .or_insert_with(|| Box::new([0; 512]))[(at % 512) as usize] = *b;
-        }
+        common::sparse::write(&mut sectors, 512, 0, offset, buf);
         Ok(())
     }
     fn is_writable(&self) -> bool {
