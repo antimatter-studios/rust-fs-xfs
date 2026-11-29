@@ -101,3 +101,19 @@ codegen-units = 16
 [profile.dev]
 opt-level = 1
 panic = "unwind"
+
+# `cargo test` without `--profile` builds in this profile, which inherits
+# `dev` above, so the debug unit tier (`chore test:unit`) builds here.
+#
+# No debug info. CI run 45770602053 (merge queue, main at 6faf6ed) shows
+# `Finished `test` profile [optimized + debuginfo]` in every unit tier log:
+# 47 test programs per job, each carrying the DWARF of the whole crate and
+# its dependencies, written beside the 170-odd `test-opt` programs the other
+# tiers build in the same target/. The self-hosted runners' work volume is
+# 10 GiB and a job past it is evicted. A panic still names its file and
+# line: that comes from the panic's location, compiled into the program, not
+# from debug info. Overflow checks and debug assertions are separate
+# settings, inherited from `dev`, and stay on. tests/ci_profile.rs holds
+# all three.
+[profile.test]
+debug = false

@@ -1127,6 +1127,25 @@ fn ci_test_sh_still_supplies_optimized_profile_itself() {
     assert!(settings.contains(&"inherits = \"release\""));
     assert!(settings.contains(&"lto = false"));
     assert!(settings.contains(&"codegen-units = 16"));
+
+    // The profile plain `cargo test` builds, which the debug unit tier uses:
+    // no debug info, for the reason Cargo.toml gives beside the setting.
+    let test_profile = manifest
+        .split("\n[profile.test]\n")
+        .nth(1)
+        .expect("Cargo.toml must define profile.test")
+        .split('[')
+        .next()
+        .unwrap();
+    assert!(
+        test_profile
+            .lines()
+            .map(str::trim)
+            .any(|line| line == "debug = false"),
+        "Cargo.toml's [profile.test] must say `debug = false`: the debug unit \
+         tier builds its test programs there, and with debug info each one \
+         carries the DWARF of the whole crate onto a 10 GiB work volume"
+    );
 }
 
 // ======================================================================
