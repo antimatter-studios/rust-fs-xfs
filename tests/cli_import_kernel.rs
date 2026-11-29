@@ -401,7 +401,7 @@ fn kill_loop(
             Err(panic) => {
                 let evidence = scratch::dir(SUITE)
                     .join(format!("{}-{tag}-{attempt}-failed.img", std::process::id()));
-                std::fs::copy(victim.path(), &evidence)
+                scratch::sparse_copy(victim.path(), &evidence)
                     .expect("keep the image that failed kernel replay");
                 eprintln!(
                     "{tag} attempt {attempt}: kept failed image at {}",
