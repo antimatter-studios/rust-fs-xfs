@@ -247,15 +247,17 @@ jobs:
         with:
           toolchain: 1.95.0
           components: rustfmt, clippy
-      - name: Cache cargo
+      # DOWNLOADS ONLY, NEVER target/. A cached target/ held every test
+      # program of the run that saved it, and this job restored it before
+      # building its own beside it, on a work volume with a 10 GiB limit.
+      # tests/scripts/ci-cache-no-target.sh refuses a cache that holds it.
+      - name: Cache cargo's downloads
         uses: ./.github/actions/cargo-cache
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            target
-          # Artifacts from the old profile are larger and Cargo rebuilds them.
-          key: ${{ runner.os }}-unit-cargo-no-debuginfo-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-unit-cargo-deps-${{ hashFiles('**/Cargo.lock') }}
       - name: No fixtures are present
         run: |
           set -euo pipefail
@@ -464,14 +466,17 @@ jobs:
         with:
           toolchain: 1.95.0
           components: rustfmt, clippy
-      - name: Cache cargo
+      # DOWNLOADS ONLY, NEVER target/. A cached target/ held every test
+      # program of the run that saved it, and this job restored it before
+      # building its own beside it, on a work volume with a 10 GiB limit.
+      # tests/scripts/ci-cache-no-target.sh refuses a cache that holds it.
+      - name: Cache cargo's downloads
         uses: ./.github/actions/cargo-cache
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            target
-          key: ${{ runner.os }}-x86_64-cargo-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-x86_64-cargo-deps-${{ hashFiles('**/Cargo.lock') }}
       - name: Upstream virtiofsd 1.14.0
         # Ubuntu 24.04 packages virtiofsd 1.10.0, which never answers a
         # non-UTF-8 xattr name (fs-linux-test-harness #274). The tag must
@@ -591,14 +596,17 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: 1.95.0
-      - name: Cache cargo
+      # DOWNLOADS ONLY, NEVER target/. A cached target/ held every test
+      # program of the run that saved it, and this job restored it before
+      # building its own beside it, on a work volume with a 10 GiB limit.
+      # tests/scripts/ci-cache-no-target.sh refuses a cache that holds it.
+      - name: Cache cargo's downloads
         uses: ./.github/actions/cargo-cache
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            target
-          key: ${{ runner.os }}-x86_64-cargo-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-x86_64-cargo-deps-${{ hashFiles('**/Cargo.lock') }}
       - name: Upstream virtiofsd 1.14.0
         # Ubuntu 24.04 packages virtiofsd 1.10.0, which never answers a
         # non-UTF-8 xattr name (fs-linux-test-harness #274). The tag must
@@ -670,14 +678,17 @@ jobs:
         with:
           toolchain: 1.95.0
           components: rustfmt, clippy
-      - name: Cache cargo
+      # DOWNLOADS ONLY, NEVER target/. A cached target/ held every test
+      # program of the run that saved it, and this job restored it before
+      # building its own beside it, on a work volume with a 10 GiB limit.
+      # tests/scripts/ci-cache-no-target.sh refuses a cache that holds it.
+      - name: Cache cargo's downloads
         uses: ./.github/actions/cargo-cache
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            target
-          key: ${{ runner.os }}-aarch64-cargo-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-aarch64-cargo-deps-${{ hashFiles('**/Cargo.lock') }}
       - uses: actions/download-artifact@v4
         with:
           name: fixtures
@@ -752,14 +763,17 @@ jobs:
           toolchain: 1.95.0
           components: rustfmt, clippy
           targets: aarch64-apple-darwin
-      - name: Cache cargo
+      # DOWNLOADS ONLY, NEVER target/. A cached target/ held every test
+      # program of the run that saved it, and this job restored it before
+      # building its own beside it, on a work volume with a 10 GiB limit.
+      # tests/scripts/ci-cache-no-target.sh refuses a cache that holds it.
+      - name: Cache cargo's downloads
         uses: ./.github/actions/cargo-cache
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            target
-          key: ${{ runner.os }}-cargo-darwin-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-cargo-darwin-deps-${{ hashFiles('**/Cargo.lock') }}
       - uses: actions/download-artifact@v4
         with:
           name: fixtures
@@ -917,14 +931,17 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: 1.95.0
-      - name: Cache cargo
+      # DOWNLOADS ONLY, NEVER target/. A cached target/ held every test
+      # program of the run that saved it, and this job restored it before
+      # building its own beside it, on a work volume with a 10 GiB limit.
+      # tests/scripts/ci-cache-no-target.sh refuses a cache that holds it.
+      - name: Cache cargo's downloads
         uses: ./.github/actions/cargo-cache
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            target
-          key: ${{ runner.os }}-cli-cargo-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-cli-cargo-deps-${{ hashFiles('**/Cargo.lock') }}
       - uses: actions/download-artifact@v4
         with:
           name: fixtures
