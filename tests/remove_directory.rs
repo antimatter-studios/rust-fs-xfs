@@ -13,6 +13,9 @@
 //! What the kernel and `xfs_repair` make of a removal is
 //! `tests/rmdir_replay_oracle.rs`.
 
+#[path = "common/sparse.rs"]
+mod sparse;
+
 use fs_core::{BlockDevice, BlockRead};
 use fs_xfs::{Error, Filesystem};
 use std::collections::BTreeMap;
@@ -48,12 +51,7 @@ impl BlockDevice for Sparse {
     fn write_at(&self, offset: u64, buf: &[u8]) -> fs_core::Result<()> {
         self.writes.fetch_add(1, Ordering::SeqCst);
         let mut sectors = self.sectors.lock().unwrap();
-        for (i, &byte) in buf.iter().enumerate() {
-            let at = offset + i as u64;
-            sectors
-                .entry(at / SECTOR)
-                .or_insert_with(|| vec![0; SECTOR as usize])[(at % SECTOR) as usize] = byte;
-        }
+        sparse::write(&mut sectors, SECTOR as usize, 0, offset, buf);
         Ok(())
     }
     fn is_writable(&self) -> bool {

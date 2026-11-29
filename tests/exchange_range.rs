@@ -10,6 +10,9 @@
 //! nothing wrong. What `xfs_repair -n` and `xfs_db` make of an exchange on
 //! a volume with a reverse-mapping tree is `tests/exchange_range_oracle.rs`.
 
+#[path = "common/sparse.rs"]
+mod sparse;
+
 use fs_core::{BlockDevice, BlockRead};
 use fs_xfs::inode::Format;
 use fs_xfs::superblock::{incompat, offsets as sbo};
@@ -47,17 +50,7 @@ impl BlockRead for Sparse {
 impl BlockDevice for Sparse {
     fn write_at(&self, offset: u64, buf: &[u8]) -> fs_core::Result<()> {
         let mut sectors = self.0.lock().unwrap();
-        let mut done = 0;
-        while done < buf.len() {
-            let at = offset + done as u64;
-            let (sector, within) = (at / SECTOR as u64, (at % SECTOR as u64) as usize);
-            let n = (SECTOR - within).min(buf.len() - done);
-            sectors
-                .entry(sector)
-                .or_insert_with(|| Box::new([0; SECTOR]))[within..within + n]
-                .copy_from_slice(&buf[done..done + n]);
-            done += n;
-        }
+        sparse::write(&mut sectors, SECTOR, 0, offset, buf);
         Ok(())
     }
     fn is_writable(&self) -> bool {

@@ -11,6 +11,9 @@
 //! What the kernel makes of a file placed across groups is
 //! `tests/write_across_groups_oracle.rs`.
 
+#[path = "common/sparse.rs"]
+mod sparse;
+
 use fs_core::{BlockDevice, BlockRead};
 use fs_xfs::alloc_btree::{walk_from_agf, Order};
 use fs_xfs::Filesystem;
@@ -47,17 +50,7 @@ impl BlockRead for Sparse {
 impl BlockDevice for Sparse {
     fn write_at(&self, offset: u64, buf: &[u8]) -> fs_core::Result<()> {
         let mut sectors = self.0.lock().unwrap();
-        let mut done = 0;
-        while done < buf.len() {
-            let at = offset + done as u64;
-            let (sector, within) = (at / SECTOR as u64, (at % SECTOR as u64) as usize);
-            let n = (SECTOR - within).min(buf.len() - done);
-            let s = sectors
-                .entry(sector)
-                .or_insert_with(|| Box::new([0; SECTOR]));
-            s[within..within + n].copy_from_slice(&buf[done..done + n]);
-            done += n;
-        }
+        sparse::write(&mut sectors, SECTOR, 0, offset, buf);
         Ok(())
     }
     fn is_writable(&self) -> bool {

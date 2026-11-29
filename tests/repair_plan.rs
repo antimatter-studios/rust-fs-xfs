@@ -12,6 +12,9 @@
 //! crate's own `mkfs` on a sparse in-memory device. What the reference
 //! tools say about real damage is `tests/cli_repair_plan_oracle.rs`.
 
+#[path = "common/sparse.rs"]
+mod sparse;
+
 use fs_core::{BlockDevice, BlockRead};
 use fs_xfs::check::{Code, Report};
 use fs_xfs::repair::{self, Exclusive, Proposal, Rule, Status};
@@ -63,12 +66,7 @@ impl BlockDevice for Sparse {
             self.writes.fetch_add(1, Ordering::SeqCst);
         }
         let mut sectors = self.sectors.lock().unwrap();
-        for (i, &byte) in buf.iter().enumerate() {
-            let at = offset + i as u64;
-            sectors
-                .entry(at / SECTOR)
-                .or_insert_with(|| vec![0; SECTOR as usize])[(at % SECTOR) as usize] = byte;
-        }
+        sparse::write(&mut sectors, SECTOR as usize, 0, offset, buf);
         Ok(())
     }
     fn flush(&self) -> fs_core::Result<()> {

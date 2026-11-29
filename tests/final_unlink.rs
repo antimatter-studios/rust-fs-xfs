@@ -1,6 +1,9 @@
 //! The final unlink of a written file frees its inode and every block it
 //! held, on 1 KiB and 4 KiB blocks (#384). Absorbed from the earlier #384
 //! branch; the kernel's verdict on the same is `hardlinks_oracle.rs`.
+#[path = "common/sparse.rs"]
+mod sparse;
+
 use fs_core::{BlockDevice, BlockRead};
 use fs_xfs::Filesystem;
 use std::collections::BTreeMap;
@@ -35,18 +38,7 @@ impl BlockRead for SparseDevice {
 impl BlockDevice for SparseDevice {
     fn write_at(&self, offset: u64, buf: &[u8]) -> fs_core::Result<()> {
         let mut pages = self.0.lock().unwrap();
-        let mut done = 0;
-        while done < buf.len() {
-            let at = offset + done as u64;
-            let within = at as usize % 4096;
-            let count = (4096 - within).min(buf.len() - done);
-            let bytes = &buf[done..done + count];
-            if bytes.iter().any(|byte| *byte != 0) || pages.contains_key(&(at / 4096)) {
-                pages.entry(at / 4096).or_insert_with(|| vec![0; 4096])[within..within + count]
-                    .copy_from_slice(bytes);
-            }
-            done += count;
-        }
+        sparse::write(&mut pages, 4096, 0, offset, buf);
         Ok(())
     }
 
