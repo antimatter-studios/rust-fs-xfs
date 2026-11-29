@@ -277,6 +277,24 @@ jobs:
           scripts/tools.sh --check
       - name: chore test:scripts
         run: chore test:scripts
+      # EVERY TEST BY NAME, WITH ITS OUTCOME: tmp/logs/<tier>-outcomes.tsv,
+      # kept with the tier logs. The floors count tests; these lists name
+      # them, so two runs can be compared test by test with
+      # `scripts/test-outcomes.py compare`. It reads the tier logs and runs
+      # nothing, and it runs after a failing tier too, when the names of what
+      # failed matter most. A missing or incomplete log fails the step.
+      # The sizes it prints last are what the build and the fixtures hold on
+      # this runner's disk at the end of the job.
+      - name: List every test's outcome
+        if: ${{ !cancelled() && steps.tier.outcome != 'skipped' }}
+        run: |
+          set -u
+          status=0
+          for tier in unit; do
+            python3 scripts/test-outcomes.py list "tmp/logs/$tier.log" "tmp/logs/$tier-outcomes.tsv" || status=1
+          done
+          du -sh target target/*/deps .vm-share tmp 2>/dev/null || true
+          exit "$status"
       - name: Keep the tier logs
         # A tier writes its whole output to tmp/logs/<tier>.log and prints a
         # verdict naming it; on a runner that file is deleted minutes later,
@@ -288,7 +306,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: tier-logs-unit
-          path: tmp/logs/*.log
+          path: |
+            tmp/logs/*.log
+            tmp/logs/*-outcomes.tsv
           if-no-files-found: error
 
   scripts-darwin-gate:
@@ -497,6 +517,24 @@ jobs:
       - name: chore test
         id: tier
         run: chore test
+      # EVERY TEST BY NAME, WITH ITS OUTCOME: tmp/logs/<tier>-outcomes.tsv,
+      # kept with the tier logs. The floors count tests; these lists name
+      # them, so two runs can be compared test by test with
+      # `scripts/test-outcomes.py compare`. It reads the tier logs and runs
+      # nothing, and it runs after a failing tier too, when the names of what
+      # failed matter most. A missing or incomplete log fails the step.
+      # The sizes it prints last are what the build and the fixtures hold on
+      # this runner's disk at the end of the job.
+      - name: List every test's outcome
+        if: ${{ !cancelled() && steps.tier.outcome != 'skipped' }}
+        run: |
+          set -u
+          status=0
+          for tier in unit oracle kernel suite; do
+            python3 scripts/test-outcomes.py list "tmp/logs/$tier.log" "tmp/logs/$tier-outcomes.tsv" || status=1
+          done
+          du -sh target target/*/deps .vm-share tmp 2>/dev/null || true
+          exit "$status"
       - name: Keep the tier logs
         # A tier writes its whole output to tmp/logs/<tier>.log and prints a
         # verdict naming it; on a runner that file is deleted minutes later,
@@ -508,7 +546,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: tier-logs-x86_64
-          path: tmp/logs/*.log
+          path: |
+            tmp/logs/*.log
+            tmp/logs/*-outcomes.tsv
           if-no-files-found: error
       # The volumes a kernel replay was judged on, when it went wrong.
       # The failures these catch are ones that reproduce from the image
@@ -605,12 +645,32 @@ jobs:
       - name: chore test:kernel-new
         id: tier
         run: chore test:kernel-new
+      # EVERY TEST BY NAME, WITH ITS OUTCOME: tmp/logs/<tier>-outcomes.tsv,
+      # kept with the tier logs. The floors count tests; these lists name
+      # them, so two runs can be compared test by test with
+      # `scripts/test-outcomes.py compare`. It reads the tier logs and runs
+      # nothing, and it runs after a failing tier too, when the names of what
+      # failed matter most. A missing or incomplete log fails the step.
+      # The sizes it prints last are what the build and the fixtures hold on
+      # this runner's disk at the end of the job.
+      - name: List every test's outcome
+        if: ${{ !cancelled() && steps.tier.outcome != 'skipped' }}
+        run: |
+          set -u
+          status=0
+          for tier in kernel-new; do
+            python3 scripts/test-outcomes.py list "tmp/logs/$tier.log" "tmp/logs/$tier-outcomes.tsv" || status=1
+          done
+          du -sh target target/*/deps .vm-share tmp 2>/dev/null || true
+          exit "$status"
       - name: Keep the tier logs
         if: always() && steps.tier.outcome != 'skipped'
         uses: actions/upload-artifact@v4
         with:
           name: tier-logs-kernel-new
-          path: tmp/logs/*.log
+          path: |
+            tmp/logs/*.log
+            tmp/logs/*-outcomes.tsv
           if-no-files-found: error
 
   test-arm64-gate:
@@ -674,6 +734,24 @@ jobs:
       # same bytes the x86_64 job's guest reads.
       - name: chore test:images
         run: chore test:images
+      # EVERY TEST BY NAME, WITH ITS OUTCOME: tmp/logs/<tier>-outcomes.tsv,
+      # kept with the tier logs. The floors count tests; these lists name
+      # them, so two runs can be compared test by test with
+      # `scripts/test-outcomes.py compare`. It reads the tier logs and runs
+      # nothing, and it runs after a failing tier too, when the names of what
+      # failed matter most. A missing or incomplete log fails the step.
+      # The sizes it prints last are what the build and the fixtures hold on
+      # this runner's disk at the end of the job.
+      - name: List every test's outcome
+        if: ${{ !cancelled() && steps.tier.outcome != 'skipped' }}
+        run: |
+          set -u
+          status=0
+          for tier in unit images; do
+            python3 scripts/test-outcomes.py list "tmp/logs/$tier.log" "tmp/logs/$tier-outcomes.tsv" || status=1
+          done
+          du -sh target target/*/deps .vm-share tmp 2>/dev/null || true
+          exit "$status"
       - name: Keep the tier logs
         # A tier writes its whole output to tmp/logs/<tier>.log and prints a
         # verdict naming it; on a runner that file is deleted minutes later,
@@ -685,7 +763,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: tier-logs-aarch64
-          path: tmp/logs/*.log
+          path: |
+            tmp/logs/*.log
+            tmp/logs/*-outcomes.tsv
           if-no-files-found: error
 
   test-darwin-gate:
@@ -773,6 +853,24 @@ jobs:
         run: scripts/cli-install.sh --print-bin-dir >> "$GITHUB_PATH"
       - name: chore test:cli
         run: chore test:cli
+      # EVERY TEST BY NAME, WITH ITS OUTCOME: tmp/logs/<tier>-outcomes.tsv,
+      # kept with the tier logs. The floors count tests; these lists name
+      # them, so two runs can be compared test by test with
+      # `scripts/test-outcomes.py compare`. It reads the tier logs and runs
+      # nothing, and it runs after a failing tier too, when the names of what
+      # failed matter most. A missing or incomplete log fails the step.
+      # The sizes it prints last are what the build and the fixtures hold on
+      # this runner's disk at the end of the job.
+      - name: List every test's outcome
+        if: ${{ !cancelled() && steps.tier.outcome != 'skipped' }}
+        run: |
+          set -u
+          status=0
+          for tier in unit images; do
+            python3 scripts/test-outcomes.py list "tmp/logs/$tier.log" "tmp/logs/$tier-outcomes.tsv" || status=1
+          done
+          du -sh target target/*/deps .vm-share tmp 2>/dev/null || true
+          exit "$status"
       - name: Keep the tier logs
         # A tier writes its whole output to tmp/logs/<tier>.log and prints a
         # verdict naming it; on a runner that file is deleted minutes later,
@@ -784,7 +882,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: tier-logs-darwin
-          path: tmp/logs/*.log
+          path: |
+            tmp/logs/*.log
+            tmp/logs/*-outcomes.tsv
           if-no-files-found: error
 
   suite-in-vm-gate:
@@ -844,6 +944,21 @@ jobs:
       - name: chore test:vm
         id: tier
         run: chore test:vm
+      # EVERY TEST BY NAME, WITH ITS OUTCOME: tmp/logs/<tier>-outcomes.tsv,
+      # kept with the tier logs. The floors count tests; these lists name
+      # them, so two runs can be compared test by test with
+      # `scripts/test-outcomes.py compare`. It reads the tier logs and runs
+      # nothing, and it runs after a failing tier too, when the names of what
+      # failed matter most. A missing or incomplete log fails the step.
+      - name: List every test's outcome
+        if: ${{ !cancelled() && steps.tier.outcome != 'skipped' }}
+        run: |
+          set -u
+          status=0
+          for tier in vm; do
+            python3 scripts/test-outcomes.py list "tmp/logs/$tier.log" "tmp/logs/$tier-outcomes.tsv" || status=1
+          done
+          exit "$status"
       - name: Keep the tier logs
         # A tier writes its whole output to tmp/logs/<tier>.log and prints a
         # verdict naming it; on a runner that file is deleted minutes later,
@@ -855,7 +970,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: tier-logs-suite-in-vm
-          path: tmp/logs/*.log
+          path: |
+            tmp/logs/*.log
+            tmp/logs/*-outcomes.tsv
           if-no-files-found: error
 
   cli-gate:
