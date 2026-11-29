@@ -44,5 +44,12 @@ jobs:
           done
           cat "$HDIUTIL_TRACE"
           echo "Failures: $failures of 40 runs"
-          hdiutil info
+          attached_images=$(hdiutil info) || exit 1
+          printf '%s\n' "$attached_images"
+          case "$attached_images" in
+            */tmp/runner-policy-test.*|*/tmp/unprivileged-mount-test.*)
+              echo "FAIL a disk image owned by a detach guard is still attached" >&2
+              exit 1
+              ;;
+          esac
           test "$failures" -eq 0
