@@ -395,16 +395,23 @@ jobs:
       # jobs untar rather than downloading a directory, so the holes
       # survive the round trip and the runner's disk is not filled with
       # nothing.
+      # THE DIGESTS TRAVEL WITH THEM. fixtures.sha256 holds the SHA-256 of
+      # every file the guest made, and each job that unpacks the archive
+      # checks it, so what a job tests is proven to be byte for byte what
+      # was built, holes and all.
       - name: Pack the fixtures, keeping their holes
         run: |
           set -euo pipefail
           du -sh .vm-share
+          python3 scripts/fixture-digests.py write .vm-share "$RUNNER_TEMP/fixtures.sha256"
           tar --sparse -czf "$RUNNER_TEMP/fixtures.tar.gz" -C .vm-share .
           ls -lh "$RUNNER_TEMP/fixtures.tar.gz"
       - uses: actions/upload-artifact@v4
         with:
           name: fixtures
-          path: ${{ runner.temp }}/fixtures.tar.gz
+          path: |
+            ${{ runner.temp }}/fixtures.tar.gz
+            ${{ runner.temp }}/fixtures.sha256
           if-no-files-found: error
           retention-days: 7
 
@@ -471,6 +478,7 @@ jobs:
           set -euo pipefail
           mkdir -p .vm-share
           tar -xzf "$RUNNER_TEMP/fixtures.tar.gz" -C .vm-share
+          python3 scripts/fixture-digests.py check .vm-share "$RUNNER_TEMP/fixtures.sha256"
           ls -1 .vm-share | wc -l | xargs echo "fixtures:"
           ./scripts/build-fixtures.sh --check
       # THE EVIDENCE, NOT THE CLAIM. Nothing this job runs may use the
@@ -661,6 +669,7 @@ jobs:
           set -euo pipefail
           mkdir -p .vm-share
           tar -xzf "$RUNNER_TEMP/fixtures.tar.gz" -C .vm-share
+          python3 scripts/fixture-digests.py check .vm-share "$RUNNER_TEMP/fixtures.sha256"
           ls -1 .vm-share | wc -l | xargs echo "fixtures:"
           ./scripts/build-fixtures.sh --check
       - name: chore lint
@@ -742,6 +751,7 @@ jobs:
           set -euo pipefail
           mkdir -p .vm-share
           tar -xzf "$RUNNER_TEMP/fixtures.tar.gz" -C .vm-share
+          python3 scripts/fixture-digests.py check .vm-share "$RUNNER_TEMP/fixtures.sha256"
           ls -1 .vm-share | wc -l | xargs echo "fixtures:"
           ./scripts/build-fixtures.sh --check
       # What a macOS consumer's FSKit extension links against. A break here ships
@@ -835,6 +845,7 @@ jobs:
           set -euo pipefail
           mkdir -p .vm-share
           tar -xzf "$RUNNER_TEMP/fixtures.tar.gz" -C .vm-share
+          python3 scripts/fixture-digests.py check .vm-share "$RUNNER_TEMP/fixtures.sha256"
           ls -1 .vm-share | wc -l | xargs echo "fixtures:"
           ./scripts/build-fixtures.sh --check
       # No Rust on the runner: the toolchain that matters is the one the
@@ -905,6 +916,7 @@ jobs:
           set -euo pipefail
           mkdir -p .vm-share
           tar -xzf "$RUNNER_TEMP/fixtures.tar.gz" -C .vm-share
+          python3 scripts/fixture-digests.py check .vm-share "$RUNNER_TEMP/fixtures.sha256"
           ls -1 .vm-share | wc -l | xargs echo "fixtures:"
           ./scripts/build-fixtures.sh --check cli
       - name: chore cli:install
