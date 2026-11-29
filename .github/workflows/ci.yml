@@ -518,7 +518,7 @@ jobs:
         run: |
           set -uo pipefail
           mkdir -p "$RUNNER_TEMP/keep"
-          cp -f .vm-share/*.img "$RUNNER_TEMP/keep/" 2>/dev/null || true
+          cp -f --sparse=always .vm-share/*.img "$RUNNER_TEMP/keep/" 2>/dev/null || true
           cp -rf tmp/logs "$RUNNER_TEMP/keep/logs" 2>/dev/null || true
           tar -czf "$RUNNER_TEMP/failed-run.tar.gz" -C "$RUNNER_TEMP" keep
       - name: Upload them
