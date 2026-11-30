@@ -28,6 +28,7 @@ use fs_xfs::superblock::Superblock;
 
 mod common;
 use common::fixtures_matching;
+use common::image::Region;
 
 /// Every checksummed record in every fixture must verify.
 #[test]
@@ -50,10 +51,7 @@ fn every_record_the_kernel_wrote_verifies() {
         }
         let at = sb.fsblock_offset(sb.logstart);
         let len = u64::from(sb.logblocks) * u64::from(sb.blocksize);
-        let mut log = vec![0u8; len as usize];
-        if dev.read_at(at, &mut log).is_err() {
-            continue;
-        }
+        let log = Region::new(&dev, at, len);
 
         let name = p
             .file_name()
@@ -61,8 +59,11 @@ fn every_record_the_kernel_wrote_verifies() {
             .to_string_lossy()
             .into_owned();
         let mut here = 0usize;
-        for i in 0..log.len() / BBSIZE {
-            let blk = &log[i * BBSIZE..(i + 1) * BBSIZE];
+        for block in log.blocks() {
+            let Ok((i, bytes)) = block else {
+                break;
+            };
+            let blk = &bytes[..];
             if u32::from_be_bytes(blk[0..4].try_into().unwrap()) != XLOG_HEADER_MAGIC {
                 continue;
             }
@@ -93,7 +94,13 @@ fn every_record_the_kernel_wrote_verifies() {
                 continue;
             }
 
-            let got = record_checksum(&log[header_at..data_at], &log[data_at..data_at + h_len]);
+            let Ok(header) = log.read(header_at, data_at - header_at) else {
+                continue;
+            };
+            let Ok(data) = log.read(data_at, h_len) else {
+                continue;
+            };
+            let got = record_checksum(&header, &data);
             assert_eq!(
                 got, stored,
                 "{name}: record at basic block {i} (h_len {h_len}) checksums to {got:#010x}, \
