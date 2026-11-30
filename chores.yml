@@ -535,7 +535,8 @@ tasks:
     cmds:
       - scripts/tools.sh --check
       - 'FLTH_CONFIG="$PWD/fs-linux-test-harness.debian-13.toml" ../fs-linux-test-harness/scripts/vm.sh up'
-      - 'FLTH_CONFIG="$PWD/fs-linux-test-harness.debian-13.toml" CI_TEST_FLOOR=2 ../rust-fs-core/scripts/tier.sh test:kernel-new kernel-new 155 7100 -- scripts/ci-test.sh $(scripts/test-targets.sh kernel-new)'
+      # kernel-new output limit: merge-queue run 46312145271 printed 8,063 bytes with every test passing (harness v0.11.1 lines); 9,200 is about 14% above.
+      - 'FLTH_CONFIG="$PWD/fs-linux-test-harness.debian-13.toml" CI_TEST_FLOOR=2 ../rust-fs-core/scripts/tier.sh test:kernel-new kernel-new 155 9200 -- scripts/ci-test.sh $(scripts/test-targets.sh kernel-new)'
 
   test:vm:
     desc: 'The whole suite, compiled and run INSIDE the harness VM (how a Mac runs the Linux tests)'
