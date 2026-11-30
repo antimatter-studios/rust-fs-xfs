@@ -236,7 +236,7 @@ mod capi {
     ) -> c_int {
         let reader = unsafe { &*(ctx as *const Reader) };
         let out = unsafe { std::slice::from_raw_parts_mut(buf.cast::<u8>(), length as usize) };
-        match common::image::read_exact_at(&reader.file, out, offset) {
+        match super::common::image::read_exact_at(&reader.file, out, offset) {
             Ok(()) => 0,
             Err(_) => -1,
         }
