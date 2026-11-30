@@ -3,8 +3,6 @@
 
 mod common;
 
-use std::os::unix::fs::{FileExt, MetadataExt};
-
 use common::image::{self, Difference, Image, Snapshot, SMALL_FILE_LIMIT};
 use common::scratch::Volume;
 
@@ -17,12 +15,11 @@ fn blank(name: &str, len: u64) -> Volume {
 }
 
 fn write(volume: &Volume, offset: u64, bytes: &[u8]) {
-    std::fs::OpenOptions::new()
+    let file = std::fs::OpenOptions::new()
         .write(true)
         .open(volume.path())
-        .unwrap()
-        .write_all_at(bytes, offset)
         .unwrap();
+    common::image::write_all_at(&file, bytes, offset).unwrap();
 }
 
 #[test]
@@ -92,11 +89,19 @@ fn a_snapshot_holds_the_image_as_it_was_and_keeps_its_holes() {
     before.assert_unchanged(file.path(), "untouched");
     let copy = std::fs::metadata(before.path()).unwrap();
     assert_eq!(copy.len(), 64 * MIB);
-    assert!(
-        copy.blocks() * 512 < 16 * MIB,
-        "the snapshot of a sparse image took {} bytes on disk",
-        copy.blocks() * 512
-    );
+    // The holes themselves, on Unix, where a file is sparse wherever it is
+    // not written. NTFS allocates what is not written unless the file is
+    // first marked sparse (FSCTL_SET_SPARSE), which std cannot do, and it
+    // has no blocks() to measure: the bytes are still checked below.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        assert!(
+            copy.blocks() * 512 < 16 * MIB,
+            "the snapshot of a sparse image took {} bytes on disk",
+            copy.blocks() * 512
+        );
+    }
     write(&file, 40 * MIB, &[1]);
     assert_eq!(
         image::first_difference(before.path(), file.path()),
