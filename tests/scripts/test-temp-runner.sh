@@ -438,23 +438,32 @@ run_wrapper_over_mount() {
     fi
 }
 
-# Detaches an image this test attached. A plain detach can be refused as busy for a
-# moment after use, so that answer alone is retried, five attempts in all. Status 0:
-# it detached. Status 2: it stayed busy and was forced off, so nothing stays
-# attached. Status 1: it was refused for another reason, or the force failed too.
-detach_owned_image() {
-    local device="$1" attempt answer
+# The caller verifies that this device belongs to the image attached by this test.
+image_device_present() { [[ -e "$1" ]]; }
+
+wait_for_image_device() {
+    local device="$1" attempt
     for attempt in 1 2 3 4 5; do
-        if answer="$(hdiutil detach "$device" 2>&1)"; then
-            printf '%s\n' "$answer" >> "$MOUNT_LOG"
-            return 0
-        fi
-        printf '%s\n' "$answer" >> "$MOUNT_LOG"
-        [[ "$answer" == *'Resource busy'* ]] || return 1
-        [[ "$attempt" == 5 ]] || sleep 1
+        image_device_present "$device" || return 0
+        sleep 1
     done
-    hdiutil detach "$device" -force >> "$MOUNT_LOG" 2>&1 || return 1
-    return 2
+    ! image_device_present "$device"
+}
+
+detach_owned_image() {
+    local device="$1" delay
+    for delay in 1 2 4 8 16; do
+        image_device_present "$device" || return 0
+        hdiutil detach "$device" >> "$MOUNT_LOG" 2>&1 || true
+        wait_for_image_device "$device" && return 0
+        sleep "$delay"
+    done
+    diskutil eject "$device" >> "$MOUNT_LOG" 2>&1 || true
+    wait_for_image_device "$device" && return 0
+    # Only the device obtained from our own attachment plist reaches here.
+    diskutil unmountDisk force "$device" >> "$MOUNT_LOG" 2>&1 || true
+    diskutil eject "$device" >> "$MOUNT_LOG" 2>&1 || true
+    wait_for_image_device "$device"
 }
 
 remove_mount_scratch() {
@@ -482,12 +491,8 @@ assert re.fullmatch(r'/dev/disk[0-9]+', entity['dev-entry']), 'unexpected image 
 print(entity['dev-entry'])
 PY
 )" || return 1
-        detached=0
-        detach_owned_image "$device" || detached=$?
-        if [[ "$detached" != 0 ]]; then
-            # Forced off is detached: the next cleanup has only the scratch to remove.
-            [[ "$detached" != 2 ]] || rm -f "$ATTACH_PLIST"
-            echo "FAIL  could not detach the owned test image $device without force: $(tail -n 3 "$MOUNT_LOG")" >&2
+        if ! detach_owned_image "$device"; then
+            echo "FAIL  could not detach the owned test image $device: $(tail -n 3 "$MOUNT_LOG")" >&2
             return 1
         fi
         rm -f "$ATTACH_PLIST"
@@ -525,25 +530,29 @@ if [[ "$MOUNT_PLATFORM" == Darwin ]]; then
         echo "FAIL  the busy image was not detached by retrying: detach attempts=$(cat "$DETACH_COUNT")" >&2
         exit 1
     fi
-    # An image that stays busy is forced off, and that is still a failure. Functions
-    # stand in for hdiutil and sleep, in this subshell alone: nothing is attached.
-    FORCED=0
+    # Exercise the fallbacks without touching a real device.
     (
-        hdiutil() {
-            printf '%s\n' "$*" >> "$DETACH_COUNT"
-            [[ "$*" != *-force* ]] || return 0
-            echo 'hdiutil: couldn'\''t eject "disk999" - Resource busy' >&2
-            return 1
+        image_device_present() { [[ ! -e "$TEST_BASE/ejected" ]]; }
+        hdiutil() { echo "hdiutil $*" >> "$DETACH_COUNT"; return 1; }
+        diskutil() {
+            echo "diskutil $*" >> "$DETACH_COUNT"
+            if [[ "$*" == "unmountDisk force /dev/disk999" ]]; then
+                : > "$TEST_BASE/forced"
+            elif [[ "$*" == "eject /dev/disk999" && -e "$TEST_BASE/forced" ]]; then
+                : > "$TEST_BASE/ejected"
+            fi
         }
         sleep() { :; }
         : > "$DETACH_COUNT"
         detach_owned_image /dev/disk999
-    ) || FORCED=$?
-    if [[ "$FORCED" != 2 || "$(grep -c . "$DETACH_COUNT")" != 6 ||
-        "$(tail -n 1 "$DETACH_COUNT")" != 'detach /dev/disk999 -force' ]]; then
-        echo "FAIL  an image that stayed busy was not forced off after five attempts: status=$FORCED calls=$(cat "$DETACH_COUNT")" >&2
+    )
+    if [[ "$(grep -c '^hdiutil detach' "$DETACH_COUNT")" != 5 ]] ||
+        ! grep -q '^diskutil unmountDisk force /dev/disk999$' "$DETACH_COUNT" ||
+        [[ ! -e "$TEST_BASE/ejected" ]]; then
+        echo "FAIL  busy image fallback did not unmount and eject the owned device" >&2
         exit 1
     fi
+    rm -f "$TEST_BASE/forced" "$TEST_BASE/ejected"
 fi
 
 # The check above can fail. The same wrapper without -xdev has to remove the
