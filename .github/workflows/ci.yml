@@ -280,6 +280,11 @@ jobs:
           scripts/tools.sh --check
       - name: chore test:scripts
         run: chore test:scripts
+      # What the build and the fixtures hold on this runner's disk, after a
+      # failing tier too: the work volume has a 10 GiB limit.
+      - name: Report disk use
+        if: ${{ !cancelled() }}
+        run: du -sh target target/*/deps .vm-share tmp 2>/dev/null || true
       - name: Keep the tier logs
         # A tier writes its whole output to tmp/logs/<tier>.log and prints a
         # verdict naming it; on a runner that file is deleted minutes later,
@@ -511,6 +516,9 @@ jobs:
       - name: chore test
         id: tier
         run: chore test
+      - name: Report disk use
+        if: ${{ !cancelled() }}
+        run: du -sh target target/*/deps .vm-share tmp 2>/dev/null || true
       - name: Keep the tier logs
         # A tier writes its whole output to tmp/logs/<tier>.log and prints a
         # verdict naming it; on a runner that file is deleted minutes later,
@@ -622,6 +630,9 @@ jobs:
       - name: chore test:kernel-new
         id: tier
         run: chore test:kernel-new
+      - name: Report disk use
+        if: ${{ !cancelled() }}
+        run: du -sh target target/*/deps .vm-share tmp 2>/dev/null || true
       - name: Keep the tier logs
         if: always() && steps.tier.outcome != 'skipped'
         uses: actions/upload-artifact@v4
@@ -695,6 +706,9 @@ jobs:
       # same bytes the x86_64 job's guest reads.
       - name: chore test:images
         run: chore test:images
+      - name: Report disk use
+        if: ${{ !cancelled() }}
+        run: du -sh target target/*/deps .vm-share tmp 2>/dev/null || true
       - name: Keep the tier logs
         # A tier writes its whole output to tmp/logs/<tier>.log and prints a
         # verdict naming it; on a runner that file is deleted minutes later,
@@ -798,6 +812,9 @@ jobs:
         run: scripts/cli-install.sh --print-bin-dir >> "$GITHUB_PATH"
       - name: chore test:cli
         run: chore test:cli
+      - name: Report disk use
+        if: ${{ !cancelled() }}
+        run: du -sh target target/*/deps .vm-share tmp 2>/dev/null || true
       - name: Keep the tier logs
         # A tier writes its whole output to tmp/logs/<tier>.log and prints a
         # verdict naming it; on a runner that file is deleted minutes later,
@@ -959,6 +976,9 @@ jobs:
           version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
           tarball="$(bash ../rust-fs-core/scripts/package-cli.sh "$version" linux-x86_64 | tail -n 1)"
           tar -tvzf "$tarball"
+      - name: Report disk use
+        if: ${{ !cancelled() }}
+        run: du -sh target target/*/deps .vm-share tmp 2>/dev/null || true
       - name: Keep the tier logs
         # Not before the tier ran: there is no log then, and this step's red
         # would hide the real one.
