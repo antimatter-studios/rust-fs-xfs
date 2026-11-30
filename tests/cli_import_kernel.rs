@@ -492,8 +492,8 @@ fn import_preserving_links_and_times_is_what_the_kernel_reads() {
     std::fs::write(tree.join("f1"), b"data\n").unwrap();
     std::fs::hard_link(tree.join("f1"), tree.join("d/f2")).unwrap();
     std::fs::hard_link(tree.join("f1"), tree.join("f3")).unwrap();
-    std::os::unix::fs::symlink("f1", tree.join("rel")).unwrap();
-    std::os::unix::fs::symlink("/abs/target", tree.join("abs")).unwrap();
+    symlink("f1", &tree.join("rel"));
+    symlink("/abs/target", &tree.join("abs"));
     for path in ["f1", "d"] {
         // touch -t reads local time; UTC pins the expected epoch on every host.
         ok(std::process::Command::new("touch").env("TZ", "UTC").args([
@@ -562,4 +562,14 @@ fn import_preserving_links_and_times_is_what_the_kernel_reads() {
         .collect();
     assert_eq!(times, ["1577934245 1577934245"; 2], "{out}");
     let _ = std::fs::remove_dir_all(&tree);
+}
+
+/// A symbolic link on the host. Windows needs a privilege (or developer
+/// mode) for one, and this suite runs where the Linux guest does.
+fn symlink(target: &str, link: &std::path::Path) {
+    #[cfg(unix)]
+    let made = std::os::unix::fs::symlink(target, link);
+    #[cfg(windows)]
+    let made = std::os::windows::fs::symlink_file(target, link);
+    made.unwrap_or_else(|e| panic!("symlink {} -> {target}: {e}", link.display()));
 }
