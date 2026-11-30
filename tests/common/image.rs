@@ -13,7 +13,6 @@ use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::ops::Range;
-use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -27,6 +26,67 @@ pub const SMALL_FILE_LIMIT: u64 = 1 << 20;
 /// The start of an image that holds its primary superblock, whatever the
 /// sector size: XFS sectors are at most 32 KiB.
 const HEAD: u64 = 64 << 10;
+
+/// Fill `buf` from `offset` of `file`, without the file's cursor: pread on
+/// Unix. Windows has no read that leaves the cursor alone, so there it is
+/// `seek_read`, which moves it; nothing here reads a file by its cursor.
+pub fn read_exact_at(file: &File, mut buf: &mut [u8], mut offset: u64) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        let _ = &mut offset;
+        let _ = &mut buf;
+        std::os::unix::fs::FileExt::read_exact_at(file, buf, offset)
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::FileExt;
+        while !buf.is_empty() {
+            match file.seek_read(buf, offset)? {
+                0 => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        "failed to fill whole buffer",
+                    ))
+                }
+                n => {
+                    buf = &mut buf[n..];
+                    offset += n as u64;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Write all of `bytes` at `offset` of `file`: pwrite on Unix, `seek_write`
+/// on Windows (see [`read_exact_at`]).
+pub fn write_all_at(file: &File, mut bytes: &[u8], mut offset: u64) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        let _ = &mut offset;
+        let _ = &mut bytes;
+        std::os::unix::fs::FileExt::write_all_at(file, bytes, offset)
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::FileExt;
+        while !bytes.is_empty() {
+            match file.seek_write(bytes, offset)? {
+                0 => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::WriteZero,
+                        "failed to write whole buffer",
+                    ))
+                }
+                n => {
+                    bytes = &bytes[n..];
+                    offset += n as u64;
+                }
+            }
+        }
+        Ok(())
+    }
+}
 
 /// An image read a range at a time.
 pub struct Image {
@@ -52,8 +112,7 @@ impl Image {
 
     /// Fill `buf` from `offset`. The whole range must be inside the image.
     pub fn read_into(&self, offset: u64, buf: &mut [u8]) {
-        self.file
-            .read_exact_at(buf, offset)
+        read_exact_at(&self.file, buf, offset)
             .unwrap_or_else(|e| panic!("read {} bytes at {offset}: {e}", buf.len()));
     }
 
