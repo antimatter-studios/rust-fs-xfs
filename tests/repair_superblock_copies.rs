@@ -1,95 +1,67 @@
 //! A damaged secondary superblock is rewritten from the primary, and only
 //! that copy (#391).
 //!
-//! Each case damages a copy on a volume this crate's `mkfs` made in
-//! memory, plans a repair, applies it and checks the volume again: one
+//! Each case damages a copy on a volume this crate's `mkfs` made on
+//! disk, plans a repair, applies it and checks the volume again: one
 //! field, or the checksum alone, is repaired; a copy naming another
 //! filesystem, and two damaged copies, refuse the plan, and nothing is
 //! written. What `xfs_db` and `xfs_repair -n` make of a repair is
 //! `tests/cli_superblock_repair_oracle.rs`.
 
-use fs_core::{BlockDevice, BlockRead};
+mod file_volume;
+
+use file_volume::FileVolume;
+use fs_core::{BlockDevice, BlockRead, FileDevice};
 use fs_xfs::check::Code;
 use fs_xfs::repair::{apply, plan, Exclusive, Status};
 use fs_xfs::Filesystem;
-use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 const BYTES: u64 = 400 * 1024 * 1024;
-const SECTOR: usize = 512;
-
-struct Sparse(Mutex<BTreeMap<u64, Box<[u8; SECTOR]>>>);
-
-impl BlockRead for Sparse {
-    fn read_at(&self, offset: u64, buf: &mut [u8]) -> fs_core::Result<()> {
-        let sectors = self.0.lock().unwrap();
-        let mut done = 0;
-        while done < buf.len() {
-            let at = offset + done as u64;
-            let (sector, within) = (at / SECTOR as u64, (at % SECTOR as u64) as usize);
-            let n = (SECTOR - within).min(buf.len() - done);
-            match sectors.get(&sector) {
-                Some(s) => buf[done..done + n].copy_from_slice(&s[within..within + n]),
-                None => buf[done..done + n].fill(0),
-            }
-            done += n;
-        }
-        Ok(())
-    }
-    fn size_bytes(&self) -> u64 {
-        BYTES
-    }
-}
-
-impl BlockDevice for Sparse {
-    fn write_at(&self, offset: u64, buf: &[u8]) -> fs_core::Result<()> {
-        let mut sectors = self.0.lock().unwrap();
-        let mut done = 0;
-        while done < buf.len() {
-            let at = offset + done as u64;
-            let (sector, within) = (at / SECTOR as u64, (at % SECTOR as u64) as usize);
-            let n = (SECTOR - within).min(buf.len() - done);
-            sectors
-                .entry(sector)
-                .or_insert_with(|| Box::new([0; SECTOR]))[within..within + n]
-                .copy_from_slice(&buf[done..done + n]);
-            done += n;
-        }
-        Ok(())
-    }
-    fn is_writable(&self) -> bool {
-        true
-    }
-}
 
 const SECT: usize = 512;
 const LOGBLOCKS: usize = 96;
 const UUID: usize = 32;
 const CRC: usize = 224;
 
-fn volume() -> Arc<Sparse> {
-    let dev = Arc::new(Sparse(Mutex::new(BTreeMap::new())));
+/// A volume this crate's mkfs made, on disk.
+struct Volume {
+    file: FileVolume,
+    dev: Arc<FileDevice>,
+}
+
+impl std::ops::Deref for Volume {
+    type Target = Arc<FileDevice>;
+    fn deref(&self) -> &Arc<FileDevice> {
+        &self.dev
+    }
+}
+
+fn volume() -> Volume {
+    let file = FileVolume::new("sb-copies", BYTES);
+    let dev = file.device();
     let options = fs_xfs::mkfs::Options {
         agcount: Some(4),
         ..fs_xfs::mkfs::Options::default()
     };
     fs_xfs::mkfs::format(dev.as_ref(), &options).expect("mkfs");
-    dev
+    dev.flush().expect("flush");
+    Volume { file, dev }
 }
 
-fn mount(dev: &Arc<Sparse>) -> Filesystem {
-    Filesystem::mount(dev.clone() as Arc<dyn BlockRead>).expect("mount")
+fn mount(dev: &Volume) -> Filesystem {
+    Filesystem::mount(dev.dev.clone() as Arc<dyn BlockRead>).expect("mount")
 }
 
 /// Where group `ag`'s superblock copy starts.
-fn copy_at(dev: &Arc<Sparse>, ag: u64) -> u64 {
+fn copy_at(dev: &Volume, ag: u64) -> u64 {
     let sb = mount(dev).superblock().clone();
     ag * u64::from(sb.agblocks) * u64::from(sb.blocksize)
 }
 
 /// Change group `ag`'s copy with `edit`, and stamp its checksum again
 /// when `restamp` says so.
-fn damage(dev: &Arc<Sparse>, ag: u64, restamp: bool, edit: impl Fn(&mut [u8])) {
+fn damage(dev: &Volume, ag: u64, restamp: bool, edit: impl Fn(&mut [u8])) {
     let at = copy_at(dev, ag);
     let mut sector = vec![0u8; SECT];
     dev.read_at(at, &mut sector).unwrap();
@@ -98,33 +70,40 @@ fn damage(dev: &Arc<Sparse>, ag: u64, restamp: bool, edit: impl Fn(&mut [u8])) {
         fs_xfs::group_write::restamp_crc(&mut sector, CRC);
     }
     dev.write_at(at, &sector).unwrap();
+    dev.flush().unwrap();
 }
 
-fn image(dev: &Arc<Sparse>) -> BTreeMap<u64, Box<[u8; SECTOR]>> {
-    dev.0.lock().unwrap().clone()
+/// The volume as it is now: a sparse copy on disk.
+fn image(dev: &Volume) -> FileVolume {
+    dev.flush().unwrap();
+    dev.file.snapshot()
+}
+
+/// Whether the volume still holds exactly what `before` does.
+fn unchanged(dev: &Volume, before: &FileVolume) -> bool {
+    dev.flush().unwrap();
+    dev.file.differences(before, SECT).is_empty()
 }
 
 /// The volume changed in group `ag`'s copy and nowhere else, and that
 /// copy is now the primary, byte for byte: what `xfs_repair` writes.
-fn only_the_copy_changed(dev: &Arc<Sparse>, before: &BTreeMap<u64, Box<[u8; SECTOR]>>, ag: u64) {
+fn only_the_copy_changed(dev: &Volume, before: &FileVolume, ag: u64) {
+    dev.flush().unwrap();
     let sector = copy_at(dev, ag) / SECT as u64;
-    let mut after = image(dev);
-    let mut before = before.clone();
-    let copy = after.remove(&sector).expect("the copy");
-    before.remove(&sector);
+    let changed = dev.file.differences(before, SECT);
     assert!(
-        after == before,
-        "the repair changed more than group {ag}'s copy"
+        changed.iter().all(|&s| s == sector),
+        "the repair changed more than group {ag}'s copy: sectors {changed:?}"
     );
     assert_eq!(
-        copy.as_slice(),
-        image(dev)[&0].as_slice(),
+        dev.file.read(sector * SECT as u64, SECT),
+        dev.file.read(0, SECT),
         "the copy is not the primary"
     );
 }
 
 /// Plan and apply, then check again: how many changes, and what is left.
-fn repair(dev: &Arc<Sparse>) -> (usize, Vec<Code>) {
+fn repair(dev: &Volume) -> (usize, Vec<Code>) {
     let fs = mount(dev);
     let access = Exclusive::asserted_by_caller();
     let planned = plan(&fs, &access);
@@ -152,7 +131,7 @@ fn one_damaged_field_is_rewritten_from_the_primary_and_only_that() {
     // Again: nothing to do, nothing written.
     let repaired = image(&dev);
     assert_eq!(repair(&dev), (0, vec![]));
-    assert!(image(&dev) == repaired);
+    assert!(unchanged(&dev, &repaired));
 }
 
 #[test]
@@ -189,7 +168,7 @@ fn a_copy_naming_another_filesystem_or_two_damaged_copies_refuse_and_write_nothi
         assert_eq!(planned.status, Status::Refused, "{:?}", planned.changes);
         assert!(planned.changes.is_empty());
         assert!(apply(&planned, dev.as_ref(), 0, &access).is_err());
-        assert!(image(&dev) == before, "a refused plan wrote");
+        assert!(unchanged(&dev, &before), "a refused plan wrote");
     }
 }
 
@@ -207,5 +186,5 @@ fn a_plan_made_from_bytes_that_have_changed_since_is_not_applied() {
     });
     let before = image(&dev);
     assert!(apply(&planned, dev.as_ref(), 0, &access).is_err());
-    assert!(image(&dev) == before, "a stale plan wrote");
+    assert!(unchanged(&dev, &before), "a stale plan wrote");
 }
