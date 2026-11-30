@@ -7,7 +7,6 @@ use common::image::sha256_file;
 use common::{guest_quote, kernel_run, scratch};
 use fs_xfs::{inode::Format, Filesystem};
 use std::collections::BTreeMap;
-use std::os::unix::fs::FileExt;
 use std::sync::Arc;
 
 fn agrees(name: &str, options: &str) {
@@ -161,7 +160,7 @@ fn faults(source: &scratch::Volume) {
         let start = parent.inode().data_fork_range(parent.raw().len()).0;
         let base = fs.inode_offset(parent.inode().ino).unwrap() + start as u64;
         if fault == "unreadable" {
-            at.write_all_at(&[255], base).unwrap();
+            common::image::write_all_at(&at, &[255], base).unwrap();
         } else {
             let raw = &parent.raw()[start..];
             assert_eq!(raw[1], 0, "small fixture uses narrow inode numbers");
@@ -173,7 +172,8 @@ fn faults(source: &scratch::Volume) {
                 let end = cur + fs_xfs::dir::offsets::sf_entry::NAME + n;
                 let ftype = usize::from(fs.superblock().has_ftype());
                 if &raw[cur + 3..end] == name {
-                    at.write_all_at(
+                    common::image::write_all_at(
+                        &at,
                         &(replacement as u32).to_be_bytes(),
                         base + (end + ftype) as u64,
                     )

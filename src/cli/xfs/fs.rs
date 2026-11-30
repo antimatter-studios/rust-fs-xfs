@@ -497,48 +497,48 @@ fn run(matches: &ArgMatches) -> Result<Outcome, CliError> {
             let format = CliFormat::of(matches, &std::env::args_os().collect::<Vec<_>>());
             ls_recursive(
                 &super::device::mount(target, offset)?,
-                path_arg(sub),
+                path_arg(sub)?,
                 sub,
                 format,
             )
         }
-        "ls" => ls(&super::device::mount(target, offset)?, path_arg(sub)),
-        "stat" => stat(&super::device::mount(target, offset)?, path_arg(sub)),
+        "ls" => ls(&super::device::mount(target, offset)?, path_arg(sub)?),
+        "stat" => stat(&super::device::mount(target, offset)?, path_arg(sub)?),
         "xattr" => xattr(
             &super::device::mount(target, offset)?,
-            path_arg(sub),
+            path_arg(sub)?,
             sub.get_one::<OsString>("name").map(os_bytes),
             sub.get_one("output"),
         ),
         "read" => read(
             &super::device::mount(target, offset)?,
-            path_arg(sub),
+            path_arg(sub)?,
             sub.get_one("output"),
         ),
         "import" => super::import::import(target, offset, sub),
         "export" => super::export::export(&super::device::mount(target, offset)?, target, sub),
         "write" => match sub.get_one::<u64>("at") {
-            Some(&at) => write_at(target, offset, path_arg(sub), at),
-            None => write(target, offset, path_arg(sub)),
+            Some(&at) => write_at(target, offset, path_arg(sub)?, at),
+            None => write(target, offset, path_arg(sub)?),
         },
-        "mkdir" if sub.get_flag("parents") => mkdir_parents(target, offset, path_arg(sub)),
-        "mkdir" => mkdir(target, offset, path_arg(sub)),
+        "mkdir" if sub.get_flag("parents") => mkdir_parents(target, offset, path_arg(sub)?),
+        "mkdir" => mkdir(target, offset, path_arg(sub)?),
         "truncate" => truncate(
             target,
             offset,
-            path_arg(sub),
+            path_arg(sub)?,
             *sub.get_one::<u64>("size").expect("clap requires the size"),
         ),
-        "rm" => remove(target, offset, path_arg(sub), Removal::Name),
-        "rmdir" => remove(target, offset, path_arg(sub), Removal::Directory),
+        "rm" => remove(target, offset, path_arg(sub)?, Removal::Name),
+        "rmdir" => remove(target, offset, path_arg(sub)?, Removal::Directory),
         "ln" => ln(
             target,
             offset,
             os_bytes(
                 sub.get_one::<OsString>("link-target")
                     .expect("required target"),
-            ),
-            path_arg(sub),
+            )?,
+            path_arg(sub)?,
             sub.get_flag("symbolic"),
         ),
         "mv" => mv(
@@ -547,8 +547,8 @@ fn run(matches: &ArgMatches) -> Result<Outcome, CliError> {
             os_bytes(
                 sub.get_one::<OsString>("source")
                     .expect("clap requires the source"),
-            ),
-            path_arg(sub),
+            )?,
+            path_arg(sub)?,
         ),
         "get" | "info" => get(
             &super::device::mount(target, offset)?,
@@ -562,7 +562,7 @@ fn run(matches: &ArgMatches) -> Result<Outcome, CliError> {
     }
 }
 
-fn path_arg(sub: &ArgMatches) -> &[u8] {
+fn path_arg(sub: &ArgMatches) -> Result<&[u8], CliError> {
     let path = sub
         .get_one::<OsString>("path")
         .expect("clap requires or defaults the path");
@@ -573,14 +573,23 @@ fn path_arg(sub: &ArgMatches) -> &[u8] {
 /// bytes and need not be UTF-8, and a name `ls` printed must resolve when
 /// it is handed back.
 #[cfg(unix)]
-fn os_bytes(s: &OsString) -> &[u8] {
+fn os_bytes(s: &OsString) -> Result<&[u8], CliError> {
     use std::os::unix::ffi::OsStrExt;
-    s.as_bytes()
+    Ok(s.as_bytes())
 }
 
+/// On Windows an argument is UTF-16, and a name is its UTF-8. One that is
+/// not valid Unicode (an unpaired surrogate) names nothing on the volume,
+/// so it is refused: it used to become the empty path, and the verb went
+/// ahead on that.
 #[cfg(not(unix))]
-fn os_bytes(s: &OsString) -> &[u8] {
-    s.to_str().map(str::as_bytes).unwrap_or_default()
+fn os_bytes(s: &OsString) -> Result<&[u8], CliError> {
+    s.to_str().map(str::as_bytes).ok_or_else(|| {
+        CliError::usage(format!(
+            "{} is not valid Unicode, so it cannot name anything on the volume",
+            s.to_string_lossy()
+        ))
+    })
 }
 
 pub(super) fn show(bytes: &[u8]) -> String {
