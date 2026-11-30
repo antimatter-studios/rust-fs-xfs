@@ -18,6 +18,10 @@
 #[path = "common/sparse.rs"]
 mod sparse;
 
+mod file_volume;
+
+use file_volume::FileVolume;
+
 use fs_core::{BlockDevice, BlockRead};
 use fs_xfs::alloc_btree::{walk_from_agf, Order};
 use fs_xfs::{Error, Filesystem};
@@ -121,6 +125,43 @@ fn mounted() -> (Arc<Sparse>, Filesystem) {
     (dev, fs)
 }
 
+/// A mounted volume, on disk, whose every free block holds [`STALE`].
+///
+/// mkfs zeroes the start of the volume, and a fresh file reads as zeros,
+/// so every free block, read off the volume's own free-space tree, is
+/// filled with STALE before the volume is mounted for writing.
+fn mounted_on_disk() -> (FileVolume, Filesystem) {
+    let volume = FileVolume::new("write-through-holes", BYTES);
+    let dev = volume.device();
+    fs_xfs::mkfs::format(dev.as_ref(), &fs_xfs::mkfs::Options::default()).expect("mkfs");
+    {
+        let fs = Filesystem::mount(dev.clone() as Arc<dyn BlockRead>).expect("mount");
+        let sb = fs.superblock().clone();
+        let bs = u64::from(sb.blocksize);
+        for ag in 0..sb.agcount {
+            let agf = fs.read_agf(ag).expect("agf");
+            let ag_start = u64::from(ag) * u64::from(sb.agblocks) * bs;
+            let read = |b: u32| -> fs_xfs::Result<Vec<u8>> {
+                let mut raw = vec![0u8; bs as usize];
+                dev.read_at(ag_start + u64::from(b) * bs, &mut raw)?;
+                Ok(raw)
+            };
+            let free = walk_from_agf(&sb, &agf, Order::ByBlock, read).expect("free space");
+            // A block at a time: a free run is up to a whole group.
+            let stale = vec![STALE; bs as usize];
+            for run in free {
+                for block in 0..u64::from(run.blockcount) {
+                    let at = ag_start + (u64::from(run.startblock) + block) * bs;
+                    dev.write_at(at, &stale).expect("dirty");
+                }
+            }
+        }
+        dev.flush().expect("flush");
+    }
+    let fs = Filesystem::mount_rw(dev as Arc<dyn BlockDevice>).expect("mount_rw");
+    (volume, fs)
+}
+
 /// A file and the bytes it should hold.
 struct Modelled {
     ino: u64,
@@ -205,7 +246,7 @@ fn a_mounted_volume_holds_nothing_for_its_free_blocks() {
 
 #[test]
 fn a_write_into_an_empty_file_at_an_offset_leaves_a_leading_hole() {
-    let (_dev, fs) = mounted();
+    let (_volume, fs) = mounted_on_disk();
     let bs = u64::from(fs.superblock().blocksize);
     let mut f = Modelled::new(&fs, b"leading");
     f.write(&fs, 3 * bs + 100, &pattern(500, 7));
@@ -214,7 +255,7 @@ fn a_write_into_an_empty_file_at_an_offset_leaves_a_leading_hole() {
 
 #[test]
 fn a_write_past_the_end_zero_fills_the_gap_and_the_old_tail() {
-    let (_dev, fs) = mounted();
+    let (_volume, fs) = mounted_on_disk();
     let bs = u64::from(fs.superblock().blocksize);
     let mut f = Modelled::new(&fs, b"grow");
     f.write(&fs, 0, &pattern(1000, 1));
@@ -228,7 +269,7 @@ fn a_write_past_the_end_zero_fills_the_gap_and_the_old_tail() {
 
 #[test]
 fn a_write_into_a_hole_between_extents_fills_only_that_hole() {
-    let (_dev, fs) = mounted();
+    let (_volume, fs) = mounted_on_disk();
     let bs = u64::from(fs.superblock().blocksize);
     let mut f = Modelled::new(&fs, b"middle");
     f.write(&fs, 0, &pattern(bs as usize, 4));
@@ -246,7 +287,7 @@ fn a_write_into_a_hole_between_extents_fills_only_that_hole() {
 
 #[test]
 fn a_write_across_data_and_holes_overwrites_and_allocates() {
-    let (_dev, fs) = mounted();
+    let (_volume, fs) = mounted_on_disk();
     let bs = u64::from(fs.superblock().blocksize);
     let mut f = Modelled::new(&fs, b"across");
     f.write(&fs, bs, &pattern(bs as usize, 8));
@@ -259,7 +300,7 @@ fn a_write_across_data_and_holes_overwrites_and_allocates() {
 
 #[test]
 fn many_writes_on_one_mount_each_build_on_the_last() {
-    let (_dev, fs) = mounted();
+    let (_volume, fs) = mounted_on_disk();
     let bs = u64::from(fs.superblock().blocksize);
     let mut f = Modelled::new(&fs, b"many");
     for (i, at) in [7 * bs, 0, 3 * bs + 5, 2 * bs - 1, 9 * bs + 9]
@@ -273,7 +314,7 @@ fn many_writes_on_one_mount_each_build_on_the_last() {
 
 #[test]
 fn what_it_cannot_do_is_refused_before_it_writes() {
-    let (_dev, fs) = mounted();
+    let (_volume, fs) = mounted_on_disk();
     let root = fs.superblock().rootino;
     let (dir, _) = fs.create_directory(root, b"d", 0o040755).expect("mkdir");
     assert!(matches!(fs.write(dir, 0, b"x"), Err(Error::NotAFile)));
