@@ -500,7 +500,7 @@ fn run(matches: &ArgMatches) -> Result<Outcome, CliError> {
         "xattr" => xattr(
             &super::device::mount(target, offset)?,
             path_arg(sub)?,
-            sub.get_one::<OsString>("name").map(os_bytes),
+            sub.get_one::<OsString>("name").map(os_bytes).transpose()?,
             sub.get_one("output"),
         ),
         "read" => read(
