@@ -16,16 +16,13 @@
 //! zeroed allocation is lazy on Linux, so a test that only waited for an
 //! abort could pass on one machine and kill the run on another.
 
-#[path = "common/sparse.rs"]
-mod sparse;
-
+use fs_core::test_support::FileVolume;
 use fs_core::{BlockDevice, BlockRead};
 use fs_xfs::superblock::offsets as sbo;
 use fs_xfs::Filesystem;
 use std::alloc::{GlobalAlloc, Layout, System};
-use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 struct Measured;
 
@@ -58,48 +55,15 @@ const CEILING: usize = 64 << 20;
 const BYTES: u64 = 300 * 1024 * 1024;
 const SECTOR: usize = 512;
 
-struct Sparse(Mutex<BTreeMap<u64, Box<[u8; SECTOR]>>>);
-
-impl BlockRead for Sparse {
-    fn read_at(&self, offset: u64, buf: &mut [u8]) -> fs_core::Result<()> {
-        let sectors = self.0.lock().unwrap();
-        let mut done = 0;
-        while done < buf.len() {
-            let at = offset + done as u64;
-            let (sector, within) = (at / SECTOR as u64, (at % SECTOR as u64) as usize);
-            let n = (SECTOR - within).min(buf.len() - done);
-            match sectors.get(&sector) {
-                Some(s) => buf[done..done + n].copy_from_slice(&s[within..within + n]),
-                None => buf[done..done + n].fill(0),
-            }
-            done += n;
-        }
-        Ok(())
-    }
-    fn size_bytes(&self) -> u64 {
-        BYTES
-    }
-}
-
-impl BlockDevice for Sparse {
-    fn write_at(&self, offset: u64, buf: &[u8]) -> fs_core::Result<()> {
-        let mut sectors = self.0.lock().unwrap();
-        sparse::write(&mut sectors, SECTOR, 0, offset, buf);
-        Ok(())
-    }
-    fn is_writable(&self) -> bool {
-        true
-    }
-}
-
 /// 2^28 realtime extents of one 4 KiB block: a terabyte of realtime
 /// section, described consistently, on a volume with no realtime device.
 const REXTENTS: u64 = 1 << 28;
 
 /// This crate's `mkfs`, then every superblock copy given a large,
-/// self-consistent realtime section.
-fn volume() -> Arc<Sparse> {
-    let dev = Arc::new(Sparse(Mutex::new(BTreeMap::new())));
+/// self-consistent realtime section, on a volume on disk.
+fn volume() -> FileVolume {
+    let volume = FileVolume::new("realtime-bounds", BYTES);
+    let dev = volume.device();
     fs_xfs::mkfs::format(dev.as_ref(), &fs_xfs::mkfs::Options::default()).expect("mkfs");
     let sb = Filesystem::mount(dev.clone() as Arc<dyn BlockRead>)
         .expect("mount")
@@ -119,13 +83,13 @@ fn volume() -> Arc<Sparse> {
         fs_xfs::group_write::restamp_crc(&mut s, sbo::CRC);
         dev.write_at(at, &s).unwrap();
     }
-    dev
+    volume
 }
 
 #[test]
 fn checking_a_claimed_realtime_section_allocates_what_files_map_not_what_it_claims() {
-    let dev = volume();
-    let fs = Filesystem::mount(dev as Arc<dyn BlockRead>).expect("mount");
+    let volume = volume();
+    let fs = Filesystem::mount(volume.read_only() as Arc<dyn BlockRead>).expect("mount");
     assert_eq!(
         fs.superblock().rextents,
         REXTENTS,
@@ -148,7 +112,8 @@ fn checking_a_claimed_realtime_section_allocates_what_files_map_not_what_it_clai
 
 #[test]
 fn a_whole_file_read_is_bounded_by_the_data_device_without_a_realtime_one() {
-    let dev = volume();
+    let volume = volume();
+    let dev = volume.device();
     let fs = Filesystem::mount(dev.clone() as Arc<dyn BlockRead>).expect("mount");
     let sb = fs.superblock().clone();
     // The realtime bitmap inode, a regular file, claiming a size past the

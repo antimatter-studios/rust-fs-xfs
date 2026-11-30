@@ -2,63 +2,28 @@
 //! (#390).
 //!
 //! These cases need no tool and no fixture: the volume is made by this
-//! crate's own `mkfs` on an in-memory device. What the kernel's own ACL
+//! crate's own `mkfs` on a sparse volume file. What the kernel's own ACL
 //! code makes of the same requests is `tests/acl_write_oracle.rs`, and
 //! inheritance on create against the kernel's is
 //! `tests/create_default_acl_oracle.rs`.
 
-#[path = "common/sparse.rs"]
-mod sparse;
-
-use fs_core::{BlockDevice, BlockRead};
+use fs_core::test_support::FileVolume;
+use fs_core::BlockDevice;
 use fs_xfs::acl::{AclEntry, AclKind};
 use fs_xfs::format::acl::tag;
 use fs_xfs::write::AttrChange;
 use fs_xfs::{Error, Filesystem};
-use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 const BYTES: u64 = 300 * 1024 * 1024;
-const SECTOR: usize = 512;
 
-struct Sparse(Mutex<BTreeMap<u64, Box<[u8; SECTOR]>>>);
-
-impl BlockRead for Sparse {
-    fn read_at(&self, offset: u64, buf: &mut [u8]) -> fs_core::Result<()> {
-        let sectors = self.0.lock().unwrap();
-        let mut done = 0;
-        while done < buf.len() {
-            let at = offset + done as u64;
-            let (sector, within) = (at / SECTOR as u64, (at % SECTOR as u64) as usize);
-            let n = (SECTOR - within).min(buf.len() - done);
-            match sectors.get(&sector) {
-                Some(s) => buf[done..done + n].copy_from_slice(&s[within..within + n]),
-                None => buf[done..done + n].fill(0),
-            }
-            done += n;
-        }
-        Ok(())
-    }
-    fn size_bytes(&self) -> u64 {
-        BYTES
-    }
-}
-
-impl BlockDevice for Sparse {
-    fn write_at(&self, offset: u64, buf: &[u8]) -> fs_core::Result<()> {
-        let mut sectors = self.0.lock().unwrap();
-        sparse::write(&mut sectors, SECTOR, 0, offset, buf);
-        Ok(())
-    }
-    fn is_writable(&self) -> bool {
-        true
-    }
-}
-
-fn mounted() -> Filesystem {
-    let dev = Arc::new(Sparse(Mutex::new(BTreeMap::new())));
+/// A mounted volume, on disk, and the file that holds it.
+fn mounted() -> (FileVolume, Filesystem) {
+    let volume = FileVolume::new("acl-write", BYTES);
+    let dev = volume.device();
     fs_xfs::mkfs::format(dev.as_ref(), &fs_xfs::mkfs::Options::default()).expect("mkfs");
-    Filesystem::mount_rw(dev as Arc<dyn BlockDevice>).expect("mount_rw")
+    let fs = Filesystem::mount_rw(dev as Arc<dyn BlockDevice>).expect("mount_rw");
+    (volume, fs)
 }
 
 fn e(tag: u32, id: u32, perm: u16) -> AclEntry {
@@ -81,7 +46,7 @@ fn named() -> Vec<AclEntry> {
 
 #[test]
 fn an_access_acl_sets_the_mode_it_implies_and_reads_back() {
-    let fs = mounted();
+    let (_volume, fs) = mounted();
     let root = fs.superblock().rootino;
     let (f, _) = fs.create_file(root, b"f", 0o100644).expect("create");
     fs.set_acl(f, AclKind::Access, &named()).expect("set");
@@ -91,7 +56,7 @@ fn an_access_acl_sets_the_mode_it_implies_and_reads_back() {
 
 #[test]
 fn an_acl_the_mode_already_says_is_stored_as_the_mode() {
-    let fs = mounted();
+    let (_volume, fs) = mounted();
     let root = fs.superblock().rootino;
     let (f, _) = fs.create_file(root, b"f", 0o100644).expect("create");
     fs.set_acl(
@@ -110,7 +75,7 @@ fn an_acl_the_mode_already_says_is_stored_as_the_mode() {
 
 #[test]
 fn chmod_moves_an_acls_base_entries_and_set_attributes_will_not() {
-    let fs = mounted();
+    let (_volume, fs) = mounted();
     let root = fs.superblock().rootino;
     let (f, _) = fs.create_file(root, b"f", 0o100644).expect("create");
     fs.set_acl(f, AclKind::Access, &named()).expect("set");
@@ -140,7 +105,7 @@ fn chmod_moves_an_acls_base_entries_and_set_attributes_will_not() {
 
 #[test]
 fn removing_an_acl_keeps_the_mode_and_a_default_needs_a_directory() {
-    let fs = mounted();
+    let (_volume, fs) = mounted();
     let root = fs.superblock().rootino;
     let (f, _) = fs.create_file(root, b"f", 0o100644).expect("create");
     fs.set_acl(f, AclKind::Access, &named()).expect("set");
@@ -155,7 +120,7 @@ fn removing_an_acl_keeps_the_mode_and_a_default_needs_a_directory() {
 
 #[test]
 fn a_new_inode_inherits_its_directorys_default() {
-    let fs = mounted();
+    let (_volume, fs) = mounted();
     let root = fs.superblock().rootino;
     let (d, _) = fs.create_directory(root, b"d", 0o040755).expect("mkdir");
     let default = vec![

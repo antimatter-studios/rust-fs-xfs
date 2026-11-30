@@ -15,50 +15,12 @@
 //! damage as `dir.unreadable`, which `tests/cli_fsck_oracle.rs` grades
 //! against `xfs_repair -n`.
 
-#[path = "common/sparse.rs"]
-mod sparse;
-
+use fs_core::test_support::FileVolume;
 use fs_core::{BlockDevice, BlockRead};
 use fs_xfs::Filesystem;
-use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 const BYTES: u64 = 300 * 1024 * 1024;
-const SECTOR: usize = 512;
-
-struct Sparse(Mutex<BTreeMap<u64, Box<[u8; SECTOR]>>>);
-
-impl BlockRead for Sparse {
-    fn read_at(&self, offset: u64, buf: &mut [u8]) -> fs_core::Result<()> {
-        let sectors = self.0.lock().unwrap();
-        let mut done = 0;
-        while done < buf.len() {
-            let at = offset + done as u64;
-            let (sector, within) = (at / SECTOR as u64, (at % SECTOR as u64) as usize);
-            let n = (SECTOR - within).min(buf.len() - done);
-            match sectors.get(&sector) {
-                Some(s) => buf[done..done + n].copy_from_slice(&s[within..within + n]),
-                None => buf[done..done + n].fill(0),
-            }
-            done += n;
-        }
-        Ok(())
-    }
-    fn size_bytes(&self) -> u64 {
-        BYTES
-    }
-}
-
-impl BlockDevice for Sparse {
-    fn write_at(&self, offset: u64, buf: &[u8]) -> fs_core::Result<()> {
-        let mut sectors = self.0.lock().unwrap();
-        sparse::write(&mut sectors, SECTOR, 0, offset, buf);
-        Ok(())
-    }
-    fn is_writable(&self) -> bool {
-        true
-    }
-}
 
 /// The v5 data block header: magic, CRC, address, LSN, UUID, owner, the
 /// three best-free records and padding.
@@ -68,9 +30,11 @@ const DATA_HDR: usize = 64;
 const DOT_TAG: usize = DATA_HDR + 14;
 
 /// A directory `d` of `names` hard links, settled to disk, its first data
-/// block's `.` tag damaged and the block's CRC stamped again.
-fn damaged(names: usize) -> Arc<Sparse> {
-    let dev = Arc::new(Sparse(Mutex::new(BTreeMap::new())));
+/// block's `.` tag damaged and the block's CRC stamped again, on a volume
+/// on disk.
+fn damaged(names: usize) -> FileVolume {
+    let volume = FileVolume::new("directory-blocks-that-do-not-parse", BYTES);
+    let dev = volume.device();
     fs_xfs::mkfs::format(dev.as_ref(), &fs_xfs::mkfs::Options::default()).expect("mkfs");
     let fs = Filesystem::mount_rw(dev.clone() as Arc<dyn BlockDevice>).expect("mount_rw");
     let root = fs.superblock().rootino;
@@ -103,11 +67,11 @@ fn damaged(names: usize) -> Arc<Sparse> {
     block[DOT_TAG..DOT_TAG + 2].copy_from_slice(&0u16.to_be_bytes());
     fs_xfs::group_write::restamp_crc(&mut block, 4);
     dev.write_at(at, &block).expect("write");
-    dev
+    volume
 }
 
-fn listed(dev: &Arc<Sparse>) -> fs_xfs::Result<usize> {
-    let fs = Filesystem::mount(dev.clone() as Arc<dyn BlockRead>).expect("mount");
+fn listed(volume: &FileVolume) -> fs_xfs::Result<usize> {
+    let fs = Filesystem::mount(volume.read_only() as Arc<dyn BlockRead>).expect("mount");
     fs.list_path("/d").map(|e| e.len())
 }
 

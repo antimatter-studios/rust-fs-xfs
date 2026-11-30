@@ -1,54 +1,17 @@
 //! The final unlink of a written file frees its inode and every block it
 //! held, on 1 KiB and 4 KiB blocks (#384). Absorbed from the earlier #384
 //! branch; the kernel's verdict on the same is `hardlinks_oracle.rs`.
-#[path = "common/sparse.rs"]
-mod sparse;
-
-use fs_core::{BlockDevice, BlockRead};
+use fs_core::test_support::FileVolume;
+use fs_core::FileDevice;
 use fs_xfs::Filesystem;
-use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
-#[derive(Default)]
-struct SparseDevice(Mutex<BTreeMap<u64, Vec<u8>>>);
+const BYTES: u64 = 320 * 1024 * 1024;
 
-impl BlockRead for SparseDevice {
-    fn read_at(&self, offset: u64, buf: &mut [u8]) -> fs_core::Result<()> {
-        let pages = self.0.lock().unwrap();
-        let mut done = 0;
-        while done < buf.len() {
-            let at = offset + done as u64;
-            let within = at as usize % 4096;
-            let count = (4096 - within).min(buf.len() - done);
-            if let Some(page) = pages.get(&(at / 4096)) {
-                buf[done..done + count].copy_from_slice(&page[within..within + count]);
-            } else {
-                buf[done..done + count].fill(0);
-            }
-            done += count;
-        }
-        Ok(())
-    }
-
-    fn size_bytes(&self) -> u64 {
-        320 * 1024 * 1024
-    }
-}
-
-impl BlockDevice for SparseDevice {
-    fn write_at(&self, offset: u64, buf: &[u8]) -> fs_core::Result<()> {
-        let mut pages = self.0.lock().unwrap();
-        sparse::write(&mut pages, 4096, 0, offset, buf);
-        Ok(())
-    }
-
-    fn is_writable(&self) -> bool {
-        true
-    }
-}
-
-fn filesystem(blocksize: u32) -> (Filesystem, Arc<SparseDevice>) {
-    let device = Arc::new(SparseDevice::default());
+/// A fresh volume on disk, mounted for writing, and its device.
+fn filesystem(blocksize: u32) -> (FileVolume, Filesystem, Arc<FileDevice>) {
+    let volume = FileVolume::new("final-unlink", BYTES);
+    let device = volume.device();
     fs_xfs::mkfs::format(
         device.as_ref(),
         &fs_xfs::mkfs::Options {
@@ -58,7 +21,7 @@ fn filesystem(blocksize: u32) -> (Filesystem, Arc<SparseDevice>) {
     )
     .unwrap();
     let fs = Filesystem::mount_rw(device.clone()).unwrap();
-    (fs, device)
+    (volume, fs, device)
 }
 
 fn free_blocks(fs: &Filesystem) -> u64 {
@@ -70,7 +33,7 @@ fn free_blocks(fs: &Filesystem) -> u64 {
 #[test]
 fn final_unlink_frees_a_populated_inode_and_its_blocks() {
     for blocksize in [1024, 4096] {
-        let (fs, _) = filesystem(blocksize);
+        let (_volume, fs, _) = filesystem(blocksize);
         let root = fs.superblock().rootino;
         let ino = fs.create_file(root, b"victim", 0o600).unwrap().0;
         let payload = vec![0x5a; blocksize as usize + 17];
@@ -133,7 +96,7 @@ fn assert_freed(fs: &Filesystem, ino: u64, gen_before: u32) {
 
 /// The volume on `device`, mounted afresh so the log is replayed, has no
 /// block that is both free and owned, and none owned by nobody.
-fn assert_clean_after_replay(device: &Arc<SparseDevice>, what: &str) {
+fn assert_clean_after_replay(device: &Arc<FileDevice>, what: &str) {
     let fresh = Filesystem::mount(device.clone()).expect("remount");
     let report = fs_xfs::check::check(&fresh);
     assert!(report.is_clean(), "{what}: {:#?}", report.findings);
@@ -146,7 +109,7 @@ fn assert_clean_after_replay(device: &Arc<SparseDevice>, what: &str) {
 #[test]
 fn final_unlink_gives_back_the_attribute_blocks() {
     for (blocksize, names) in [(1024, 60), (4096, 40)] {
-        let (fs, device) = filesystem(blocksize);
+        let (_volume, fs, device) = filesystem(blocksize);
         let root = fs.superblock().rootino;
         let ino = file_with_attribute_blocks(&fs, b"victim", names);
         let before = fs.read_inode(ino).unwrap();
@@ -171,7 +134,7 @@ fn final_unlink_gives_back_the_attribute_blocks() {
 #[test]
 fn a_rename_over_a_last_name_gives_back_the_attribute_blocks() {
     for (blocksize, names) in [(1024, 60), (4096, 40)] {
-        let (fs, device) = filesystem(blocksize);
+        let (_volume, fs, device) = filesystem(blocksize);
         let root = fs.superblock().rootino;
         let ino = file_with_attribute_blocks(&fs, b"victim", names);
         fs.create_file(root, b"replacer", 0o600).unwrap();
@@ -195,16 +158,14 @@ fn a_rename_over_a_last_name_gives_back_the_attribute_blocks() {
     }
 }
 
-/// A volume with `victim`, a file of four blocks, and `replacer`, whose
-/// victim then carries the real-time flag, written to the cleanly unmounted
-/// device with its checksum and mounted again for writing.
+/// A real-time file, its device, and the volume kept alive for comparison.
 ///
 /// The volume has no real-time section, so the flag is patched in, as
 /// `feature_bit_contract.rs` does: what is under test is only what the
 /// write paths do with an inode that says its extents are real-time ones.
-fn with_a_realtime_victim() -> (Filesystem, Arc<SparseDevice>, u64) {
+fn with_a_realtime_victim() -> (FileVolume, Filesystem, Arc<FileDevice>, u64) {
     use fs_xfs::inode::offsets::{CRC, FLAGS};
-    let (fs, device) = filesystem(4096);
+    let (volume, fs, device) = filesystem(4096);
     let root = fs.superblock().rootino;
     let ino = fs.create_file(root, b"victim", 0o600).unwrap().0;
     fs.write_into_empty_file(ino, &vec![0x5a; 4 * 4096])
@@ -226,11 +187,7 @@ fn with_a_realtime_victim() -> (Filesystem, Arc<SparseDevice>, u64) {
         fs.read_inode(ino).unwrap().is_realtime(),
         "the patched flag did not survive the mount"
     );
-    (fs, device, ino)
-}
-
-fn snapshot(device: &SparseDevice) -> BTreeMap<u64, Vec<u8>> {
-    device.0.lock().unwrap().clone()
+    (volume, fs, device, ino)
 }
 
 fn refused_as_realtime(result: fs_xfs::Result<impl std::fmt::Debug>, ino: u64) {
@@ -248,15 +205,15 @@ fn refused_as_realtime(result: fs_xfs::Result<impl std::fmt::Debug>, ino: u64) {
 /// anything the mount still held.
 #[test]
 fn a_rename_over_a_real_time_file_is_refused_and_writes_nothing() {
-    let (fs, device, ino) = with_a_realtime_victim();
+    let (volume, fs, _device, ino) = with_a_realtime_victim();
     let root = fs.superblock().rootino;
-    let before = snapshot(&device);
+    let before = volume.snapshot();
     refused_as_realtime(fs.rename(root, b"replacer", root, b"victim"), ino);
-    assert!(snapshot(&device) == before, "the refused rename wrote");
+    assert!(volume.same_as(&before), "the refused rename wrote");
     // Nothing is left in memory for a later push to write either.
     fs.sync().unwrap();
     assert!(
-        snapshot(&device) == before,
+        volume.same_as(&before),
         "the refused rename left something to write"
     );
     assert_eq!(fs.lookup_path("/victim").unwrap().ino, ino);
@@ -265,15 +222,15 @@ fn a_rename_over_a_real_time_file_is_refused_and_writes_nothing() {
 /// The same for the final unlink of a real-time file (#675).
 #[test]
 fn the_final_unlink_of_a_real_time_file_is_refused_and_writes_nothing() {
-    let (fs, device, ino) = with_a_realtime_victim();
+    let (volume, fs, _device, ino) = with_a_realtime_victim();
     let root = fs.superblock().rootino;
-    let before = snapshot(&device);
+    let before = volume.snapshot();
     refused_as_realtime(fs.unlink_file(root, b"victim"), ino);
-    assert!(snapshot(&device) == before, "the refused unlink wrote");
+    assert!(volume.same_as(&before), "the refused unlink wrote");
     // Nothing is left in memory for a later push to write either.
     fs.sync().unwrap();
     assert!(
-        snapshot(&device) == before,
+        volume.same_as(&before),
         "the refused unlink left something to write"
     );
     assert_eq!(fs.lookup_path("/victim").unwrap().ino, ino);

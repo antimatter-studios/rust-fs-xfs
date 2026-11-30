@@ -14,48 +14,39 @@
 //! ones, so the two-level tree and what the kernel and `xfs_repair` make
 //! of all of it is `tests/node_directories_oracle.rs`.
 
-#[path = "common/sparse.rs"]
-mod sparse;
-
-use fs_core::{BlockDevice, BlockRead};
+use fs_core::test_support::FileVolume;
+use fs_core::{BlockDevice, BlockRead, FileDevice};
 use fs_xfs::Filesystem;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 const BYTES: u64 = 400 * 1024 * 1024;
-const SECTOR: usize = 512;
 
-/// Sectors written, and how many bytes have been read.
-struct Sparse(Mutex<BTreeMap<u64, Box<[u8; SECTOR]>>>, AtomicU64);
+/// A volume on disk, and how many bytes have been read from it.
+struct Counted {
+    dev: Arc<FileDevice>,
+    read: AtomicU64,
+    // Last, so the device is closed before the file is removed.
+    _volume: FileVolume,
+}
 
-impl BlockRead for Sparse {
+impl BlockRead for Counted {
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> fs_core::Result<()> {
-        self.1.fetch_add(buf.len() as u64, Ordering::Relaxed);
-        let sectors = self.0.lock().unwrap();
-        let mut done = 0;
-        while done < buf.len() {
-            let at = offset + done as u64;
-            let (sector, within) = (at / SECTOR as u64, (at % SECTOR as u64) as usize);
-            let n = (SECTOR - within).min(buf.len() - done);
-            match sectors.get(&sector) {
-                Some(s) => buf[done..done + n].copy_from_slice(&s[within..within + n]),
-                None => buf[done..done + n].fill(0),
-            }
-            done += n;
-        }
-        Ok(())
+        self.read.fetch_add(buf.len() as u64, Ordering::Relaxed);
+        self.dev.read_at(offset, buf)
     }
     fn size_bytes(&self) -> u64 {
-        BYTES
+        self.dev.size_bytes()
     }
 }
 
-impl BlockDevice for Sparse {
+impl BlockDevice for Counted {
     fn write_at(&self, offset: u64, buf: &[u8]) -> fs_core::Result<()> {
-        let mut sectors = self.0.lock().unwrap();
-        sparse::write(&mut sectors, SECTOR, 0, offset, buf);
-        Ok(())
+        self.dev.write_at(offset, buf)
+    }
+    fn flush(&self) -> fs_core::Result<()> {
+        self.dev.flush()
     }
     fn is_writable(&self) -> bool {
         true
@@ -67,8 +58,13 @@ fn mounted() -> Filesystem {
 }
 
 /// A mounted volume, and the device under it.
-fn mounted_on() -> (Filesystem, Arc<Sparse>) {
-    let dev = Arc::new(Sparse(Mutex::new(BTreeMap::new()), AtomicU64::new(0)));
+fn mounted_on() -> (Filesystem, Arc<Counted>) {
+    let volume = FileVolume::new("node-directories", BYTES);
+    let dev = Arc::new(Counted {
+        dev: volume.device(),
+        read: AtomicU64::new(0),
+        _volume: volume,
+    });
     let options = fs_xfs::mkfs::Options {
         block_size: 1024,
         ..fs_xfs::mkfs::Options::default()
@@ -282,10 +278,10 @@ fn names_renamed_and_moved_in_a_node_directory_are_found_by_their_new_names() {
 }
 
 /// Bytes `op` read from the device.
-fn read_by(dev: &Sparse, op: impl FnOnce()) -> u64 {
-    let before = dev.1.load(Ordering::Relaxed);
+fn read_by(dev: &Counted, op: impl FnOnce()) -> u64 {
+    let before = dev.read.load(Ordering::Relaxed);
     op();
-    dev.1.load(Ordering::Relaxed) - before
+    dev.read.load(Ordering::Relaxed) - before
 }
 
 #[test]
@@ -353,7 +349,7 @@ fn dir_block(fs: &Filesystem, dir: u64, dablk: u64) -> (Vec<u64>, Vec<u8>) {
     (at, bytes)
 }
 
-fn put_dir_block(dev: &Sparse, at: &[u64], mut bytes: Vec<u8>) {
+fn put_dir_block(dev: &Counted, at: &[u64], mut bytes: Vec<u8>) {
     fs_xfs::group_write::restamp_crc(&mut bytes, 12);
     let bs = bytes.len() / at.len();
     for (i, off) in at.iter().enumerate() {
@@ -363,7 +359,7 @@ fn put_dir_block(dev: &Sparse, at: &[u64], mut bytes: Vec<u8>) {
 }
 
 /// `lookup_path(path)` on a fresh read-only mount, given 20 seconds.
-fn looked_up(dev: &Arc<Sparse>, path: String) -> Result<String, &'static str> {
+fn looked_up(dev: &Arc<Counted>, path: String) -> Result<String, &'static str> {
     let (tx, rx) = std::sync::mpsc::channel();
     let dev = dev.clone();
     std::thread::spawn(move || {

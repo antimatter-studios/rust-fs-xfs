@@ -8,56 +8,20 @@
 //! record. What `xfs_repair -n` and `xfs_logprint` make of it is
 //! `tests/clean_unmount_oracle.rs`.
 
-#[path = "common/sparse.rs"]
-mod sparse;
-
+use fs_core::test_support::FileVolume;
 use fs_core::{BlockDevice, BlockRead};
 use fs_xfs::log::LogState;
 use fs_xfs::Filesystem;
-use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 const BYTES: u64 = 300 * 1024 * 1024;
-const SECTOR: usize = 512;
-
-struct Sparse(Mutex<BTreeMap<u64, Box<[u8; SECTOR]>>>);
-
-impl BlockRead for Sparse {
-    fn read_at(&self, offset: u64, buf: &mut [u8]) -> fs_core::Result<()> {
-        let sectors = self.0.lock().unwrap();
-        let mut done = 0;
-        while done < buf.len() {
-            let at = offset + done as u64;
-            let (sector, within) = (at / SECTOR as u64, (at % SECTOR as u64) as usize);
-            let n = (SECTOR - within).min(buf.len() - done);
-            match sectors.get(&sector) {
-                Some(s) => buf[done..done + n].copy_from_slice(&s[within..within + n]),
-                None => buf[done..done + n].fill(0),
-            }
-            done += n;
-        }
-        Ok(())
-    }
-    fn size_bytes(&self) -> u64 {
-        BYTES
-    }
-}
-
-impl BlockDevice for Sparse {
-    fn write_at(&self, offset: u64, buf: &[u8]) -> fs_core::Result<()> {
-        let mut sectors = self.0.lock().unwrap();
-        sparse::write(&mut sectors, SECTOR, 0, offset, buf);
-        Ok(())
-    }
-    fn is_writable(&self) -> bool {
-        true
-    }
-}
 
 /// A volume with directories, files of several extents and a hole, and
-/// hard links written into it, then unmounted.
-fn written_and_unmounted() -> (Arc<Sparse>, Vec<(String, Vec<u8>)>) {
-    let dev = Arc::new(Sparse(Mutex::new(BTreeMap::new())));
+/// hard links written into it, then unmounted; the volume is a file on
+/// disk.
+fn written_and_unmounted() -> (FileVolume, Vec<(String, Vec<u8>)>) {
+    let volume = FileVolume::new("clean-unmount", BYTES);
+    let dev = volume.device();
     fs_xfs::mkfs::format(dev.as_ref(), &fs_xfs::mkfs::Options::default()).expect("mkfs");
     let fs = Filesystem::mount_rw(dev.clone() as Arc<dyn BlockDevice>).expect("mount_rw");
     let root = fs.superblock().rootino;
@@ -80,12 +44,13 @@ fn written_and_unmounted() -> (Arc<Sparse>, Vec<(String, Vec<u8>)>) {
     files.push(("/holes".into(), holes));
     fs.link(big, dir, b"another-name").expect("link");
     fs.unmount().expect("unmount");
-    (dev, files)
+    (volume, files)
 }
 
 #[test]
 fn an_unmounted_volume_has_a_clean_log() {
-    let (dev, _) = written_and_unmounted();
+    let (volume, _) = written_and_unmounted();
+    let dev = volume.device();
     let fs = Filesystem::mount(dev.clone() as Arc<dyn BlockRead>).expect("mount");
     let state = fs_xfs::log::inspect(dev.as_ref(), fs.superblock()).expect("inspect");
     assert!(
@@ -99,8 +64,8 @@ fn an_unmounted_volume_has_a_clean_log() {
 
 #[test]
 fn what_was_written_reads_back_and_the_counters_agree() {
-    let (dev, files) = written_and_unmounted();
-    let fs = Filesystem::mount(dev as Arc<dyn BlockRead>).expect("mount");
+    let (volume, files) = written_and_unmounted();
+    let fs = Filesystem::mount(volume.read_only() as Arc<dyn BlockRead>).expect("mount");
     for (path, data) in &files {
         assert!(
             &fs.read_path(path).expect(path) == data,

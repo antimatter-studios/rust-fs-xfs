@@ -7,59 +7,24 @@
 //! block's bytes past the end are zeroed so that a later grow shows zeros.
 //!
 //! These cases need no tool and no fixture: the volume is made by this
-//! crate's own `mkfs` on an in-memory device. Fragmented and B+tree files,
+//! crate's own `mkfs` on a sparse volume file. Fragmented and B+tree files,
 //! shared extents, and the kernel's reading of every case are
 //! `tests/truncate_to_oracle.rs`.
 
-#[path = "common/sparse.rs"]
-mod sparse;
-
-use fs_core::{BlockDevice, BlockRead};
+use fs_core::test_support::FileVolume;
+use fs_core::BlockDevice;
 use fs_xfs::Filesystem;
-use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 const BYTES: u64 = 300 * 1024 * 1024;
-const SECTOR: usize = 512;
 
-struct Sparse(Mutex<BTreeMap<u64, Box<[u8; SECTOR]>>>);
-
-impl BlockRead for Sparse {
-    fn read_at(&self, offset: u64, buf: &mut [u8]) -> fs_core::Result<()> {
-        let sectors = self.0.lock().unwrap();
-        let mut done = 0;
-        while done < buf.len() {
-            let at = offset + done as u64;
-            let (sector, within) = (at / SECTOR as u64, (at % SECTOR as u64) as usize);
-            let n = (SECTOR - within).min(buf.len() - done);
-            match sectors.get(&sector) {
-                Some(s) => buf[done..done + n].copy_from_slice(&s[within..within + n]),
-                None => buf[done..done + n].fill(0),
-            }
-            done += n;
-        }
-        Ok(())
-    }
-    fn size_bytes(&self) -> u64 {
-        BYTES
-    }
-}
-
-impl BlockDevice for Sparse {
-    fn write_at(&self, offset: u64, buf: &[u8]) -> fs_core::Result<()> {
-        let mut sectors = self.0.lock().unwrap();
-        sparse::write(&mut sectors, SECTOR, 0, offset, buf);
-        Ok(())
-    }
-    fn is_writable(&self) -> bool {
-        true
-    }
-}
-
-fn mounted() -> Filesystem {
-    let dev = Arc::new(Sparse(Mutex::new(BTreeMap::new())));
+/// A mounted volume, on disk, and the file that holds it.
+fn mounted() -> (FileVolume, Filesystem) {
+    let volume = FileVolume::new("truncate-to", BYTES);
+    let dev = volume.device();
     fs_xfs::mkfs::format(dev.as_ref(), &fs_xfs::mkfs::Options::default()).expect("mkfs");
-    Filesystem::mount_rw(dev as Arc<dyn BlockDevice>).expect("mount_rw")
+    let fs = Filesystem::mount_rw(dev as Arc<dyn BlockDevice>).expect("mount_rw");
+    (volume, fs)
 }
 
 fn free_blocks(fs: &Filesystem) -> u64 {
@@ -89,7 +54,7 @@ fn ten_blocks(fs: &Filesystem) -> (u64, Vec<u8>, u64) {
 
 #[test]
 fn a_cut_at_a_block_boundary_frees_the_blocks_past_it() {
-    let fs = mounted();
+    let (_volume, fs) = mounted();
     let (ino, data, bs) = ten_blocks(&fs);
     let free = free_blocks(&fs);
     fs.truncate_to(ino, 4 * bs)
@@ -102,7 +67,7 @@ fn a_cut_at_a_block_boundary_frees_the_blocks_past_it() {
 
 #[test]
 fn a_cut_inside_a_block_hides_the_rest_of_it_for_good() {
-    let fs = mounted();
+    let (_volume, fs) = mounted();
     let (ino, data, bs) = ten_blocks(&fs);
     let cut = 3 * bs + 100;
     fs.truncate_to(ino, cut)
@@ -132,7 +97,7 @@ fn a_cut_inside_a_block_hides_the_rest_of_it_for_good() {
 
 #[test]
 fn truncating_to_zero_and_growing_from_nothing() {
-    let fs = mounted();
+    let (_volume, fs) = mounted();
     let (ino, _, bs) = ten_blocks(&fs);
     let free = free_blocks(&fs);
     fs.truncate_to(ino, 0).expect("truncate to zero");
@@ -145,7 +110,7 @@ fn truncating_to_zero_and_growing_from_nothing() {
 
 #[test]
 fn the_same_size_changes_nothing() {
-    let fs = mounted();
+    let (_volume, fs) = mounted();
     let (ino, data, _) = ten_blocks(&fs);
     assert_eq!(fs.truncate_to(ino, data.len() as u64).expect("no-op"), 0);
     assert_eq!(read(&fs, ino), data);

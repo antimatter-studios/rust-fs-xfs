@@ -22,80 +22,45 @@
 //! before the quota check runs (#507).
 //!
 //! Each case damages one structure on a volume this crate's `mkfs` made
-//! in memory, so it needs no tool and no fixture. What `xfs_repair -n`
-//! makes of a damaged AGF and a damaged free-space btree is
+//! in a sparse temporary file, so it needs no tool and no fixture. What
+//! `xfs_repair -n` makes of a damaged AGF and a damaged free-space btree is
 //! `a_group_that_cannot_be_read_is_a_partial_scan` and
 //! `a_free_space_btree_that_cannot_be_walked_is_a_partial_scan` in
 //! `tests/cli_fsck_oracle.rs`.
 
-#[path = "common/sparse.rs"]
-mod sparse;
-
-use fs_core::{BlockDevice, BlockRead};
+use fs_core::test_support::FileVolume;
+use fs_core::{BlockDevice, BlockRead, FileDevice};
 use fs_xfs::check::{Code, Report, Scan};
 use fs_xfs::Filesystem;
-use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex};
+use std::collections::BTreeSet;
+use std::sync::Arc;
 
 const BYTES: u64 = 400 * 1024 * 1024;
-const SECTOR: usize = 512;
-
-struct Sparse(Mutex<BTreeMap<u64, Box<[u8; SECTOR]>>>);
-
-impl BlockRead for Sparse {
-    fn read_at(&self, offset: u64, buf: &mut [u8]) -> fs_core::Result<()> {
-        let sectors = self.0.lock().unwrap();
-        let mut done = 0;
-        while done < buf.len() {
-            let at = offset + done as u64;
-            let (sector, within) = (at / SECTOR as u64, (at % SECTOR as u64) as usize);
-            let n = (SECTOR - within).min(buf.len() - done);
-            match sectors.get(&sector) {
-                Some(s) => buf[done..done + n].copy_from_slice(&s[within..within + n]),
-                None => buf[done..done + n].fill(0),
-            }
-            done += n;
-        }
-        Ok(())
-    }
-    fn size_bytes(&self) -> u64 {
-        BYTES
-    }
-}
-
-impl BlockDevice for Sparse {
-    fn write_at(&self, offset: u64, buf: &[u8]) -> fs_core::Result<()> {
-        let mut sectors = self.0.lock().unwrap();
-        sparse::write(&mut sectors, SECTOR, 0, offset, buf);
-        Ok(())
-    }
-    fn is_writable(&self) -> bool {
-        true
-    }
-}
 
 /// The group whose header is damaged: the last of four.
 const GROUP: u32 = 3;
 
-fn volume() -> Arc<Sparse> {
-    let dev = Arc::new(Sparse(Mutex::new(BTreeMap::new())));
+/// A fresh volume on disk, and its device.
+fn volume() -> (FileVolume, Arc<FileDevice>) {
+    let file = FileVolume::new("unreadable-group", BYTES);
+    let dev = file.device();
     let options = fs_xfs::mkfs::Options {
         agcount: Some(4),
         ..fs_xfs::mkfs::Options::default()
     };
     fs_xfs::mkfs::format(dev.as_ref(), &options).expect("mkfs");
-    dev
+    (file, dev)
 }
 
 /// Mount `dev` with no block cache, so a sector damaged after the mount
 /// is what the check reads.
-fn mount(dev: &Arc<Sparse>) -> Filesystem {
+fn mount(dev: &Arc<FileDevice>) -> Filesystem {
     Filesystem::mount_with_cache(dev.clone() as Arc<dyn BlockRead>, 0).expect("mount")
 }
 
 /// Zero the magic of the header in sector `sector` of group `GROUP`:
 /// the AGF is sector 1, the AGI sector 2.
-fn damage_magic(dev: &Arc<Sparse>, sector: u64) {
+fn damage_magic(dev: &Arc<FileDevice>, sector: u64) {
     let sb = mount(dev).superblock().clone();
     let at = u64::from(GROUP) * u64::from(sb.agblocks) * u64::from(sb.blocksize)
         + sector * u64::from(sb.sectsize);
@@ -164,7 +129,8 @@ fn assert_unchecked_not_lost(report: &Report, unreadable: Code, header: &str) {
 
 #[test]
 fn a_fresh_volume_checks_clean() {
-    let report = fs_xfs::check::check(&mount(&volume()));
+    let (_file, dev) = volume();
+    let report = fs_xfs::check::check(&mount(&dev));
     assert!(
         report.is_clean(),
         "the fresh volume has findings:\n{}",
@@ -174,7 +140,7 @@ fn a_fresh_volume_checks_clean() {
 
 #[test]
 fn a_group_whose_agf_cannot_be_read_is_unchecked_not_lost() {
-    let dev = volume();
+    let (_file, dev) = volume();
     damage_magic(&dev, 1);
     let report = fs_xfs::check::check(&mount(&dev));
     assert_unchecked_not_lost(&report, Code::AgfUnreadable, "AGF");
@@ -187,7 +153,7 @@ fn a_group_whose_agf_cannot_be_read_is_unchecked_not_lost() {
 /// the second, which needs no log to be written first.
 #[test]
 fn a_group_whose_agi_cannot_be_read_is_unchecked_not_lost() {
-    let dev = volume();
+    let (_file, dev) = volume();
     let fs = mount(&dev);
     damage_magic(&dev, 2);
     let report = fs_xfs::check::check(&fs);
@@ -196,7 +162,7 @@ fn a_group_whose_agi_cannot_be_read_is_unchecked_not_lost() {
 
 /// Zero the magic of block `agbno` of group `ag`, so the btree it
 /// belongs to cannot be walked.
-fn damage_block(dev: &Arc<Sparse>, ag: u32, agbno: u32) {
+fn damage_block(dev: &Arc<FileDevice>, ag: u32, agbno: u32) {
     let sb = mount(dev).superblock().clone();
     let at = (u64::from(ag) * u64::from(sb.agblocks) + u64::from(agbno)) * u64::from(sb.blocksize);
     dev.write_at(at, &[0; 4]).unwrap();
@@ -258,7 +224,7 @@ const FREE_SPACE_DERIVED: [Code; 5] = [
 #[test]
 fn a_free_space_by_block_btree_that_cannot_be_walked_is_unchecked_not_lost() {
     use fs_xfs::ag::agf_btree::BNO;
-    let dev = volume();
+    let (_file, dev) = volume();
     let root = mount(&dev).read_agf(GROUP).expect("the AGF").roots[BNO];
     damage_block(&dev, GROUP, root);
     let report = fs_xfs::check::check(&mount(&dev));
@@ -269,7 +235,7 @@ fn a_free_space_by_block_btree_that_cannot_be_walked_is_unchecked_not_lost() {
 #[test]
 fn a_free_space_by_count_btree_that_cannot_be_walked_is_unchecked_not_lost() {
     use fs_xfs::ag::agf_btree::CNT;
-    let dev = volume();
+    let (_file, dev) = volume();
     let root = mount(&dev).read_agf(GROUP).expect("the AGF").roots[CNT];
     damage_block(&dev, GROUP, root);
     let report = fs_xfs::check::check(&mount(&dev));
@@ -282,7 +248,7 @@ fn a_free_space_by_count_btree_that_cannot_be_walked_is_unchecked_not_lost() {
 /// that chunk unlisted, unclaimed and uncounted.
 #[test]
 fn an_inode_btree_that_cannot_be_walked_is_unchecked_not_lost() {
-    let dev = volume();
+    let (_file, dev) = volume();
     let root = mount(&dev).read_agi(0).expect("the AGI").root;
     damage_block(&dev, 0, root);
     let report = fs_xfs::check::check(&mount(&dev));
@@ -300,9 +266,9 @@ fn an_inode_btree_that_cannot_be_walked_is_unchecked_not_lost() {
 /// inode is in group 0, as every inode here is, and some of its blocks
 /// are not. `big` is linked into `d` as well. Unmounted, so its log is
 /// clean.
-fn populated() -> Arc<Sparse> {
+fn populated() -> (FileVolume, Arc<FileDevice>) {
     use fs_xfs::alloc_btree::{walk_from_agf, Order};
-    let dev = volume();
+    let (file, dev) = volume();
     let fs = Filesystem::mount_rw(dev.clone() as Arc<dyn BlockDevice>).expect("mount_rw");
     let sb = fs.superblock().clone();
     let root = sb.rootino;
@@ -345,7 +311,7 @@ fn populated() -> Arc<Sparse> {
         "the populated volume has findings:\n{}",
         listed(&report)
     );
-    dev
+    (file, dev)
 }
 
 /// Group 0's inode btree cannot be walked, so no inode is known to be
@@ -354,7 +320,7 @@ fn populated() -> Arc<Sparse> {
 /// blocks outside group 0 are claimed.
 #[test]
 fn an_entry_into_a_group_whose_inode_btree_was_not_read_is_walked() {
-    let dev = populated();
+    let (_file, dev) = populated();
     let root = mount(&dev).read_agi(0).expect("the AGI").root;
     damage_block(&dev, 0, root);
     let report = fs_xfs::check::check(&mount(&dev));
@@ -393,8 +359,8 @@ fn an_entry_into_a_group_whose_inode_btree_was_not_read_is_walked() {
 /// marked checked, so no usage is compared, and `q` has no blocks, so no
 /// quota record is read. Its inode is in group 0, beside the root, as a
 /// quota inode `mkfs.xfs` makes is. Unmounted, so its log is clean.
-fn quota_volume(directory: bool) -> Arc<Sparse> {
-    let dev = volume();
+fn quota_volume(directory: bool) -> (FileVolume, Arc<FileDevice>) {
+    let (file, dev) = volume();
     let fs = Filesystem::mount_rw(dev.clone() as Arc<dyn BlockDevice>).expect("mount_rw");
     let root = fs.superblock().rootino;
     let (q, _) = if directory {
@@ -418,7 +384,7 @@ fn quota_volume(directory: bool) -> Arc<Sparse> {
             listed(&report)
         );
     }
-    dev
+    (file, dev)
 }
 
 /// What `report` says under `quota.inode`.
@@ -437,7 +403,7 @@ fn quota_inode_findings(report: &Report) -> Vec<&str> {
 /// instead, and is not reported missing.
 #[test]
 fn a_quota_inode_in_a_group_whose_inode_btree_was_not_read_is_not_missing() {
-    let dev = quota_volume(false);
+    let (_file, dev) = quota_volume(false);
     let root = mount(&dev).read_agi(0).expect("the AGI").root;
     damage_block(&dev, 0, root);
     let report = fs_xfs::check::check(&mount(&dev));
@@ -455,7 +421,7 @@ fn a_quota_inode_in_a_group_whose_inode_btree_was_not_read_is_not_missing() {
 /// file rather than as missing.
 #[test]
 fn a_quota_inode_in_a_group_whose_inode_btree_was_not_read_is_checked() {
-    let dev = quota_volume(true);
+    let (_file, dev) = quota_volume(true);
     let root = mount(&dev).read_agi(0).expect("the AGI").root;
     damage_block(&dev, 0, root);
     let report = fs_xfs::check::check(&mount(&dev));
