@@ -126,10 +126,14 @@ fn direct_tool_spawns(text: &str) -> Vec<String> {
 /// from `XFSPROGS_PARENT_BIN`. The only programs a test spawns by
 /// computed name are this crate's own binaries, which come from
 /// `CARGO_BIN_EXE_*`, so the rule is: a non-literal program must be one
-/// of those, in the same file.
+/// of those, in the same file. A path from `names_dir()` counts as one:
+/// that directory holds nothing but links to the crate's binary under its
+/// installed names, which is how a tool is started on Windows, where a
+/// process has no argv[0] of its own (tests/cli_support).
 fn indirect_spawns(text: &str) -> Vec<String> {
     let spawn = ["Command", "::", "new", "("].concat();
     let own_binary = ["CARGO_BIN", "_EXE"].concat();
+    let own_links = ["names", "_dir()"].concat();
     let mut hits = Vec::new();
     for (at, _) in text.match_indices(&spawn) {
         let rest = text[at + spawn.len()..].trim_start();
@@ -149,7 +153,7 @@ fn indirect_spawns(text: &str) -> Vec<String> {
             (line.contains(&format!("let {name} ="))
                 || line.contains(&format!("let {name}:"))
                 || line.contains(&format!("const {name}:")))
-                && line.contains(&own_binary)
+                && (line.contains(&own_binary) || line.contains(&own_links))
         });
         if !bound_to_own_binary {
             hits.push(name);
@@ -311,6 +315,10 @@ fn the_scans_recognise_the_shapes_they_refuse() {
         "::new(MKFS).output();\n",
         "let out = Command",
         "::new(tool).args(args).output();\n",
+        "let link = names",
+        "_dir().join(\"fs.xfs.exe\");\n",
+        "let out = Command",
+        "::new(link).output();\n",
         "Command",
         "::new(\"sh\").arg(\"-c\");\n",
     ]
