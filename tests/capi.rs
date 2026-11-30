@@ -956,7 +956,11 @@ struct WritableCopy(PathBuf);
 impl WritableCopy {
     fn new(name: &str) -> Self {
         let src = common::fixture(IMAGE);
-        let dst = src.with_file_name(name);
+        // In this suite's scratch directory, not beside the fixtures:
+        // dir_oracle opens every image in the fixture directory, and one of
+        // these, deleted as that test reached it, failed it ("No such file
+        // or directory", aarch64 merge queue, 2026-11-30).
+        let dst = common::scratch::dir("capi").join(name);
         std::fs::copy(&src, &dst)
             .unwrap_or_else(|e| panic!("copying .vm-share/{IMAGE} to {name}: {e}"));
         WritableCopy(dst)
