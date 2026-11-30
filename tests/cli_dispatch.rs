@@ -197,9 +197,11 @@ fn fsck_on_a_path_that_does_not_exist_is_an_error_naming_it_with_status_8() {
             "fsck.xfs {mode} on a missing path\nstdout:\n{}\nstderr:\n{err}",
             stdout(&out)
         );
+        // As JSON writes it: a Windows path's backslashes are escaped.
+        let named = missing.replace('\\', "\\\\");
         assert!(
             err.starts_with("{\"error\": \"")
-                && err.contains(missing)
+                && err.contains(&named)
                 && err.trim_end().ends_with("\"code\": 8}"),
             "fsck.xfs {mode}: no structured error naming {missing} on stderr\n\
              stdout:\n{}\nstderr:\n{err}",
@@ -277,9 +279,9 @@ fn impostor(dir: &Path, name: &str, line: &str) -> std::path::PathBuf {
             format!("fn main() {{ println!(\"{{}}\", {line:?}); }}\n"),
         )
         .unwrap();
-        let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
-        let out = std::process::Command::new(rustc)
-            .arg("-o")
+        // The file name is not a crate name (a dot), so the crate is named.
+        let out = std::process::Command::new("rustc")
+            .args(["--crate-name", "impostor", "-o"])
             .arg(&path)
             .arg(&source)
             .output()
