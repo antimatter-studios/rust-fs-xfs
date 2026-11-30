@@ -1,70 +1,59 @@
 //! A directory's redundant metadata is rebuilt from its entries by the
 //! planner's directory rule, and nothing else changes (#394).
 //!
-//! The volume is this crate's `mkfs` in memory: a write through the driver
+//! The volume is this crate's `mkfs` on disk: a write through the driver
 //! leaves a log that needs replay, which a repair refuses, so the damage
 //! is made directly in the root directory's short-form header. What the
 //! kernel and `xfs_repair -n` make of every kind of directory repair is
 //! `tests/cli_directory_repair_kernel.rs`.
 
-#[path = "common/sparse.rs"]
-mod sparse;
-
-use fs_core::{BlockDevice, BlockRead};
+use fs_core::test_support::FileVolume;
+use fs_core::{BlockDevice, BlockRead, FileDevice};
 use fs_xfs::repair::{apply, plan, Exclusive, Status};
 use fs_xfs::Filesystem;
-use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 const BYTES: u64 = 400 * 1024 * 1024;
 const SECTOR: usize = 512;
 
-struct Sparse(Mutex<BTreeMap<u64, Box<[u8; SECTOR]>>>);
+/// A volume this crate's mkfs made, on disk.
+struct Volume {
+    // Declared before the file, so the device is closed before the file is
+    // removed: Windows does not remove a file that is still open.
+    dev: Arc<FileDevice>,
+    file: FileVolume,
+}
 
-impl BlockRead for Sparse {
-    fn read_at(&self, offset: u64, buf: &mut [u8]) -> fs_core::Result<()> {
-        let sectors = self.0.lock().unwrap();
-        let mut done = 0;
-        while done < buf.len() {
-            let at = offset + done as u64;
-            let (sector, within) = (at / SECTOR as u64, (at % SECTOR as u64) as usize);
-            let n = (SECTOR - within).min(buf.len() - done);
-            match sectors.get(&sector) {
-                Some(s) => buf[done..done + n].copy_from_slice(&s[within..within + n]),
-                None => buf[done..done + n].fill(0),
-            }
-            done += n;
-        }
-        Ok(())
-    }
-    fn size_bytes(&self) -> u64 {
-        BYTES
+impl std::ops::Deref for Volume {
+    type Target = Arc<FileDevice>;
+    fn deref(&self) -> &Arc<FileDevice> {
+        &self.dev
     }
 }
 
-impl BlockDevice for Sparse {
-    fn write_at(&self, offset: u64, buf: &[u8]) -> fs_core::Result<()> {
-        let mut sectors = self.0.lock().unwrap();
-        sparse::write(&mut sectors, SECTOR, 0, offset, buf);
-        Ok(())
-    }
-    fn is_writable(&self) -> bool {
-        true
-    }
-}
-
-fn volume() -> Arc<Sparse> {
-    let dev = Arc::new(Sparse(Mutex::new(BTreeMap::new())));
+fn volume() -> Volume {
+    let file = FileVolume::new("directory-repair", BYTES);
+    let dev = file.device();
     fs_xfs::mkfs::format(dev.as_ref(), &fs_xfs::mkfs::Options::default()).expect("mkfs");
-    dev
+    dev.flush().expect("flush");
+    Volume { file, dev }
 }
 
-fn mount(dev: &Arc<Sparse>) -> Filesystem {
-    Filesystem::mount(dev.clone() as Arc<dyn BlockRead>).expect("mount")
+fn mount(dev: &Volume) -> Filesystem {
+    Filesystem::mount(dev.dev.clone() as Arc<dyn BlockRead>).expect("mount")
 }
 
-fn image(dev: &Arc<Sparse>) -> BTreeMap<u64, Box<[u8; SECTOR]>> {
-    dev.0.lock().unwrap().clone()
+/// The volume as it is now: a sparse copy on disk.
+fn image(dev: &Volume) -> FileVolume {
+    dev.flush().unwrap();
+    dev.file.snapshot()
+}
+
+/// Whether the volume holds exactly what `before` does, compared a
+/// sector at a time.
+fn unchanged(dev: &Volume, before: &FileVolume) -> bool {
+    dev.flush().unwrap();
+    dev.file.differences(before, SECTOR).is_empty()
 }
 
 #[test]
@@ -80,7 +69,7 @@ fn a_root_whose_parent_is_wrong_is_given_itself_again() {
     raw[start + 2..start + 6].copy_from_slice(&0u32.to_be_bytes());
     fs_xfs::group_write::restamp_crc(&mut raw, fs_xfs::inode::offsets::CRC);
     dev.write_at(at, &raw).unwrap();
-    assert!(image(&dev) != clean);
+    assert!(!unchanged(&dev, &clean));
 
     let fs = mount(&dev);
     let access = Exclusive::asserted_by_caller();
@@ -88,7 +77,10 @@ fn a_root_whose_parent_is_wrong_is_given_itself_again() {
     assert_eq!(planned.status, Status::Ready, "{:?}", planned.refusals);
     assert!(!planned.changes.is_empty(), "nothing was proposed");
     apply(&planned, dev.as_ref(), 0, &access).expect("apply");
-    assert!(image(&dev) == clean, "not the bytes from before the damage");
+    assert!(
+        unchanged(&dev, &clean),
+        "not the bytes from before the damage"
+    );
     let again = plan(&mount(&dev), &access);
     assert!(again.changes.is_empty());
 }

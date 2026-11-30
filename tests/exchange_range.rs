@@ -10,58 +10,30 @@
 //! nothing wrong. What `xfs_repair -n` and `xfs_db` make of an exchange on
 //! a volume with a reverse-mapping tree is `tests/exchange_range_oracle.rs`.
 
-#[path = "common/sparse.rs"]
-mod sparse;
-
-use fs_core::{BlockDevice, BlockRead};
+use fs_core::test_support::FileVolume;
+use fs_core::{BlockDevice, BlockRead, FileDevice};
 use fs_xfs::inode::Format;
 use fs_xfs::superblock::{incompat, offsets as sbo};
 use fs_xfs::{Error, Filesystem};
-use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 const BYTES: u64 = 300 * 1024 * 1024;
 const SECTOR: usize = 512;
 const BS: u64 = 4096;
 
-struct Sparse(Mutex<BTreeMap<u64, Box<[u8; SECTOR]>>>);
-
-impl BlockRead for Sparse {
-    fn read_at(&self, offset: u64, buf: &mut [u8]) -> fs_core::Result<()> {
-        let sectors = self.0.lock().unwrap();
-        let mut done = 0;
-        while done < buf.len() {
-            let at = offset + done as u64;
-            let (sector, within) = (at / SECTOR as u64, (at % SECTOR as u64) as usize);
-            let n = (SECTOR - within).min(buf.len() - done);
-            match sectors.get(&sector) {
-                Some(s) => buf[done..done + n].copy_from_slice(&s[within..within + n]),
-                None => buf[done..done + n].fill(0),
-            }
-            done += n;
-        }
-        Ok(())
-    }
-    fn size_bytes(&self) -> u64 {
-        BYTES
-    }
-}
-
-impl BlockDevice for Sparse {
-    fn write_at(&self, offset: u64, buf: &[u8]) -> fs_core::Result<()> {
-        let mut sectors = self.0.lock().unwrap();
-        sparse::write(&mut sectors, SECTOR, 0, offset, buf);
-        Ok(())
-    }
-    fn is_writable(&self) -> bool {
-        true
-    }
+/// A volume this crate's mkfs made, on disk.
+struct Volume {
+    // Declared before the file, so the device is closed before the file is
+    // removed: Windows does not remove a file that is still open.
+    dev: Arc<FileDevice>,
+    file: FileVolume,
 }
 
 /// A volume from this crate's `mkfs`, with `bits` added to the incompat
 /// features of every superblock copy, each copy's checksum stamped again.
-fn volume(bits: u32) -> Arc<Sparse> {
-    let dev = Arc::new(Sparse(Mutex::new(BTreeMap::new())));
+fn volume(bits: u32) -> Volume {
+    let file = FileVolume::new("exchange-range", BYTES);
+    let dev = file.device();
     fs_xfs::mkfs::format(dev.as_ref(), &fs_xfs::mkfs::Options::default()).expect("mkfs");
     let sb = Filesystem::mount(dev.clone() as Arc<dyn BlockRead>)
         .expect("mount")
@@ -81,20 +53,30 @@ fn volume(bits: u32) -> Arc<Sparse> {
         fs_xfs::group_write::restamp_crc(&mut sector, sbo::CRC);
         dev.write_at(at, &sector).unwrap();
     }
-    dev
+    dev.flush().expect("flush");
+    Volume { file, dev }
 }
 
-fn mount_rw(dev: &Arc<Sparse>) -> Filesystem {
-    Filesystem::mount_rw(dev.clone() as Arc<dyn BlockDevice>).expect("mount_rw")
+fn mount_rw(dev: &Volume) -> Filesystem {
+    Filesystem::mount_rw(dev.dev.clone() as Arc<dyn BlockDevice>).expect("mount_rw")
 }
 
 /// A fresh read-only mount, which replays what the writing one logged.
-fn replayed(dev: &Arc<Sparse>) -> Filesystem {
-    Filesystem::mount(dev.clone() as Arc<dyn BlockRead>).expect("remount")
+fn replayed(dev: &Volume) -> Filesystem {
+    Filesystem::mount(dev.dev.clone() as Arc<dyn BlockRead>).expect("remount")
 }
 
-fn image(dev: &Arc<Sparse>) -> BTreeMap<u64, Box<[u8; SECTOR]>> {
-    dev.0.lock().unwrap().clone()
+/// The volume as it is now: a sparse copy on disk.
+fn image(dev: &Volume) -> FileVolume {
+    dev.dev.flush().unwrap();
+    dev.file.snapshot()
+}
+
+/// Whether the volume holds exactly what `before` does, compared a
+/// sector at a time.
+fn unchanged(dev: &Volume, before: &FileVolume) -> bool {
+    dev.dev.flush().unwrap();
+    dev.file.differences(before, SECTOR).is_empty()
 }
 
 /// `n` blocks, each filled with `fill` plus its block number.
@@ -199,7 +181,7 @@ fn an_exchange_refused_writes_nothing() {
             matches!(refused, Err(Error::UnsupportedFeature(_))),
             "{refused:?}"
         );
-        assert!(image(&plain) == before, "a refused exchange wrote");
+        assert!(unchanged(&plain, &before), "a refused exchange wrote");
     }
 
     let dev = volume(incompat::EXCHRANGE);
@@ -220,7 +202,7 @@ fn an_exchange_refused_writes_nothing() {
         ("no length", fs.exchange_range(a, 0, b, 0, 0)),
     ] {
         assert!(result.is_err(), "{what} was exchanged: {result:?}");
-        assert!(image(&dev) == before, "{what}: a refused exchange wrote");
+        assert!(unchanged(&dev, &before), "{what}: a refused exchange wrote");
     }
 }
 

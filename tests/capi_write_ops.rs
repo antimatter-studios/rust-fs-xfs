@@ -6,20 +6,17 @@
 //! What is pinned here is the ABI's own contract: the value each call
 //! returns and the errno each refusal leaves, which a caller acts on and
 //! which nothing but this crate decides. The volume is made by this
-//! crate's own `mkfs` on an in-memory device, so these cases need no tool
+//! crate's own `mkfs` on a volume on disk, so these cases need no tool
 //! and no fixture. What `xfs_repair` and the kernel make of the same
 //! calls is `tests/capi_write_ops_oracle.rs`.
 
-#[path = "common/sparse.rs"]
-mod sparse;
-
 use fs_core::ffi::FsCoreDevice;
-use fs_core::{BlockDevice, BlockRead};
+use fs_core::test_support::FileVolume;
+use fs_core::{BlockDevice, BlockRead, FileDevice};
 use fs_xfs::capi::*;
 use fs_xfs::Filesystem;
-use std::collections::BTreeMap;
 use std::ffi::{c_char, CString};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 const BYTES: u64 = 300 * 1024 * 1024;
 const SECTOR: usize = 512;
@@ -38,66 +35,63 @@ const EINVAL: i32 = 22;
 const EROFS: i32 = 30;
 const ENOSPC: i32 = 28;
 
-/// A sparse in-memory device, writable or not.
-struct Sparse {
-    sectors: Mutex<BTreeMap<u64, Box<[u8; SECTOR]>>>,
-    writable: bool,
+/// A volume this crate's mkfs made, on disk.
+struct Volume {
+    // Declared before the file, so the device is closed before the file is
+    // removed: Windows does not remove a file that is still open.
+    dev: Arc<FileDevice>,
+    file: FileVolume,
 }
 
-impl BlockRead for Sparse {
-    fn read_at(&self, offset: u64, buf: &mut [u8]) -> fs_core::Result<()> {
-        let sectors = self.sectors.lock().unwrap();
-        let mut done = 0;
-        while done < buf.len() {
-            let at = offset + done as u64;
-            let (sector, within) = (at / SECTOR as u64, (at % SECTOR as u64) as usize);
-            let n = (SECTOR - within).min(buf.len() - done);
-            match sectors.get(&sector) {
-                Some(s) => buf[done..done + n].copy_from_slice(&s[within..within + n]),
-                None => buf[done..done + n].fill(0),
-            }
-            done += n;
-        }
-        Ok(())
-    }
-    fn size_bytes(&self) -> u64 {
-        BYTES
-    }
-}
-
-impl BlockDevice for Sparse {
-    fn write_at(&self, offset: u64, buf: &[u8]) -> fs_core::Result<()> {
-        assert!(self.writable, "a read-only device was written to");
-        let mut sectors = self.sectors.lock().unwrap();
-        sparse::write(&mut sectors, SECTOR, 0, offset, buf);
-        Ok(())
-    }
-    fn is_writable(&self) -> bool {
-        self.writable
+impl std::ops::Deref for Volume {
+    type Target = Arc<FileDevice>;
+    fn deref(&self) -> &Arc<FileDevice> {
+        &self.dev
     }
 }
 
 /// A freshly made volume.
-fn formatted() -> Arc<Sparse> {
-    let dev = Arc::new(Sparse {
-        sectors: Mutex::new(BTreeMap::new()),
-        writable: true,
-    });
+fn formatted() -> Volume {
+    let file = FileVolume::new("capi-write-ops", BYTES);
+    let dev = file.device();
     fs_xfs::mkfs::format(dev.as_ref(), &fs_xfs::mkfs::Options::default()).expect("mkfs");
-    dev
+    dev.flush().expect("flush");
+    Volume { file, dev }
 }
 
-/// The same bytes behind a device that refuses writes.
-fn read_only_copy(dev: &Sparse) -> Arc<Sparse> {
-    Arc::new(Sparse {
-        sectors: Mutex::new(dev.sectors.lock().unwrap().clone()),
-        writable: false,
-    })
+/// The volume's file behind a device that refuses writes, and fails the
+/// test if one is tried.
+struct ReadOnly(Arc<FileDevice>);
+
+impl BlockRead for ReadOnly {
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> fs_core::Result<()> {
+        self.0.read_at(offset, buf)
+    }
+    fn size_bytes(&self) -> u64 {
+        self.0.size_bytes()
+    }
+}
+
+impl BlockDevice for ReadOnly {
+    fn write_at(&self, _offset: u64, _buf: &[u8]) -> fs_core::Result<()> {
+        panic!("a read-only device was written to");
+    }
+    fn is_writable(&self) -> bool {
+        false
+    }
+}
+
+/// The same bytes behind a device that refuses writes. Nothing writes the
+/// volume while it is in use, so it reads the volume's own file rather
+/// than a copy of it.
+fn read_only(dev: &Volume) -> Arc<ReadOnly> {
+    dev.dev.flush().expect("flush");
+    Arc::new(ReadOnly(dev.file.read_only()))
 }
 
 /// A writable C handle over `dev`, mounted through the new entry point.
-fn mount_rw(dev: &Arc<Sparse>) -> *mut fs_xfs_fs {
-    let handle = FsCoreDevice::into_handle(dev.clone() as Arc<dyn BlockDevice>);
+fn mount_rw(dev: &Volume) -> *mut fs_xfs_fs {
+    let handle = FsCoreDevice::into_handle(dev.dev.clone() as Arc<dyn BlockDevice>);
     let fs = unsafe { fs_xfs_mount_rw_with_fs_core_device(handle) };
     // The mount holds its own reference to the device.
     unsafe { fs_core::ffi::fs_core_device_close(handle) };
@@ -212,7 +206,7 @@ fn the_writable_device_mount_refuses_a_null_handle_and_a_read_only_device() {
     assert_ne!(fs_xfs_last_errno(), 0);
 
     let dev = formatted();
-    let ro = read_only_copy(&dev);
+    let ro = read_only(&dev);
     let handle = FsCoreDevice::into_handle(ro as Arc<dyn BlockDevice>);
     let fs = unsafe { fs_xfs_mount_rw_with_fs_core_device(handle) };
     unsafe { fs_core::ffi::fs_core_device_close(handle) };
@@ -366,7 +360,7 @@ fn a_symlink_is_made_inline_or_in_a_block_and_refused_by_errno() {
     assert_eq!(readlink(again, "/most"), most);
     unsafe { fs_xfs_umount(again) };
 
-    let handle = FsCoreDevice::into_handle(read_only_copy(&dev) as Arc<dyn BlockDevice>);
+    let handle = FsCoreDevice::into_handle(read_only(&dev) as Arc<dyn BlockDevice>);
     let ro = unsafe { fs_xfs_mount_with_fs_core_device(handle) };
     unsafe { fs_core::ffi::fs_core_device_close(handle) };
     assert_errno(
@@ -670,7 +664,7 @@ fn a_read_only_handle_refuses_every_write_with_erofs() {
         assert_ne!(mkdir(fs, "/d", 0o755), 0);
         unsafe { fs_xfs_umount(fs) };
     }
-    let handle = FsCoreDevice::into_handle(read_only_copy(&dev) as Arc<dyn BlockDevice>);
+    let handle = FsCoreDevice::into_handle(read_only(&dev) as Arc<dyn BlockDevice>);
     let fs = unsafe { fs_xfs_mount_with_fs_core_device(handle) };
     unsafe { fs_core::ffi::fs_core_device_close(handle) };
     assert!(
@@ -712,7 +706,7 @@ fn a_released_writable_handle_leaves_a_volume_a_writable_mount_takes() {
     unsafe { fs_xfs_umount(fs) };
     assert_eq!(fs_xfs_last_errno(), 0, "the unmount failed");
 
-    let again = Filesystem::mount_rw(dev.clone() as Arc<dyn BlockDevice>)
+    let again = Filesystem::mount_rw(dev.dev.clone() as Arc<dyn BlockDevice>)
         .expect("a writable mount refused the volume a released handle left");
     let f = again.lookup_path("/d/f").expect("the file survived");
     assert_eq!(f.size, 20000);
@@ -752,7 +746,7 @@ fn the_label_is_set_before_and_after_a_logged_change() {
     assert_eq!(name.to_bytes(), b"LATER");
     unsafe { fs_xfs_umount(again) };
 
-    let handle = FsCoreDevice::into_handle(read_only_copy(&dev) as Arc<dyn BlockDevice>);
+    let handle = FsCoreDevice::into_handle(read_only(&dev) as Arc<dyn BlockDevice>);
     let ro = unsafe { fs_xfs_mount_with_fs_core_device(handle) };
     unsafe { fs_core::ffi::fs_core_device_close(handle) };
     assert_errno(
@@ -826,7 +820,8 @@ fn free_space_follows_what_a_mount_writes() {
 fn the_new_entry_points_reject_null_handles() {
     let p = c("/x");
     let null: *const c_char = std::ptr::null();
-    let fs = mount_rw(&formatted());
+    let volume = formatted();
+    let fs = mount_rw(&volume);
     let refused: [(&str, i64); 11] = unsafe {
         [
             (
@@ -873,8 +868,8 @@ fn the_new_entry_points_reject_null_handles() {
 }
 
 /// A read-only C handle over `dev`.
-fn mount_ro(dev: &Arc<Sparse>) -> *mut fs_xfs_fs {
-    let handle = FsCoreDevice::into_handle(dev.clone() as Arc<dyn BlockDevice>);
+fn mount_ro(dev: &Volume) -> *mut fs_xfs_fs {
+    let handle = FsCoreDevice::into_handle(dev.dev.clone() as Arc<dyn BlockDevice>);
     let fs = unsafe { fs_xfs_mount_with_fs_core_device(handle) };
     unsafe { fs_core::ffi::fs_core_device_close(handle) };
     assert!(
@@ -940,8 +935,8 @@ fn a_fresh_volume_checks_clean_through_the_abi() {
 fn a_damaged_group_header_is_a_finding_through_the_abi() {
     let dev = formatted();
     let (ag_start, sector) = {
-        let fs =
-            Filesystem::mount(dev.clone() as Arc<dyn BlockRead>).expect("mount the fresh volume");
+        let fs = Filesystem::mount(dev.dev.clone() as Arc<dyn BlockRead>)
+            .expect("mount the fresh volume");
         let sb = fs.superblock();
         (
             u64::from(sb.agblocks) * u64::from(sb.blocksize),
@@ -996,13 +991,23 @@ unsafe extern "C" fn collect_item(
 }
 
 /// Repair `dev` through the ABI: the return code, the report and the items.
-fn repair(dev: &Arc<Sparse>, apply: bool, stop: bool) -> (i32, fs_xfs_repair_report_t, Items) {
+fn repair(dev: &Volume, apply: bool, stop: bool) -> (i32, fs_xfs_repair_report_t, Items) {
+    repair_device(dev.dev.clone(), apply, stop)
+}
+
+/// Repair `device` through the ABI: the return code, the report and the
+/// items.
+fn repair_device(
+    device: Arc<dyn BlockDevice>,
+    apply: bool,
+    stop: bool,
+) -> (i32, fs_xfs_repair_report_t, Items) {
     let mut collected = Collected {
         items: Vec::new(),
         stop,
     };
     let mut report = std::mem::MaybeUninit::<fs_xfs_repair_report_t>::zeroed();
-    let handle = FsCoreDevice::into_handle(dev.clone() as Arc<dyn BlockDevice>);
+    let handle = FsCoreDevice::into_handle(device);
     let rc = unsafe {
         fs_xfs_repair_with_fs_core_device(
             handle,
@@ -1017,8 +1022,8 @@ fn repair(dev: &Arc<Sparse>, apply: bool, stop: bool) -> (i32, fs_xfs_repair_rep
 }
 
 /// Where group `ag`'s superblock copy starts, and its sector size.
-fn sb_copy(dev: &Arc<Sparse>, ag: u64) -> (u64, usize) {
-    let fs = Filesystem::mount(dev.clone() as Arc<dyn BlockRead>).expect("mount");
+fn sb_copy(dev: &Volume, ag: u64) -> (u64, usize) {
+    let fs = Filesystem::mount(dev.dev.clone() as Arc<dyn BlockRead>).expect("mount");
     let sb = fs.superblock();
     (
         ag * u64::from(sb.agblocks) * u64::from(sb.blocksize),
@@ -1028,7 +1033,7 @@ fn sb_copy(dev: &Arc<Sparse>, ag: u64) -> (u64, usize) {
 
 /// Put `value` in group `ag`'s copy's `sb_logblocks` and stamp its CRC
 /// again: one field a repair rewrites from the primary (#391).
-fn damage_sb_copy(dev: &Arc<Sparse>, ag: u64, value: u32) {
+fn damage_sb_copy(dev: &Volume, ag: u64, value: u32) {
     const LOGBLOCKS: usize = 96;
     const CRC: usize = 224;
     let (at, len) = sb_copy(dev, ag);
@@ -1039,8 +1044,17 @@ fn damage_sb_copy(dev: &Arc<Sparse>, ag: u64, value: u32) {
     dev.write_at(at, &sector).unwrap();
 }
 
-fn bytes_of(dev: &Sparse) -> BTreeMap<u64, Box<[u8; SECTOR]>> {
-    dev.sectors.lock().unwrap().clone()
+/// The volume as it is now: a sparse copy on disk.
+fn bytes_of(dev: &Volume) -> FileVolume {
+    dev.dev.flush().expect("flush");
+    dev.file.snapshot()
+}
+
+/// Whether the volume holds exactly what `before` does, compared a
+/// sector at a time.
+fn unchanged(dev: &Volume, before: &FileVolume) -> bool {
+    dev.dev.flush().expect("flush");
+    dev.file.differences(before, SECTOR).is_empty()
 }
 
 /// A dry run lists the change and writes nothing; an apply writes it, and
@@ -1066,7 +1080,7 @@ fn a_damaged_superblock_copy_is_planned_then_repaired_through_the_abi() {
         "the change is not at group 1's copy"
     );
     assert!(changes[0].3 > 0);
-    assert!(bytes_of(&dev) == damaged, "a dry run wrote");
+    assert!(unchanged(&dev, &damaged), "a dry run wrote");
 
     let (rc, report, _) = repair(&dev, true, false);
     assert_eq!(rc, 0, "apply failed: errno {}", fs_xfs_last_errno());
@@ -1090,7 +1104,7 @@ fn a_damaged_superblock_copy_is_planned_then_repaired_through_the_abi() {
         (1, 0, 0),
         "{items:?}"
     );
-    assert!(bytes_of(&dev) == repaired);
+    assert!(unchanged(&dev, &repaired));
 }
 
 /// A callback that says stop cancels an apply before anything is written.
@@ -1103,7 +1117,7 @@ fn a_repair_the_callback_stops_writes_nothing() {
     assert_eq!(rc, 0);
     assert_eq!(items.len(), 1, "the listing went on after stop: {items:?}");
     assert_eq!((report.ready, report.written), (1, 0));
-    assert!(bytes_of(&dev) == damaged, "a cancelled repair wrote");
+    assert!(unchanged(&dev, &damaged), "a cancelled repair wrote");
 }
 
 /// A plan the repair refuses writes nothing and says why; an apply on a
@@ -1126,10 +1140,10 @@ fn a_refused_repair_and_a_read_only_device_write_nothing() {
     assert_eq!((report.ready, report.written), (0, 0), "{items:?}");
     assert!(report.refusals > 0);
     assert!(items.iter().any(|i| i.0 == "refusal"), "{items:?}");
-    assert!(bytes_of(&dev) == damaged, "a refused repair wrote");
+    assert!(unchanged(&dev, &damaged), "a refused repair wrote");
 
-    let ro = read_only_copy(&dev);
-    let (rc, _, _) = repair(&ro, true, false);
+    let ro = read_only(&dev);
+    let (rc, _, _) = repair_device(ro, true, false);
     assert_eq!(rc, -1);
     assert_eq!(fs_xfs_last_errno(), EROFS);
 }
