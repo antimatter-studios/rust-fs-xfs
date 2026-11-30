@@ -26,7 +26,6 @@ mod common;
 
 use fs_xfs::capi::*;
 use std::ffi::{c_char, c_void, CStr, CString};
-use std::os::unix::fs::FileExt;
 use std::path::PathBuf;
 
 /// Errno values the ABI documents. Spelled out rather than imported so
@@ -832,7 +831,7 @@ unsafe extern "C" fn ctx_read(
     let read = ctx
         .image
         .as_ref()
-        .map(|image| image.read_exact_at(buf, offset));
+        .map(|image| common::image::read_exact_at(image, buf, offset));
     if matches!(read, Some(Ok(()))) {
         0
     } else {

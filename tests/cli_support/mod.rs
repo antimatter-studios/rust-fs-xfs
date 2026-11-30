@@ -56,6 +56,27 @@ pub fn tool(name: &str) -> Command {
     Command::new(link)
 }
 
+/// A command-line argument holding exactly `bytes`, as an XFS name is bytes.
+///
+/// On Unix any bytes. A Windows argument is UTF-16, so only a name that is
+/// UTF-8 can be one there; the suites that pass other names drive the Linux
+/// guest's kernel, which a Windows host does not run.
+pub fn byte_arg(bytes: &[u8]) -> std::ffi::OsString {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStringExt;
+        std::ffi::OsString::from_vec(bytes.to_vec())
+    }
+    #[cfg(not(unix))]
+    {
+        std::str::from_utf8(bytes)
+            .unwrap_or_else(|_| {
+                panic!("{bytes:?} is not UTF-8, so no Windows argument can hold it")
+            })
+            .into()
+    }
+}
+
 /// The file a program called `name` is installed as: `name`, or on Windows
 /// `name.exe`, as rust-fs-core's doctor looks for it on PATH.
 pub fn program_file(name: &str) -> String {
