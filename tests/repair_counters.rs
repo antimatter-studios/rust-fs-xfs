@@ -1,91 +1,72 @@
 //! Group and superblock counters are counted again from the trees they
 //! summarise, and nothing else changes (#392).
 //!
-//! Each case damages one counter on a volume this crate's `mkfs` made in
-//! memory, its header's checksum stamped again, then plans and applies a
+//! Each case damages one counter on a volume this crate's `mkfs` made on
+//! disk, its header's checksum stamped again, then plans and applies a
 //! repair: the counter must read as it did before the damage, byte for
 //! byte, and a second plan must find nothing. A counter beside a tree the
 //! check did not find sound refuses the plan and writes nothing. What
 //! `xfs_repair -n`, `xfs_db` and the kernel make of a repair is
 //! `tests/counter_repair_kernel.rs`.
 
-use fs_core::{BlockDevice, BlockRead};
+use fs_core::test_support::FileVolume;
+use fs_core::{BlockDevice, BlockRead, FileDevice};
 use fs_xfs::check::Code;
 use fs_xfs::repair::{apply, plan, Exclusive, Status};
 use fs_xfs::Filesystem;
-use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 const BYTES: u64 = 400 * 1024 * 1024;
-const SECTOR: usize = 512;
-
-struct Sparse(Mutex<BTreeMap<u64, Box<[u8; SECTOR]>>>);
-
-impl BlockRead for Sparse {
-    fn read_at(&self, offset: u64, buf: &mut [u8]) -> fs_core::Result<()> {
-        let sectors = self.0.lock().unwrap();
-        let mut done = 0;
-        while done < buf.len() {
-            let at = offset + done as u64;
-            let (sector, within) = (at / SECTOR as u64, (at % SECTOR as u64) as usize);
-            let n = (SECTOR - within).min(buf.len() - done);
-            match sectors.get(&sector) {
-                Some(s) => buf[done..done + n].copy_from_slice(&s[within..within + n]),
-                None => buf[done..done + n].fill(0),
-            }
-            done += n;
-        }
-        Ok(())
-    }
-    fn size_bytes(&self) -> u64 {
-        BYTES
-    }
-}
-
-impl BlockDevice for Sparse {
-    fn write_at(&self, offset: u64, buf: &[u8]) -> fs_core::Result<()> {
-        let mut sectors = self.0.lock().unwrap();
-        let mut done = 0;
-        while done < buf.len() {
-            let at = offset + done as u64;
-            let (sector, within) = (at / SECTOR as u64, (at % SECTOR as u64) as usize);
-            let n = (SECTOR - within).min(buf.len() - done);
-            sectors
-                .entry(sector)
-                .or_insert_with(|| Box::new([0; SECTOR]))[within..within + n]
-                .copy_from_slice(&buf[done..done + n]);
-            done += n;
-        }
-        Ok(())
-    }
-    fn is_writable(&self) -> bool {
-        true
-    }
-}
 
 const SECT: u64 = 512;
 
-fn volume() -> Arc<Sparse> {
-    let dev = Arc::new(Sparse(Mutex::new(BTreeMap::new())));
+/// A volume this crate's mkfs made, on disk.
+struct Volume {
+    // Declared before the file, so the device is closed before the file is
+    // removed: Windows does not remove a file that is still open.
+    dev: Arc<FileDevice>,
+    file: FileVolume,
+}
+
+impl std::ops::Deref for Volume {
+    type Target = Arc<FileDevice>;
+    fn deref(&self) -> &Arc<FileDevice> {
+        &self.dev
+    }
+}
+
+fn volume() -> Volume {
+    let file = FileVolume::new("repair-counters", BYTES);
+    let dev = file.device();
     let options = fs_xfs::mkfs::Options {
         agcount: Some(4),
         ..fs_xfs::mkfs::Options::default()
     };
     fs_xfs::mkfs::format(dev.as_ref(), &options).expect("mkfs");
-    dev
+    dev.flush().expect("flush");
+    Volume { file, dev }
 }
 
-fn mount(dev: &Arc<Sparse>) -> Filesystem {
-    Filesystem::mount(dev.clone() as Arc<dyn BlockRead>).expect("mount")
+fn mount(dev: &Volume) -> Filesystem {
+    Filesystem::mount(dev.dev.clone() as Arc<dyn BlockRead>).expect("mount")
 }
 
-fn image(dev: &Arc<Sparse>) -> BTreeMap<u64, Box<[u8; SECTOR]>> {
-    dev.0.lock().unwrap().clone()
+/// The volume as it is now: a sparse copy on disk.
+fn image(dev: &Volume) -> FileVolume {
+    dev.flush().unwrap();
+    dev.file.snapshot()
+}
+
+/// Whether the volume holds exactly what `before` does, compared a
+/// sector at a time.
+fn unchanged(dev: &Volume, before: &FileVolume) -> bool {
+    dev.flush().unwrap();
+    dev.file.differences(before, SECT as usize).is_empty()
 }
 
 /// Write `value` over `width` bytes at `field` of the sector at `at`, and
 /// stamp the checksum at `crc` again.
-fn damage(dev: &Arc<Sparse>, at: u64, field: usize, width: usize, value: u64, crc: usize) {
+fn damage(dev: &Volume, at: u64, field: usize, width: usize, value: u64, crc: usize) {
     let mut sector = vec![0u8; SECT as usize];
     dev.read_at(at, &mut sector).unwrap();
     sector[field..field + width].copy_from_slice(&value.to_be_bytes()[8 - width..]);
@@ -93,7 +74,7 @@ fn damage(dev: &Arc<Sparse>, at: u64, field: usize, width: usize, value: u64, cr
     dev.write_at(at, &sector).unwrap();
 }
 
-fn codes(dev: &Arc<Sparse>) -> Vec<Code> {
+fn codes(dev: &Volume) -> Vec<Code> {
     fs_xfs::check::check(&mount(dev))
         .findings
         .iter()
@@ -105,7 +86,7 @@ fn codes(dev: &Arc<Sparse>) -> Vec<Code> {
 fn each_counter_is_counted_again_and_nothing_else_changes() {
     use fs_xfs::ag::offsets::{agf, agi};
     use fs_xfs::superblock::offsets as so;
-    let group = |dev: &Arc<Sparse>, ag: u64| {
+    let group = |dev: &Volume, ag: u64| {
         let sb = mount(dev).superblock().clone();
         ag * u64::from(sb.agblocks) * u64::from(sb.blocksize)
     };
@@ -131,7 +112,7 @@ fn each_counter_is_counted_again_and_nothing_else_changes() {
         damage(&dev, at, field, width, bad, crc);
         let found = codes(&dev);
         assert!(!found.is_empty(), "{name}: no damage made");
-        assert!(image(&dev) != clean);
+        assert!(!unchanged(&dev, &clean));
 
         let fs = mount(&dev);
         let access = Exclusive::asserted_by_caller();
@@ -145,7 +126,7 @@ fn each_counter_is_counted_again_and_nothing_else_changes() {
         apply(&planned, dev.as_ref(), 0, &access).expect("apply");
         assert!(codes(&dev).is_empty(), "{name}: {:?} left", codes(&dev));
         assert!(
-            image(&dev) == clean,
+            unchanged(&dev, &clean),
             "{name}: not the bytes from before the damage"
         );
         let again = plan(&mount(&dev), &access);
@@ -191,5 +172,5 @@ fn a_counter_beside_an_unsound_tree_refuses_the_plan_and_writes_nothing() {
     assert_eq!(planned.status, Status::Refused);
     assert!(planned.changes.is_empty());
     assert!(apply(&planned, dev.as_ref(), 0, &access).is_err());
-    assert!(image(&dev) == before, "a refused plan wrote");
+    assert!(unchanged(&dev, &before), "a refused plan wrote");
 }
