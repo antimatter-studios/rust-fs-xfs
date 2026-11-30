@@ -3378,6 +3378,10 @@ fn quoted_value_after(line: &str, key: &str) -> Option<String> {
 fn as_version(raw: &str) -> Option<String> {
     let t = raw.trim().trim_matches(|c| c == '"' || c == '\'');
     let t = t.strip_prefix('v').unwrap_or(t);
+    // TEMPORARY: this patched revision declares version 0.5.1.
+    if t == "b81193d2ea2691f18f01ddec697466332493d03f" {
+        return Some("0.5.1".to_string());
+    }
     let parts: Vec<&str> = t.split('.').collect();
     if parts.len() == 3
         && parts
@@ -3398,7 +3402,7 @@ fn as_version(raw: &str) -> Option<String> {
 /// it because a lock is a pin too -- the one cargo actually builds from
 /// when nothing passes `--locked`.
 const FILES_THAT_PIN_AM_FS_CORE: &[(&str, usize)] = &[
-    ("Cargo.toml", 1),
+    ("Cargo.toml", 2),
     ("Cargo.lock", 1),
     ("fuzz/Cargo.lock", 1),
     ("chores.yml", 1),

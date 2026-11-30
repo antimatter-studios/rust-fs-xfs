@@ -27,7 +27,7 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
-  FS_CORE_REF: v0.5.1
+  FS_CORE_REF: b81193d2ea2691f18f01ddec697466332493d03f
   CARGO_INCREMENTAL: 0
 
 # Read-only unless a job asks for more. This repository's default token
@@ -61,7 +61,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y build-essential
 
       - name: Clone sibling rust-fs-core
-        run: git clone --depth 1 --branch "$FS_CORE_REF" https://github.com/antimatter-studios/rust-fs-core.git ../rust-fs-core
+        run: git init ../rust-fs-core && git -C ../rust-fs-core fetch https://github.com/antimatter-studios/rust-fs-core.git "$FS_CORE_REF" && git -C ../rust-fs-core checkout FETCH_HEAD
 
       # Nightly, not the pin in rust-toolchain.toml. cargo-fuzz needs
       # `-Z sanitizer`, which stable does not have. The explicit

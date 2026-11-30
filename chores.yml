@@ -127,7 +127,7 @@ vars:
   # v0.5.0 is the release with the three API layers (`layers` feature)
   # that src/layers.rs implements, and carries agent-core v10; v0.5.1 is
   # the first of them on crates.io.
-  FS_CORE_REF: v0.5.1
+  FS_CORE_REF: b81193d2ea2691f18f01ddec697466332493d03f
   LINUX_HARNESS_URL: https://github.com/antimatter-studios/fs-linux-test-harness.git
   # v0.3.0 is the release with `vm.sh session`, which the test runner runs
   # cargo through so a run ends its use of the VM however it ends; v0.2.0
