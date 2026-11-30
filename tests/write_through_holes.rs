@@ -10,14 +10,12 @@
 //! old last block's tail past the old end.
 //!
 //! These cases need no tool and no fixture: the volume is made by this
-//! crate's own `mkfs` on a sparse in-memory device, and each file is
+//! crate's own `mkfs` on a sparse volume file, and each file is
 //! compared byte for byte with a model built alongside it. Unwritten
 //! extents, which only the kernel makes, and the kernel's own reading of
 //! every case are `tests/write_holes_oracle.rs`.
 
-mod file_volume;
-
-use file_volume::FileVolume;
+use fs_core::test_support::FileVolume;
 use fs_core::{BlockDevice, BlockRead};
 use fs_xfs::alloc_btree::{walk_from_agf, Order};
 use fs_xfs::{Error, Filesystem};
