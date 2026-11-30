@@ -96,6 +96,10 @@ sha2 = "0.10"
 # deprecated and wraps unsafe-libyaml. Test-only, like sha2 above: it
 # never reaches a consumer of this crate.
 saphyr = "0.0.12"
+# The same rust-fs-core as above, with its test volumes: a sparse file in
+# the temporary directory for every test that needs a volume of its own,
+# so no test holds a disk image in memory. Test-only, like sha2 above.
+rust-fs-core = { version = "0", features = ["test-support"] }
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dev-dependencies]
 # Test images can share extents on a filesystem that supports cloning.
