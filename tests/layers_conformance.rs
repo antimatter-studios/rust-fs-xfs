@@ -10,7 +10,9 @@
 mod common;
 
 use common::{fixture, fixtures_matching};
-use fs_core::layers::conformance::salvage::{self as salvage_set, Damaged, Driver, Evidence};
+use fs_core::layers::conformance::salvage::{
+    self as salvage_set, DamagedSource, Evidence, Overlay, SourceDriver,
+};
 use fs_core::layers::conformance::{self, Expected, Limits};
 use fs_core::layers::{
     DamageKind, Extent, FileAPI, HealthState, NodeKind, OpenVolume, PrimitiveAPI, VolumeAPI,
@@ -122,69 +124,31 @@ fn the_file_layer_reads_every_file_linux_listed() {
     }
 }
 
-/// An image whose bytes are in memory.
-struct Memory(Vec<u8>);
-
-impl BlockRead for Memory {
-    fn read_at(&self, offset: u64, buf: &mut [u8]) -> fs_core::Result<()> {
-        let out_of_bounds = fs_core::Error::OutOfBounds {
-            offset,
-            len: buf.len() as u64,
-            size: self.0.len() as u64,
-        };
-        let start = usize::try_from(offset).ok();
-        let bytes = start
-            .and_then(|start| self.0.get(start..start.checked_add(buf.len())?))
-            .ok_or(out_of_bounds)?;
-        buf.copy_from_slice(bytes);
-        Ok(())
-    }
-
-    fn size_bytes(&self) -> u64 {
-        self.0.len() as u64
-    }
-}
-
-/// Reads every byte through one scratch buffer. The shared salvage set needs
-/// a `Vec<u8>` for each case, but leaving its all-zero blocks untouched lets
-/// the OS back most of each sparse fixture with shared zero pages.
-fn snapshot(source: &dyn BlockRead) -> fs_core::Result<Vec<u8>> {
-    const READ_SIZE: usize = 1 << 20;
-    const BLOCK_SIZE: usize = 4096;
-    let mut bytes = vec![0u8; source.size_bytes() as usize];
-    let mut scratch = vec![0u8; READ_SIZE];
-    for (index, chunk) in bytes.chunks_mut(READ_SIZE).enumerate() {
-        let input = &mut scratch[..chunk.len()];
-        source.read_at(index as u64 * READ_SIZE as u64, input)?;
-        for (output, block) in chunk.chunks_mut(BLOCK_SIZE).zip(input.chunks(BLOCK_SIZE)) {
-            if block.iter().any(|&byte| byte != 0) {
-                output.copy_from_slice(block);
-            }
-        }
-    }
-    Ok(bytes)
-}
-
-fn invert(image: &mut [u8], at: u64) {
-    image[at as usize] = !image[at as usize];
+/// The healthy image with the byte at `at` inverted: an overlay over the
+/// image on disk, holding only that byte.
+fn inverted(healthy: &Arc<dyn BlockRead>, at: u64) -> Arc<dyn BlockRead> {
+    let mut byte = [0u8; 1];
+    healthy.read_at(at, &mut byte).unwrap();
+    Arc::new(Overlay::new(Arc::clone(healthy)).patch(at, vec![!byte[0]]))
 }
 
 /// The salvage set's view of this driver: the default data fixture, healthy
-/// and with five kinds of damage, each made at bytes the format fixes.
+/// and with five kinds of damage, each made at bytes the format fixes. The
+/// fixture is read from its file; each damaged case is an overlay of its
+/// damage on it.
 struct Xfs {
     healthy: Arc<dyn BlockRead>,
 }
 
 impl Xfs {
     fn new() -> Self {
-        let device = source(&fixture("xfsdata-default.img"));
         Self {
-            healthy: Arc::new(Memory(snapshot(device.as_ref()).unwrap())),
+            healthy: source(&fixture("xfsdata-default.img")),
         }
     }
 }
 
-impl Driver for Xfs {
+impl SourceDriver for Xfs {
     type Adapter = XfsSalvage;
     type StrictError = String;
 
@@ -200,9 +164,8 @@ impl Driver for Xfs {
 
     /// The strict API: mount, read every directory and file, and check the
     /// volume. Any refusal or finding rejects it.
-    fn strict(&self, source: &dyn BlockRead) -> Result<(), String> {
-        let bytes = snapshot(source).map_err(|e| format!("reading the source: {e}"))?;
-        let fs = Filesystem::mount(Arc::new(Memory(bytes))).map_err(|e| e.to_string())?;
+    fn strict(&self, source: Arc<dyn BlockRead>) -> Result<(), String> {
+        let fs = Filesystem::mount(source).map_err(|e| e.to_string())?;
         let mut stack = vec![fs.root_inode().map_err(|e| e.to_string())?];
         while let Some(dir) = stack.pop() {
             let (inode, raw) = fs.read_inode_raw(dir.ino).map_err(|e| e.to_string())?;
@@ -226,14 +189,14 @@ impl Driver for Xfs {
         }
     }
 
-    fn healthy(&self) -> Vec<u8> {
-        snapshot(self.healthy.as_ref()).unwrap()
+    fn healthy(&self) -> Arc<dyn BlockRead> {
+        Arc::clone(&self.healthy)
     }
 
-    fn damaged(&self) -> Vec<Damaged> {
-        let device = self.healthy.as_ref();
+    fn damaged(&self, healthy: &Arc<dyn BlockRead>) -> Vec<DamagedSource> {
+        let device = healthy.as_ref();
         let sb = salvage::superblocks(device).geometry.unwrap();
-        let fs = Filesystem::mount(Arc::clone(&self.healthy)).unwrap();
+        let fs = Filesystem::mount(Arc::clone(healthy)).unwrap();
         let fragmented = fs.lookup_path("/fragmented.bin").unwrap().ino;
         let small = fs.lookup_path("/small.txt").unwrap().ino;
         let sector = u64::from(sb.sectsize);
@@ -245,26 +208,22 @@ impl Driver for Xfs {
                 .unwrap()
         };
 
-        let mut primary = self.healthy();
-        invert(&mut primary, 400);
-        let mut agf = self.healthy();
-        invert(&mut agf, sb.ag_offset(1) + sector);
-        let mut inode = self.healthy();
-        invert(&mut inode, salvage::inode_location(&sb, small).offset + 39);
-        let mut map = self.healthy();
-        invert(&mut map, leaf.offset);
+        let primary = inverted(healthy, 400);
+        let agf = inverted(healthy, sb.ag_offset(1) + sector);
+        let inode = inverted(healthy, salvage::inode_location(&sb, small).offset + 39);
+        let map = inverted(healthy, leaf.offset);
         vec![
-            Damaged::new(
+            DamagedSource::new(
                 "primary superblock checksum",
                 primary,
                 Evidence::Damage(DamageKind::Checksum),
             ),
-            Damaged::new("AGF 1 magic", agf, Evidence::Damage(DamageKind::Signature)),
-            Damaged::new("inode checksum", inode, Evidence::FailedCandidate),
-            Damaged::new("block map leaf magic", map, Evidence::BrokenWalk),
-            Damaged::new(
+            DamagedSource::new("AGF 1 magic", agf, Evidence::Damage(DamageKind::Signature)),
+            DamagedSource::new("inode checksum", inode, Evidence::FailedCandidate),
+            DamagedSource::new("block map leaf magic", map, Evidence::BrokenWalk),
+            DamagedSource::new(
                 "AGI 2 unreadable",
-                self.healthy(),
+                Arc::clone(healthy),
                 Evidence::Damage(DamageKind::Unreadable),
             )
             .unreadable(Extent::new(sb.ag_offset(2) + 2 * sector, sector)),
@@ -275,7 +234,7 @@ impl Driver for Xfs {
 /// The salvage verbs keep every rule of the shared salvage set.
 #[test]
 fn the_salvage_verbs_conform() {
-    salvage_set::run(&Xfs::new()).assert_conforms();
+    salvage_set::run_sources(&Xfs::new()).assert_conforms();
 }
 
 /// Damaged copies opened for salvage pass the damaged-volume checks and
@@ -284,9 +243,8 @@ fn the_salvage_verbs_conform() {
 #[test]
 fn damaged_copies_pass_the_damaged_checks() {
     let driver = Xfs::new();
-    for case in driver.damaged() {
-        let source: Arc<dyn BlockRead> = Arc::new(Memory(case.image));
-        let volume = XfsVolume::open_for_salvage(source).unwrap();
+    for case in driver.damaged(&driver.healthy()) {
+        let volume = XfsVolume::open_for_salvage(case.source).unwrap();
         let report = conformance::check_damaged(&volume, &limits());
         assert!(report.passed(), "{}:\n{report}", case.name);
         assert!(volume.adapter().is_ok(), "{}", case.name);
