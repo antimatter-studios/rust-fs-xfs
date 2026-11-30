@@ -45,6 +45,9 @@ def extents(fd, size):
     """(start, end) of each run of data in an open file; the rest is holes.
 
     One run, the whole file, where the filesystem cannot say."""
+    if not hasattr(os, "SEEK_DATA"):
+        yield 0, size
+        return
     at = 0
     while at < size:
         try:
