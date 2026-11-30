@@ -7,69 +7,27 @@
 //! group's header did not record.
 //!
 //! These cases need no tool and no fixture: the volume is made by this
-//! crate's own `mkfs` on an in-memory device. What the kernel and
-//! `xfs_repair` make of the grown tree is `tests/inode_tree_growth_oracle.rs`.
+//! crate's own `mkfs` on a sparse file in the temporary directory. What
+//! the kernel and `xfs_repair` make of the grown tree is
+//! `tests/inode_tree_growth_oracle.rs`.
 
+use fs_core::test_support::FileVolume;
 use fs_core::{BlockDevice, BlockRead};
 use fs_xfs::Filesystem;
-use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 const BYTES: u64 = 400 * 1024 * 1024;
-const SECTOR: usize = 512;
 
-struct Sparse(Mutex<BTreeMap<u64, Box<[u8; SECTOR]>>>);
-
-impl BlockRead for Sparse {
-    fn read_at(&self, offset: u64, buf: &mut [u8]) -> fs_core::Result<()> {
-        let sectors = self.0.lock().unwrap();
-        let mut done = 0;
-        while done < buf.len() {
-            let at = offset + done as u64;
-            let (sector, within) = (at / SECTOR as u64, (at % SECTOR as u64) as usize);
-            let n = (SECTOR - within).min(buf.len() - done);
-            match sectors.get(&sector) {
-                Some(s) => buf[done..done + n].copy_from_slice(&s[within..within + n]),
-                None => buf[done..done + n].fill(0),
-            }
-            done += n;
-        }
-        Ok(())
-    }
-    fn size_bytes(&self) -> u64 {
-        BYTES
-    }
-}
-
-impl BlockDevice for Sparse {
-    fn write_at(&self, offset: u64, buf: &[u8]) -> fs_core::Result<()> {
-        let mut sectors = self.0.lock().unwrap();
-        let mut done = 0;
-        while done < buf.len() {
-            let at = offset + done as u64;
-            let (sector, within) = (at / SECTOR as u64, (at % SECTOR as u64) as usize);
-            let n = (SECTOR - within).min(buf.len() - done);
-            sectors
-                .entry(sector)
-                .or_insert_with(|| Box::new([0; SECTOR]))[within..within + n]
-                .copy_from_slice(&buf[done..done + n]);
-            done += n;
-        }
-        Ok(())
-    }
-    fn is_writable(&self) -> bool {
-        true
-    }
-}
-
-fn mounted() -> Filesystem {
-    let dev = Arc::new(Sparse(Mutex::new(BTreeMap::new())));
+fn mounted() -> (FileVolume, Filesystem) {
+    let volume = FileVolume::new("inode-tree-growth", BYTES);
+    let dev = volume.device();
     let options = fs_xfs::mkfs::Options {
         block_size: 1024,
         ..fs_xfs::mkfs::Options::default()
     };
     fs_xfs::mkfs::format(dev.as_ref(), &options).expect("mkfs");
-    Filesystem::mount_rw(dev as Arc<dyn BlockDevice>).expect("mount_rw")
+    let fs = Filesystem::mount_rw(dev as Arc<dyn BlockDevice>).expect("mount_rw");
+    (volume, fs)
 }
 
 /// Files in directories of a hundred, each one block, until `n` are made.
@@ -88,7 +46,7 @@ fn fill(fs: &Filesystem, n: usize) {
 
 #[test]
 fn creates_go_on_past_one_block_of_inode_tree() {
-    let fs = mounted();
+    let (_volume, fs) = mounted();
     fill(&fs, 10_000);
     let root = fs.superblock().rootino;
     let (root_inode, root_raw) = fs.read_inode_raw(root).expect("root");
@@ -102,7 +60,8 @@ fn creates_go_on_past_one_block_of_inode_tree() {
 /// `tests/free_space_record_oracle.rs` requires of a kernel-made volume.
 #[test]
 fn a_create_that_takes_no_blocks_does_not_read_free_space() {
-    let dev = Arc::new(Sparse(Mutex::new(BTreeMap::new())));
+    let volume = FileVolume::new("inode-tree-growth", BYTES);
+    let dev = volume.device();
     let options = fs_xfs::mkfs::Options {
         block_size: 1024,
         ..fs_xfs::mkfs::Options::default()
