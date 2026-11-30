@@ -32,6 +32,7 @@ use std::sync::Arc;
 
 mod common;
 use common::fixtures_matching;
+use common::image::Region;
 
 /// `XFS_LI_INODE`, little-endian, at the start of the item.
 const XFS_LI_INODE: u16 = 0x123b;
@@ -82,12 +83,16 @@ fn inode_items(path: &Path) -> Option<Logged> {
         return None;
     }
 
-    let mut log = vec![0u8; (u64::from(sb.logblocks) * u64::from(sb.blocksize)) as usize];
-    dev.read_at(sb.fsblock_offset(sb.logstart), &mut log).ok()?;
+    let log = Region::new(
+        &dev,
+        sb.fsblock_offset(sb.logstart),
+        u64::from(sb.logblocks) * u64::from(sb.blocksize),
+    );
 
     let mut found = Vec::new();
-    for i in 0..log.len() / BBSIZE {
-        let blk = &log[i * BBSIZE..(i + 1) * BBSIZE];
+    for block in log.blocks() {
+        let (i, bytes) = block.ok()?;
+        let blk = &bytes[..];
         if be32(blk, 0) != XLOG_HEADER_MAGIC || blk[304..320] != sb.uuid[..] {
             continue;
         }
@@ -100,7 +105,7 @@ fn inode_items(path: &Path) -> Option<Logged> {
 
         // Undo the cycle stamp: each payload block's first word was
         // displaced into the header.
-        let mut payload = log[data_at..data_at + padded].to_vec();
+        let mut payload = log.read(data_at, padded).ok()?;
         for k in 0..(padded / BBSIZE).min(64) {
             payload[k * BBSIZE..k * BBSIZE + 4].copy_from_slice(&blk[44 + k * 4..48 + k * 4]);
         }

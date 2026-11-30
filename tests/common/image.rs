@@ -4,7 +4,8 @@
 //! so a test that holds one or two copies of an image in memory multiplies that
 //! by the number of tests running. Everything below holds at most a few
 //! mebibytes however large the image is: a range read, a streamed digest, a
-//! sparse copy on disk, and a comparison of two files one chunk at a time.
+//! sparse copy on disk, a comparison of two files one chunk at a time, and a
+//! region such as the log walked a basic block at a time.
 //!
 //! `tests/scripts/no-whole-image-reads.sh` refuses a whole-file read anywhere
 //! else under `tests/`.
@@ -292,4 +293,89 @@ fn copy_sparse(from: &Path, to: &Path) -> io::Result<()> {
         at += n as u64;
     }
     copy.set_len(len)
+}
+
+/// The size of a log's basic block, the unit a log record is aligned to.
+pub const BASIC_BLOCK: usize = 512;
+
+/// A region of an image, such as its internal log, read a mebibyte at a
+/// time and never held whole: a log is 64 MiB and more.
+pub struct Region<'a> {
+    device: &'a dyn fs_core::BlockRead,
+    at: u64,
+    len: usize,
+}
+
+impl<'a> Region<'a> {
+    /// The `len` bytes of `device` from `at`.
+    pub fn new(device: &'a dyn fs_core::BlockRead, at: u64, len: u64) -> Region<'a> {
+        let len = usize::try_from(len).expect("a region fits in memory's address space");
+        Region { device, at, len }
+    }
+
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    /// The `len` bytes at `offset` within the region.
+    pub fn read(&self, offset: usize, len: usize) -> fs_core::Result<Vec<u8>> {
+        assert!(
+            offset + len <= self.len,
+            "a read past the end of the region"
+        );
+        let mut buf = vec![0u8; len];
+        self.device.read_at(self.at + offset as u64, &mut buf)?;
+        Ok(buf)
+    }
+
+    /// Every whole basic block of the region, with its index, in order.
+    /// After a read fails, its error is the last item.
+    pub fn blocks(&self) -> Blocks<'_, 'a> {
+        Blocks {
+            region: self,
+            chunk: vec![0u8; CHUNK],
+            chunk_at: 0,
+            filled: 0,
+            next: 0,
+        }
+    }
+}
+
+/// The basic blocks of a [`Region`]; see [`Region::blocks`].
+pub struct Blocks<'r, 'a> {
+    region: &'r Region<'a>,
+    chunk: Vec<u8>,
+    chunk_at: usize,
+    filled: usize,
+    next: usize,
+}
+
+impl Iterator for Blocks<'_, '_> {
+    type Item = fs_core::Result<(usize, [u8; BASIC_BLOCK])>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let at = self.next * BASIC_BLOCK;
+        if at + BASIC_BLOCK > self.region.len {
+            return None;
+        }
+        if at >= self.chunk_at + self.filled {
+            let want = CHUNK.min(self.region.len - at);
+            let read = self
+                .region
+                .device
+                .read_at(self.region.at + at as u64, &mut self.chunk[..want]);
+            if let Err(e) = read {
+                self.next = self.region.len / BASIC_BLOCK;
+                return Some(Err(e));
+            }
+            self.chunk_at = at;
+            self.filled = want;
+        }
+        let within = at - self.chunk_at;
+        let block: [u8; BASIC_BLOCK] = self.chunk[within..within + BASIC_BLOCK]
+            .try_into()
+            .expect("a basic block");
+        self.next += 1;
+        Some(Ok((self.next - 1, block)))
+    }
 }
