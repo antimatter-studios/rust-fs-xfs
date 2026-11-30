@@ -149,6 +149,7 @@ impl BlockRead for Overlay {
 mod tests {
     use super::*;
 
+    // In memory on purpose: every case's device is 4 KiB.
     /// Bytes in memory, standing in for a device.
     struct Disk(Vec<u8>);
 
@@ -214,6 +215,7 @@ mod tests {
     fn a_push_writes_the_buffers_out_and_empties_the_overlay() {
         use std::sync::Mutex as StdMutex;
 
+        // In memory on purpose: 4 KiB, like every device in these cases.
         /// A device that records what was written to it.
         struct Writes {
             bytes: StdMutex<Vec<u8>>,
