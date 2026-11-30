@@ -49,11 +49,11 @@ pub fn tool(name: &str) -> Command {
 /// file in [`names_dir`].
 #[cfg(not(unix))]
 pub fn tool(name: &str) -> Command {
-    let file = names_dir().join(program_file(name));
-    if !file.is_file() {
-        link_program(&file);
+    let link = names_dir().join(program_file(name));
+    if !link.is_file() {
+        link_program(&link);
     }
-    Command::new(file)
+    Command::new(link)
 }
 
 /// The file a program called `name` is installed as: `name`, or on Windows

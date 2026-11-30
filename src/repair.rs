@@ -100,7 +100,7 @@ impl Exclusive {
         };
         let file = std::fs::File::open(path)
             .map_err(|e| refused(format!("{} could not be opened: {e}", path.display())))?;
-        match file.try_lock() {
+        match try_lock_exclusive(&file) {
             Ok(()) => {}
             Err(std::fs::TryLockError::WouldBlock) => {
                 return Err(refused(format!(
@@ -919,6 +919,85 @@ fn sort(findings: &mut [Finding]) {
         };
         key(a).cmp(&key(b)).then_with(|| a.what.cmp(&b.what))
     });
+}
+
+/// An exclusive lock on `file`, failing at once if another holder has it.
+///
+/// On Unix an advisory `flock`, which this process's own handles ignore.
+#[cfg(not(windows))]
+fn try_lock_exclusive(file: &std::fs::File) -> std::result::Result<(), std::fs::TryLockError> {
+    file.try_lock()
+}
+
+/// An exclusive lock on `file`, failing at once if another holder has it.
+///
+/// Windows file locks are MANDATORY for byte I/O, through every handle,
+/// this process's own included. `File::try_lock` locks the whole file, so
+/// the repair's own device handle then failed every read with "another
+/// process has locked a portion of the file" (os error 33), and `fsck.xfs
+/// -y` could repair nothing on Windows (found on its first Windows run,
+/// 2026-11-30). So the lock covers only the last representable byte,
+/// outside any image data, as rust-fs-core's transfer lock does
+/// (`src/cli/transfer_lock.rs`): the device handle reads and writes
+/// freely, a repair and an import or export still exclude each other, and
+/// a whole-file lock taken by another program overlaps that byte too.
+/// Closing the handle releases it.
+#[cfg(windows)]
+fn try_lock_exclusive(file: &std::fs::File) -> std::result::Result<(), std::fs::TryLockError> {
+    use std::ffi::c_void;
+    use std::os::windows::io::AsRawHandle;
+
+    #[repr(C)]
+    struct Overlapped {
+        internal: usize,
+        internal_high: usize,
+        offset: u32,
+        offset_high: u32,
+        event: *mut c_void,
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn LockFileEx(
+            file: *mut c_void,
+            flags: u32,
+            reserved: u32,
+            bytes_low: u32,
+            bytes_high: u32,
+            overlapped: *mut Overlapped,
+        ) -> i32;
+    }
+    const LOCKFILE_FAIL_IMMEDIATELY: u32 = 1;
+    const LOCKFILE_EXCLUSIVE_LOCK: u32 = 2;
+    const ERROR_LOCK_VIOLATION: i32 = 33;
+    let mut overlapped = Overlapped {
+        internal: 0,
+        internal_high: 0,
+        offset: u32::MAX - 1,
+        offset_high: u32::MAX,
+        event: std::ptr::null_mut(),
+    };
+    // SAFETY: the live File supplies a valid synchronous handle, the
+    // C-layout OVERLAPPED is initialised and outlives this synchronous
+    // call, and one byte is locked without reading or writing any data.
+    let locked = unsafe {
+        LockFileEx(
+            file.as_raw_handle(),
+            LOCKFILE_FAIL_IMMEDIATELY | LOCKFILE_EXCLUSIVE_LOCK,
+            0,
+            1,
+            0,
+            &mut overlapped,
+        )
+    };
+    if locked != 0 {
+        return Ok(());
+    }
+    let err = std::io::Error::last_os_error();
+    if err.raw_os_error() == Some(ERROR_LOCK_VIOLATION) {
+        Err(std::fs::TryLockError::WouldBlock)
+    } else {
+        Err(std::fs::TryLockError::Error(err))
+    }
 }
 
 /// Who else is using `path`, where that can be told: on Linux, a mount
