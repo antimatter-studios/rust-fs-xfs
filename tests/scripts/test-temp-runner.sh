@@ -454,9 +454,12 @@ detach_owned_image() {
     local device="$1" delay
     for delay in 1 2 4 8 16; do
         image_device_present "$device" || return 0
-        hdiutil detach "$device" >> "$MOUNT_LOG" 2>&1 || true
-        wait_for_image_device "$device" && return 0
-        sleep "$delay"
+        if hdiutil detach "$device" >> "$MOUNT_LOG" 2>&1; then
+            wait_for_image_device "$device" && return 0
+        else
+            image_device_present "$device" || return 0
+        fi
+        [[ "$delay" == 16 ]] || sleep "$delay"
     done
     diskutil eject "$device" >> "$MOUNT_LOG" 2>&1 || true
     wait_for_image_device "$device" && return 0
@@ -526,7 +529,10 @@ remove_mount_scratch
 # The busy stand-in refused two plain detaches, so the owned image was detached
 # on the third attempt, and the scratch directory went with it.
 if [[ "$MOUNT_PLATFORM" == Darwin ]]; then
-    if [[ "$(cat "$DETACH_COUNT")" != 3 || -e "$MOUNT_PROBE" ]]; then
+    expected_detaches=3
+    # The outer unprivileged test can inject one more failed attempt.
+    [[ "${FAIL_DETACH_ONCE:-}" != 1 ]] || expected_detaches=4
+    if [[ "$(cat "$DETACH_COUNT")" != "$expected_detaches" || -e "$MOUNT_PROBE" ]]; then
         echo "FAIL  the busy image was not detached by retrying: detach attempts=$(cat "$DETACH_COUNT")" >&2
         exit 1
     fi
