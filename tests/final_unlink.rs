@@ -1,62 +1,17 @@
 //! The final unlink of a written file frees its inode and every block it
 //! held, on 1 KiB and 4 KiB blocks (#384). Absorbed from the earlier #384
 //! branch; the kernel's verdict on the same is `hardlinks_oracle.rs`.
-use fs_core::{BlockDevice, BlockRead};
+use fs_core::test_support::FileVolume;
+use fs_core::FileDevice;
 use fs_xfs::Filesystem;
-use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
-#[derive(Default)]
-struct SparseDevice(Mutex<BTreeMap<u64, Vec<u8>>>);
+const BYTES: u64 = 320 * 1024 * 1024;
 
-impl BlockRead for SparseDevice {
-    fn read_at(&self, offset: u64, buf: &mut [u8]) -> fs_core::Result<()> {
-        let pages = self.0.lock().unwrap();
-        let mut done = 0;
-        while done < buf.len() {
-            let at = offset + done as u64;
-            let within = at as usize % 4096;
-            let count = (4096 - within).min(buf.len() - done);
-            if let Some(page) = pages.get(&(at / 4096)) {
-                buf[done..done + count].copy_from_slice(&page[within..within + count]);
-            } else {
-                buf[done..done + count].fill(0);
-            }
-            done += count;
-        }
-        Ok(())
-    }
-
-    fn size_bytes(&self) -> u64 {
-        320 * 1024 * 1024
-    }
-}
-
-impl BlockDevice for SparseDevice {
-    fn write_at(&self, offset: u64, buf: &[u8]) -> fs_core::Result<()> {
-        let mut pages = self.0.lock().unwrap();
-        let mut done = 0;
-        while done < buf.len() {
-            let at = offset + done as u64;
-            let within = at as usize % 4096;
-            let count = (4096 - within).min(buf.len() - done);
-            let bytes = &buf[done..done + count];
-            if bytes.iter().any(|byte| *byte != 0) || pages.contains_key(&(at / 4096)) {
-                pages.entry(at / 4096).or_insert_with(|| vec![0; 4096])[within..within + count]
-                    .copy_from_slice(bytes);
-            }
-            done += count;
-        }
-        Ok(())
-    }
-
-    fn is_writable(&self) -> bool {
-        true
-    }
-}
-
-fn filesystem(blocksize: u32) -> (Filesystem, Arc<SparseDevice>) {
-    let device = Arc::new(SparseDevice::default());
+/// A fresh volume on disk, mounted for writing, and its device.
+fn filesystem(blocksize: u32) -> (FileVolume, Filesystem, Arc<FileDevice>) {
+    let volume = FileVolume::new("final-unlink", BYTES);
+    let device = volume.device();
     fs_xfs::mkfs::format(
         device.as_ref(),
         &fs_xfs::mkfs::Options {
@@ -66,7 +21,7 @@ fn filesystem(blocksize: u32) -> (Filesystem, Arc<SparseDevice>) {
     )
     .unwrap();
     let fs = Filesystem::mount_rw(device.clone()).unwrap();
-    (fs, device)
+    (volume, fs, device)
 }
 
 fn free_blocks(fs: &Filesystem) -> u64 {
@@ -78,7 +33,7 @@ fn free_blocks(fs: &Filesystem) -> u64 {
 #[test]
 fn final_unlink_frees_a_populated_inode_and_its_blocks() {
     for blocksize in [1024, 4096] {
-        let (fs, _) = filesystem(blocksize);
+        let (_volume, fs, _) = filesystem(blocksize);
         let root = fs.superblock().rootino;
         let ino = fs.create_file(root, b"victim", 0o600).unwrap().0;
         let payload = vec![0x5a; blocksize as usize + 17];
@@ -141,7 +96,7 @@ fn assert_freed(fs: &Filesystem, ino: u64, gen_before: u32) {
 
 /// The volume on `device`, mounted afresh so the log is replayed, has no
 /// block that is both free and owned, and none owned by nobody.
-fn assert_clean_after_replay(device: &Arc<SparseDevice>, what: &str) {
+fn assert_clean_after_replay(device: &Arc<FileDevice>, what: &str) {
     let fresh = Filesystem::mount(device.clone()).expect("remount");
     let report = fs_xfs::check::check(&fresh);
     assert!(report.is_clean(), "{what}: {:#?}", report.findings);
@@ -154,7 +109,7 @@ fn assert_clean_after_replay(device: &Arc<SparseDevice>, what: &str) {
 #[test]
 fn final_unlink_gives_back_the_attribute_blocks() {
     for (blocksize, names) in [(1024, 60), (4096, 40)] {
-        let (fs, device) = filesystem(blocksize);
+        let (_volume, fs, device) = filesystem(blocksize);
         let root = fs.superblock().rootino;
         let ino = file_with_attribute_blocks(&fs, b"victim", names);
         let before = fs.read_inode(ino).unwrap();
@@ -179,7 +134,7 @@ fn final_unlink_gives_back_the_attribute_blocks() {
 #[test]
 fn a_rename_over_a_last_name_gives_back_the_attribute_blocks() {
     for (blocksize, names) in [(1024, 60), (4096, 40)] {
-        let (fs, device) = filesystem(blocksize);
+        let (_volume, fs, device) = filesystem(blocksize);
         let root = fs.superblock().rootino;
         let ino = file_with_attribute_blocks(&fs, b"victim", names);
         fs.create_file(root, b"replacer", 0o600).unwrap();

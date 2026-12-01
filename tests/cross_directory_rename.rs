@@ -8,66 +8,25 @@
 //! in, inline or past its inode.
 //!
 //! These cases need no tool and no fixture: the volume is made by this
-//! crate's own `mkfs` on an in-memory device. What the kernel and
+//! crate's own `mkfs` on a sparse volume file. What the kernel and
 //! `xfs_repair` make of the same moves is
 //! `tests/cross_directory_rename_oracle.rs`.
 
-use fs_core::{BlockDevice, BlockRead};
+use fs_core::test_support::FileVolume;
+use fs_core::BlockDevice;
 use fs_xfs::{Error, Filesystem};
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 const BYTES: u64 = 300 * 1024 * 1024;
-const SECTOR: usize = 512;
 
-struct Sparse(Mutex<BTreeMap<u64, Box<[u8; SECTOR]>>>);
-
-impl BlockRead for Sparse {
-    fn read_at(&self, offset: u64, buf: &mut [u8]) -> fs_core::Result<()> {
-        let sectors = self.0.lock().unwrap();
-        let mut done = 0;
-        while done < buf.len() {
-            let at = offset + done as u64;
-            let (sector, within) = (at / SECTOR as u64, (at % SECTOR as u64) as usize);
-            let n = (SECTOR - within).min(buf.len() - done);
-            match sectors.get(&sector) {
-                Some(s) => buf[done..done + n].copy_from_slice(&s[within..within + n]),
-                None => buf[done..done + n].fill(0),
-            }
-            done += n;
-        }
-        Ok(())
-    }
-    fn size_bytes(&self) -> u64 {
-        BYTES
-    }
-}
-
-impl BlockDevice for Sparse {
-    fn write_at(&self, offset: u64, buf: &[u8]) -> fs_core::Result<()> {
-        let mut sectors = self.0.lock().unwrap();
-        let mut done = 0;
-        while done < buf.len() {
-            let at = offset + done as u64;
-            let (sector, within) = (at / SECTOR as u64, (at % SECTOR as u64) as usize);
-            let n = (SECTOR - within).min(buf.len() - done);
-            sectors
-                .entry(sector)
-                .or_insert_with(|| Box::new([0; SECTOR]))[within..within + n]
-                .copy_from_slice(&buf[done..done + n]);
-            done += n;
-        }
-        Ok(())
-    }
-    fn is_writable(&self) -> bool {
-        true
-    }
-}
-
-fn mounted() -> Filesystem {
-    let dev = Arc::new(Sparse(Mutex::new(BTreeMap::new())));
+/// A mounted volume, on disk, and the file that holds it.
+fn mounted() -> (FileVolume, Filesystem) {
+    let volume = FileVolume::new("cross-directory-rename", BYTES);
+    let dev = volume.device();
     fs_xfs::mkfs::format(dev.as_ref(), &fs_xfs::mkfs::Options::default()).expect("mkfs");
-    Filesystem::mount_rw(dev as Arc<dyn BlockDevice>).expect("mount_rw")
+    let fs = Filesystem::mount_rw(dev as Arc<dyn BlockDevice>).expect("mount_rw");
+    (volume, fs)
 }
 
 fn names(fs: &Filesystem, dir: u64) -> BTreeMap<Vec<u8>, u64> {
@@ -94,7 +53,7 @@ fn nlink(fs: &Filesystem, ino: u64) -> u32 {
 
 #[test]
 fn a_file_moves_between_directories() {
-    let fs = mounted();
+    let (_volume, fs) = mounted();
     let root = fs.superblock().rootino;
     let (a, _) = fs.create_directory(root, b"a", 0o040755).expect("mkdir a");
     let (b, _) = fs.create_directory(root, b"b", 0o040755).expect("mkdir b");
@@ -107,7 +66,7 @@ fn a_file_moves_between_directories() {
 
 #[test]
 fn a_directory_moves_and_takes_its_dotdot_with_it() {
-    let fs = mounted();
+    let (_volume, fs) = mounted();
     let root = fs.superblock().rootino;
     let (a, _) = fs.create_directory(root, b"a", 0o040755).expect("mkdir a");
     let (b, _) = fs.create_directory(root, b"b", 0o040755).expect("mkdir b");
@@ -130,7 +89,7 @@ fn a_directory_moves_and_takes_its_dotdot_with_it() {
 
 #[test]
 fn names_move_into_and_out_of_leaf_form_directories() {
-    let fs = mounted();
+    let (_volume, fs) = mounted();
     let root = fs.superblock().rootino;
     let (big, _) = fs
         .create_directory(root, b"big", 0o040755)
@@ -163,7 +122,7 @@ fn names_move_into_and_out_of_leaf_form_directories() {
 
 #[test]
 fn a_directory_whose_name_does_not_fit_its_inode_moves_into_block_form() {
-    let fs = mounted();
+    let (_volume, fs) = mounted();
     let root = fs.superblock().rootino;
     let (src, _) = fs.create_directory(root, b"src", 0o040755).expect("mkdir");
     let (dst, _) = fs.create_directory(root, b"dst", 0o040755).expect("mkdir");
@@ -195,7 +154,7 @@ fn a_directory_whose_name_does_not_fit_its_inode_moves_into_block_form() {
 
 #[test]
 fn what_a_move_cannot_do_is_refused_before_it_writes() {
-    let fs = mounted();
+    let (_volume, fs) = mounted();
     let root = fs.superblock().rootino;
     let (a, _) = fs.create_directory(root, b"a", 0o040755).expect("mkdir a");
     let (b, _) = fs.create_directory(root, b"b", 0o040755).expect("mkdir b");

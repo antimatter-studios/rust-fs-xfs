@@ -639,6 +639,8 @@ mod tests {
     use fs_core::BlockDevice;
     use std::sync::{Arc, Mutex};
 
+    // In memory on purpose: 1 MiB holding only the structures the cases
+    // build by hand, never a formatted volume.
     /// A writable in-memory device, so the refusals can be exercised
     /// without a fixture and the accepted case can be read back.
     struct MemDev {

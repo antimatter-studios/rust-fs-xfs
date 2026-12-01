@@ -36,6 +36,7 @@
 
 mod common;
 
+use common::image::Region;
 use fs_core::{BlockRead, FileDevice};
 use fs_xfs::buf_write::BufferItem;
 use fs_xfs::format::log_items::buf_log_format::{
@@ -85,12 +86,16 @@ fn ops_in_log(image: &Path) -> Option<Vec<RawOp>> {
     dev.read_at(0, &mut sbb).ok()?;
     let sb = Superblock::parse(&sbb).ok()?;
 
-    let mut log = vec![0u8; (u64::from(sb.logblocks) * u64::from(sb.blocksize)) as usize];
-    dev.read_at(sb.fsblock_offset(sb.logstart), &mut log).ok()?;
+    let log = Region::new(
+        &dev,
+        sb.fsblock_offset(sb.logstart),
+        u64::from(sb.logblocks) * u64::from(sb.blocksize),
+    );
 
     let mut ops = Vec::new();
-    for i in 0..log.len() / BBSIZE {
-        let header = &log[i * BBSIZE..(i + 1) * BBSIZE];
+    for block in log.blocks() {
+        let (i, bytes) = block.ok()?;
+        let header = &bytes[..];
         if be32(header, 0) != XLOG_HEADER_MAGIC || header[304..320] != sb.uuid[..] {
             continue;
         }
@@ -109,7 +114,7 @@ fn ops_in_log(image: &Path) -> Option<Vec<RawOp>> {
         // Undo the cycle stamping: each payload block's first word was
         // replaced by the cycle number and the original kept in the
         // header.
-        let mut payload = log[data_at..data_at + padded].to_vec();
+        let mut payload = log.read(data_at, padded).ok()?;
         for k in 0..(padded / BBSIZE).min(64) {
             payload[k * BBSIZE..k * BBSIZE + 4].copy_from_slice(&header[44 + k * 4..48 + k * 4]);
         }

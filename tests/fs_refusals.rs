@@ -233,7 +233,8 @@ const PAGE: usize = 512;
 /// memory. Reads fall through to the file unless a page has been written
 /// over, writes never reach it, and the 500 MiB image is never copied —
 /// which on the machine this was written on took over two minutes, per
-/// test.
+/// test. Memory holds only the sectors a test writes, a few files' metadata
+/// and a log record or two: kilobytes, never the image.
 struct ScratchOverlay {
     below: FileDevice,
     written: std::sync::Mutex<std::collections::HashMap<u64, [u8; PAGE]>>,

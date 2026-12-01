@@ -22,6 +22,7 @@ use fs_xfs::log_write::{log_dinode_from_disk, LOG_DINODE_SIZE, XFS_LI_INODE};
 use fs_xfs::superblock::Superblock;
 
 mod common;
+use common::image::Region;
 
 /// Every logged inode core we can find must be reproducible from the
 /// inode on disk.
@@ -60,10 +61,7 @@ fn logged_cores_match_the_inodes_on_disk() {
         }
         let at = sb.fsblock_offset(sb.logstart);
         let len = u64::from(sb.logblocks) * u64::from(sb.blocksize);
-        let mut log = vec![0u8; len as usize];
-        if dev.read_at(at, &mut log).is_err() {
-            continue;
-        }
+        let log = Region::new(&dev, at, len);
         let name = p
             .file_name()
             .unwrap_or_default()
@@ -73,8 +71,11 @@ fn logged_cores_match_the_inodes_on_disk() {
         // inode number -> (lsn, logged core), newest kept
         let mut newest: std::collections::BTreeMap<u64, (u64, Vec<u8>)> = Default::default();
 
-        for i in 0..log.len() / BBSIZE {
-            let blk = &log[i * BBSIZE..(i + 1) * BBSIZE];
+        for block in log.blocks() {
+            let Ok((i, bytes)) = block else {
+                break;
+            };
+            let blk = &bytes[..];
             if u32::from_be_bytes(blk[0..4].try_into().unwrap()) != XLOG_HEADER_MAGIC {
                 continue;
             }
@@ -90,7 +91,9 @@ fn logged_cores_match_the_inodes_on_disk() {
             }
 
             // Undo the cycle stamp to read the payload.
-            let mut payload = log[data_at..data_at + padded].to_vec();
+            let Ok(mut payload) = log.read(data_at, padded) else {
+                continue;
+            };
             for k in 0..(padded / BBSIZE).min(64) {
                 payload[k * BBSIZE..k * BBSIZE + 4].copy_from_slice(&blk[44 + k * 4..48 + k * 4]);
             }

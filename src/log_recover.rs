@@ -957,6 +957,8 @@ mod tests {
     use buf_log_format::offsets as b;
     use std::sync::{Arc, Mutex};
 
+    // In memory on purpose: at most 64 KiB, the one buffer a replayed
+    // item writes into, never a volume.
     /// A device of zeroes, so an item's effect is whatever it wrote.
     struct MemDev(Mutex<Vec<u8>>);
 

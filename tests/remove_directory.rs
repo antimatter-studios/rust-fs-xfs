@@ -9,62 +9,55 @@
 //! anything is written.
 //!
 //! These cases need no tool and no fixture: the volume is made by this
-//! crate's own `mkfs` on a sparse in-memory device that counts writes.
+//! crate's own `mkfs` on a sparse temporary file, through a device that
+//! counts writes.
 //! What the kernel and `xfs_repair` make of a removal is
 //! `tests/rmdir_replay_oracle.rs`.
 
-use fs_core::{BlockDevice, BlockRead};
+use fs_core::test_support::FileVolume;
+use fs_core::{BlockDevice, BlockRead, FileDevice};
 use fs_xfs::{Error, Filesystem};
-use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 const BYTES: u64 = 300 * 1024 * 1024;
-const SECTOR: u64 = 512;
 
-/// A device that keeps only the sectors written to it, and counts writes.
-struct Sparse {
-    sectors: Mutex<BTreeMap<u64, Vec<u8>>>,
+/// A volume on disk, and how many writes have reached it.
+struct Counted {
+    dev: Arc<FileDevice>,
     writes: AtomicU64,
+    // Last, so the device is closed before the file is removed.
+    _volume: FileVolume,
 }
 
-impl BlockRead for Sparse {
+impl BlockRead for Counted {
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> fs_core::Result<()> {
-        let sectors = self.sectors.lock().unwrap();
-        for (i, byte) in buf.iter_mut().enumerate() {
-            let at = offset + i as u64;
-            *byte = sectors
-                .get(&(at / SECTOR))
-                .map_or(0, |s| s[(at % SECTOR) as usize]);
-        }
-        Ok(())
+        self.dev.read_at(offset, buf)
     }
     fn size_bytes(&self) -> u64 {
-        BYTES
+        self.dev.size_bytes()
     }
 }
 
-impl BlockDevice for Sparse {
+impl BlockDevice for Counted {
     fn write_at(&self, offset: u64, buf: &[u8]) -> fs_core::Result<()> {
         self.writes.fetch_add(1, Ordering::SeqCst);
-        let mut sectors = self.sectors.lock().unwrap();
-        for (i, &byte) in buf.iter().enumerate() {
-            let at = offset + i as u64;
-            sectors
-                .entry(at / SECTOR)
-                .or_insert_with(|| vec![0; SECTOR as usize])[(at % SECTOR) as usize] = byte;
-        }
-        Ok(())
+        self.dev.write_at(offset, buf)
+    }
+    fn flush(&self) -> fs_core::Result<()> {
+        self.dev.flush()
     }
     fn is_writable(&self) -> bool {
         true
     }
 }
 
-fn mounted() -> (Arc<Sparse>, Filesystem) {
-    let dev = Arc::new(Sparse {
-        sectors: Mutex::new(BTreeMap::new()),
+fn mounted() -> (Arc<Counted>, Filesystem) {
+    let volume = FileVolume::new("remove-directory", BYTES);
+    let dev = Arc::new(Counted {
+        dev: volume.device(),
         writes: AtomicU64::new(0),
+        _volume: volume,
     });
     fs_xfs::mkfs::format(dev.as_ref(), &fs_xfs::mkfs::Options::default()).expect("mkfs");
     let fs = Filesystem::mount_rw(dev.clone() as Arc<dyn BlockDevice>).expect("mount_rw");

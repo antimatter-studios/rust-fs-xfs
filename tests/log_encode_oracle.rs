@@ -20,6 +20,7 @@ use fs_xfs::superblock::Superblock;
 
 mod common;
 use common::fixtures_matching;
+use common::image::Region;
 
 /// Re-encode admitted records and require explicit refusals for unsupported headers.
 #[test]
@@ -42,18 +43,18 @@ fn re_encoding_reproduces_records_byte_for_byte() {
         }
         let at = sb.fsblock_offset(sb.logstart);
         let len = u64::from(sb.logblocks) * u64::from(sb.blocksize);
-        let mut log = vec![0u8; len as usize];
-        if dev.read_at(at, &mut log).is_err() {
-            continue;
-        }
+        let log = Region::new(&dev, at, len);
         let name = p
             .file_name()
             .unwrap_or_default()
             .to_string_lossy()
             .into_owned();
 
-        for i in 0..log.len() / BBSIZE {
-            let blk = &log[i * BBSIZE..(i + 1) * BBSIZE];
+        for block in log.blocks() {
+            let Ok((i, bytes)) = block else {
+                break;
+            };
+            let blk = &bytes[..];
             if u32::from_be_bytes(blk[0..4].try_into().unwrap()) != XLOG_HEADER_MAGIC {
                 continue;
             }
@@ -77,6 +78,13 @@ fn re_encoding_reproduces_records_byte_for_byte() {
             if data_at + padded > log.len() {
                 continue;
             }
+            // The record as the kernel wrote it: its header blocks, then
+            // its padded payload.
+            let record_at = i * BBSIZE;
+            let Ok(record) = log.read(record_at, data_at + padded - record_at) else {
+                continue;
+            };
+            let data = data_at - record_at;
 
             if let Err(error) = max_payload(iclog_size) {
                 assert!(
@@ -85,7 +93,7 @@ fn re_encoding_reproduces_records_byte_for_byte() {
                     "{name}: {error}"
                 );
                 assert_eq!(
-                    record_checksum(&log[i * BBSIZE..data_at], &log[data_at..data_at + h_len]),
+                    record_checksum(&record[..data], &record[data..data + h_len]),
                     stored_crc,
                     "{name}: refused encoding must still describe a valid kernel record"
                 );
@@ -95,7 +103,7 @@ fn re_encoding_reproduces_records_byte_for_byte() {
 
             // Recover the payload as it was before stamping: each block's
             // first word comes back from h_cycle_data.
-            let mut payload = log[data_at..data_at + padded].to_vec();
+            let mut payload = record[data..].to_vec();
             for k in 0..(padded / BBSIZE).min(64) {
                 let original = &blk[44 + k * 4..48 + k * 4];
                 payload[k * BBSIZE..k * BBSIZE + 4].copy_from_slice(original);
@@ -113,7 +121,7 @@ fn re_encoding_reproduces_records_byte_for_byte() {
             let num_logops = u32::from_be_bytes(blk[40..44].try_into().unwrap());
 
             let ours = encode_record(&placement, num_logops, &payload);
-            let theirs = &log[i * BBSIZE..data_at + padded];
+            let theirs = &record[..];
             assert_eq!(
                 ours.len(),
                 theirs.len(),

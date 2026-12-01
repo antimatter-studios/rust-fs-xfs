@@ -9,72 +9,57 @@
 //! with its own error, before anything is written.
 //!
 //! These cases need no tool and no fixture: the volume is made by this
-//! crate's own `mkfs` on an in-memory device that counts writes. A
+//! crate's own `mkfs` on a sparse temporary file, through a device that
+//! counts writes. A
 //! replaced file with another link, which needs the kernel to make, and
 //! the kernel's reading of every case, are
 //! `tests/rename_over_target_oracle.rs`.
 
-use fs_core::{BlockDevice, BlockRead};
+use fs_core::test_support::FileVolume;
+use fs_core::{BlockDevice, BlockRead, FileDevice};
 use fs_xfs::{Error, Filesystem};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 const BYTES: u64 = 300 * 1024 * 1024;
-const SECTOR: usize = 512;
 
-struct Sparse {
-    sectors: Mutex<BTreeMap<u64, Box<[u8; SECTOR]>>>,
+/// A volume on disk, and how many writes have reached it.
+struct Counted {
+    dev: Arc<FileDevice>,
     writes: AtomicU64,
+    // Last, so the device is closed before the file is removed.
+    _volume: FileVolume,
 }
 
-impl BlockRead for Sparse {
+impl BlockRead for Counted {
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> fs_core::Result<()> {
-        let sectors = self.sectors.lock().unwrap();
-        let mut done = 0;
-        while done < buf.len() {
-            let at = offset + done as u64;
-            let (sector, within) = (at / SECTOR as u64, (at % SECTOR as u64) as usize);
-            let n = (SECTOR - within).min(buf.len() - done);
-            match sectors.get(&sector) {
-                Some(s) => buf[done..done + n].copy_from_slice(&s[within..within + n]),
-                None => buf[done..done + n].fill(0),
-            }
-            done += n;
-        }
-        Ok(())
+        self.dev.read_at(offset, buf)
     }
     fn size_bytes(&self) -> u64 {
-        BYTES
+        self.dev.size_bytes()
     }
 }
 
-impl BlockDevice for Sparse {
+impl BlockDevice for Counted {
     fn write_at(&self, offset: u64, buf: &[u8]) -> fs_core::Result<()> {
         self.writes.fetch_add(1, Ordering::SeqCst);
-        let mut sectors = self.sectors.lock().unwrap();
-        let mut done = 0;
-        while done < buf.len() {
-            let at = offset + done as u64;
-            let (sector, within) = (at / SECTOR as u64, (at % SECTOR as u64) as usize);
-            let n = (SECTOR - within).min(buf.len() - done);
-            sectors
-                .entry(sector)
-                .or_insert_with(|| Box::new([0; SECTOR]))[within..within + n]
-                .copy_from_slice(&buf[done..done + n]);
-            done += n;
-        }
-        Ok(())
+        self.dev.write_at(offset, buf)
+    }
+    fn flush(&self) -> fs_core::Result<()> {
+        self.dev.flush()
     }
     fn is_writable(&self) -> bool {
         true
     }
 }
 
-fn mounted() -> (Arc<Sparse>, Filesystem) {
-    let dev = Arc::new(Sparse {
-        sectors: Mutex::new(BTreeMap::new()),
+fn mounted() -> (Arc<Counted>, Filesystem) {
+    let volume = FileVolume::new("rename-over-target", BYTES);
+    let dev = Arc::new(Counted {
+        dev: volume.device(),
         writes: AtomicU64::new(0),
+        _volume: volume,
     });
     fs_xfs::mkfs::format(dev.as_ref(), &fs_xfs::mkfs::Options::default()).expect("mkfs");
     let fs = Filesystem::mount_rw(dev.clone() as Arc<dyn BlockDevice>).expect("mount_rw");

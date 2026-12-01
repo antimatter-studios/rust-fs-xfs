@@ -372,16 +372,33 @@ fn manifest_core_version() -> String {
         .expect("Cargo.toml depends on rust-fs-core with a version")
 }
 
+/// The core ref the workflow has to name: the revision `Cargo.toml` patches
+/// rust-fs-core to, while it patches one, and otherwise the tag of the
+/// version it depends on.
+///
+/// TEMPORARY: the patch arm goes with the `[patch.crates-io]` entry, once
+/// rust-fs-core 0.5.2 is published.
+fn manifest_core_ref() -> String {
+    repo_file("Cargo.toml")
+        .lines()
+        .find_map(|l| {
+            let v = l.strip_prefix("rust-fs-core = { git = ")?;
+            let rev = v.split("rev = \"").nth(1)?.split('"').next()?;
+            Some(rev.to_owned())
+        })
+        .unwrap_or_else(|| format!("v{}", manifest_core_version()))
+}
+
 /// Everything wrong with how `yaml` hands the tools' tarballs to
 /// rust-fs-core's release-cli workflow; empty when nothing is.
 ///
 /// One job calls it, pinned by commit SHA with the tag beside it as a
 /// comment, after the gate and after `publish` (the one job that creates
 /// the release), holding the three grants the called `attach` job needs,
-/// with `core-ref` the tag `FS_CORE_REF` and the manifest name and
+/// with `core-ref` the ref `FS_CORE_REF` and the manifest name and
 /// `toolchain` the one `rust-toolchain.toml` pins. No other job packages
 /// or attests a tarball of its own.
-fn core_call_gaps(yaml: &str, toolchain: &str, core_version: &str) -> Vec<String> {
+fn core_call_gaps(yaml: &str, toolchain: &str, wanted_ref: &str) -> Vec<String> {
     let doc = load(yaml);
     let jobs = doc
         .as_mapping_get("jobs")
@@ -393,9 +410,9 @@ fn core_call_gaps(yaml: &str, toolchain: &str, core_version: &str) -> Vec<String
         .and_then(Yaml::as_str)
         .unwrap_or("");
     let mut gaps = Vec::new();
-    if core_ref != format!("v{core_version}") {
+    if core_ref != wanted_ref {
         gaps.push(format!(
-            "FS_CORE_REF is {core_ref:?}, not v{core_version}, the rust-fs-core Cargo.toml depends on"
+            "FS_CORE_REF is {core_ref:?}, not {wanted_ref}, the rust-fs-core Cargo.toml depends on"
         ));
     }
     let mut calls = 0;
@@ -482,7 +499,7 @@ fn core_call_gaps(yaml: &str, toolchain: &str, core_version: &str) -> Vec<String
 
 #[test]
 fn the_release_workflow_packages_the_tools_through_core() {
-    let gaps = core_call_gaps(&workflow(), &pinned_toolchain(), &manifest_core_version());
+    let gaps = core_call_gaps(&workflow(), &pinned_toolchain(), &manifest_core_ref());
     assert!(
         gaps.is_empty(),
         "{WORKFLOW} must hand the tools' tarballs to rust-fs-core's release-cli workflow: \
@@ -524,7 +541,7 @@ fn the_core_call_reader_discriminates() {
          \x20   uses: {CORE_RELEASE_CLI}{sha} # v0.2.23\n\
          \x20   with:\n      core-ref: v0.2.23\n      toolchain: 1.95.0\n"
     );
-    let gaps = |yaml: &str| core_call_gaps(yaml, "1.95.0", "0.2.23");
+    let gaps = |yaml: &str| core_call_gaps(yaml, "1.95.0", "v0.2.23");
     assert_eq!(gaps(&good), Vec::<String>::new(), "{good}");
     let expect = |yaml: String, want: &str| {
         let got = gaps(&yaml);

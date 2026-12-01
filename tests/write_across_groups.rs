@@ -7,63 +7,18 @@
 //! free, read off that group's own free-space tree, has to be placed
 //! across groups.
 //!
-//! The volume is made by this crate's own `mkfs` on an in-memory device.
+//! The volume is made by this crate's own `mkfs` on a sparse volume file.
 //! What the kernel makes of a file placed across groups is
 //! `tests/write_across_groups_oracle.rs`.
 
+use fs_core::test_support::FileVolume;
 use fs_core::{BlockDevice, BlockRead};
 use fs_xfs::alloc_btree::{walk_from_agf, Order};
 use fs_xfs::Filesystem;
-use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex};
+use std::collections::BTreeSet;
+use std::sync::Arc;
 
 const BYTES: u64 = 300 * 1024 * 1024;
-const SECTOR: usize = 512;
-
-/// Only the sectors written are kept, copied a sector at a time.
-struct Sparse(Mutex<BTreeMap<u64, Box<[u8; SECTOR]>>>);
-
-impl BlockRead for Sparse {
-    fn read_at(&self, offset: u64, buf: &mut [u8]) -> fs_core::Result<()> {
-        let sectors = self.0.lock().unwrap();
-        let mut done = 0;
-        while done < buf.len() {
-            let at = offset + done as u64;
-            let (sector, within) = (at / SECTOR as u64, (at % SECTOR as u64) as usize);
-            let n = (SECTOR - within).min(buf.len() - done);
-            match sectors.get(&sector) {
-                Some(s) => buf[done..done + n].copy_from_slice(&s[within..within + n]),
-                None => buf[done..done + n].fill(0),
-            }
-            done += n;
-        }
-        Ok(())
-    }
-    fn size_bytes(&self) -> u64 {
-        BYTES
-    }
-}
-
-impl BlockDevice for Sparse {
-    fn write_at(&self, offset: u64, buf: &[u8]) -> fs_core::Result<()> {
-        let mut sectors = self.0.lock().unwrap();
-        let mut done = 0;
-        while done < buf.len() {
-            let at = offset + done as u64;
-            let (sector, within) = (at / SECTOR as u64, (at % SECTOR as u64) as usize);
-            let n = (SECTOR - within).min(buf.len() - done);
-            let s = sectors
-                .entry(sector)
-                .or_insert_with(|| Box::new([0; SECTOR]));
-            s[within..within + n].copy_from_slice(&buf[done..done + n]);
-            done += n;
-        }
-        Ok(())
-    }
-    fn is_writable(&self) -> bool {
-        true
-    }
-}
 
 fn pattern(len: usize) -> Vec<u8> {
     (0..len)
@@ -73,7 +28,8 @@ fn pattern(len: usize) -> Vec<u8> {
 
 #[test]
 fn a_write_larger_than_the_inodes_group_spans_groups() {
-    let dev = Arc::new(Sparse(Mutex::new(BTreeMap::new())));
+    let volume = FileVolume::new("write-across-groups", BYTES);
+    let dev = volume.device();
     let opts = fs_xfs::mkfs::Options {
         agcount: Some(4),
         ..fs_xfs::mkfs::Options::default()

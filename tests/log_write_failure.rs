@@ -16,57 +16,44 @@
 //! holds, as after any crash.
 //!
 //! These cases need no tool and no fixture: the volume is made by this
-//! crate's own `mkfs` on a sparse in-memory device that can fail one
-//! flush. What the kernel makes of the result is
+//! crate's own `mkfs` on a sparse temporary file, through a device that
+//! can fail one flush. What the kernel makes of the result is
 //! `tests/torn_checkpoint_oracle.rs`.
 
-use fs_core::{BlockDevice, BlockRead};
+use fs_core::test_support::FileVolume;
+use fs_core::{BlockDevice, BlockRead, FileDevice};
 use fs_xfs::{Error, Filesystem};
-use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 const BYTES: u64 = 300 * 1024 * 1024;
-const SECTOR: u64 = 512;
 
-/// A device that keeps only the sectors written to it, can fail its next
-/// flush once, and counts every write after that failure.
-struct Sparse {
-    sectors: Mutex<BTreeMap<u64, Vec<u8>>>,
+/// A volume on disk whose device can fail its next flush once, and counts
+/// every write after that failure.
+struct Faulty {
+    dev: Arc<FileDevice>,
     fail_next_flush: AtomicBool,
     failed: AtomicBool,
     writes_after_failure: AtomicU64,
+    // Last, so the device is closed before the file is removed.
+    _volume: FileVolume,
 }
 
-impl BlockRead for Sparse {
+impl BlockRead for Faulty {
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> fs_core::Result<()> {
-        let sectors = self.sectors.lock().unwrap();
-        for (i, byte) in buf.iter_mut().enumerate() {
-            let at = offset + i as u64;
-            *byte = sectors
-                .get(&(at / SECTOR))
-                .map_or(0, |s| s[(at % SECTOR) as usize]);
-        }
-        Ok(())
+        self.dev.read_at(offset, buf)
     }
     fn size_bytes(&self) -> u64 {
-        BYTES
+        self.dev.size_bytes()
     }
 }
 
-impl BlockDevice for Sparse {
+impl BlockDevice for Faulty {
     fn write_at(&self, offset: u64, buf: &[u8]) -> fs_core::Result<()> {
         if self.failed.load(Ordering::SeqCst) {
             self.writes_after_failure.fetch_add(1, Ordering::SeqCst);
         }
-        let mut sectors = self.sectors.lock().unwrap();
-        for (i, &byte) in buf.iter().enumerate() {
-            let at = offset + i as u64;
-            sectors
-                .entry(at / SECTOR)
-                .or_insert_with(|| vec![0; SECTOR as usize])[(at % SECTOR) as usize] = byte;
-        }
-        Ok(())
+        self.dev.write_at(offset, buf)
     }
     fn flush(&self) -> fs_core::Result<()> {
         if self.fail_next_flush.swap(false, Ordering::SeqCst) {
@@ -78,7 +65,7 @@ impl BlockDevice for Sparse {
         if self.failed.load(Ordering::SeqCst) {
             self.writes_after_failure.fetch_add(1, Ordering::SeqCst);
         }
-        Ok(())
+        self.dev.flush()
     }
     fn is_writable(&self) -> bool {
         true
@@ -86,12 +73,14 @@ impl BlockDevice for Sparse {
 }
 
 /// A formatted volume mounted read-write, and its device.
-fn mounted() -> (Arc<Sparse>, Filesystem) {
-    let dev = Arc::new(Sparse {
-        sectors: Mutex::new(BTreeMap::new()),
+fn mounted() -> (Arc<Faulty>, Filesystem) {
+    let volume = FileVolume::new("log-write-failure", BYTES);
+    let dev = Arc::new(Faulty {
+        dev: volume.device(),
         fail_next_flush: AtomicBool::new(false),
         failed: AtomicBool::new(false),
         writes_after_failure: AtomicU64::new(0),
+        _volume: volume,
     });
     fs_xfs::mkfs::format(dev.as_ref(), &fs_xfs::mkfs::Options::default()).expect("mkfs");
     let fs = Filesystem::mount_rw(dev.clone() as Arc<dyn BlockDevice>).expect("mount_rw");
@@ -99,7 +88,7 @@ fn mounted() -> (Arc<Sparse>, Filesystem) {
 }
 
 /// The first journalled change after mount fails its flush.
-fn fail_one_log_write(dev: &Sparse, fs: &Filesystem, root: u64) {
+fn fail_one_log_write(dev: &Faulty, fs: &Filesystem, root: u64) {
     dev.fail_next_flush.store(true, Ordering::SeqCst);
     let failed = fs.create_file(root, b"torn", 0o100644);
     assert!(
