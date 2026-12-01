@@ -63,6 +63,30 @@ impl BlockDevice for Sparse {
     }
 }
 
+/// Every free run of the volume, as a byte offset and a length, read off
+/// each group's own free-space tree.
+fn free_runs(dev: &Sparse, fs: &Filesystem) -> Vec<(u64, u64)> {
+    let sb = fs.superblock().clone();
+    let bs = u64::from(sb.blocksize);
+    let mut runs = Vec::new();
+    for ag in 0..sb.agcount {
+        let agf = fs.read_agf(ag).expect("agf");
+        let ag_start = u64::from(ag) * u64::from(sb.agblocks) * bs;
+        let read = |b: u32| -> fs_xfs::Result<Vec<u8>> {
+            let mut raw = vec![0u8; bs as usize];
+            dev.read_at(ag_start + u64::from(b) * bs, &mut raw)?;
+            Ok(raw)
+        };
+        for run in walk_from_agf(&sb, &agf, Order::ByBlock, read).expect("free space") {
+            runs.push((
+                ag_start + u64::from(run.startblock) * bs,
+                u64::from(run.blockcount) * bs,
+            ));
+        }
+    }
+    runs
+}
+
 /// A mounted volume on a device whose unwritten sectors read as
 /// [`STALE`], so every free block holds bytes a skipped zero-fill would
 /// expose.
@@ -74,22 +98,8 @@ fn mounted() -> (Arc<Sparse>, Filesystem) {
     // hand before the volume is mounted for writing.
     {
         let fs = Filesystem::mount(dev.clone() as Arc<dyn BlockRead>).expect("mount");
-        let sb = fs.superblock().clone();
-        let bs = u64::from(sb.blocksize);
-        for ag in 0..sb.agcount {
-            let agf = fs.read_agf(ag).expect("agf");
-            let ag_start = u64::from(ag) * u64::from(sb.agblocks) * bs;
-            let read = |b: u32| -> fs_xfs::Result<Vec<u8>> {
-                let mut raw = vec![0u8; bs as usize];
-                dev.read_at(ag_start + u64::from(b) * bs, &mut raw)?;
-                Ok(raw)
-            };
-            let free = walk_from_agf(&sb, &agf, Order::ByBlock, read).expect("free space");
-            for run in free {
-                let at = ag_start + u64::from(run.startblock) * bs;
-                dev.write_at(at, &vec![STALE; (u64::from(run.blockcount) * bs) as usize])
-                    .expect("dirty");
-            }
+        for (at, len) in free_runs(&dev, &fs) {
+            dev.write_at(at, &vec![STALE; len as usize]).expect("dirty");
         }
     }
     let fs = Filesystem::mount_rw(dev.clone() as Arc<dyn BlockDevice>).expect("mount_rw");
@@ -146,6 +156,36 @@ fn pattern(len: usize, seed: u8) -> Vec<u8> {
     (0..len)
         .map(|i| (i as u8).wrapping_mul(31).wrapping_add(seed) | 1)
         .collect()
+}
+
+#[test]
+fn every_free_block_of_a_mounted_volume_reads_as_stale() {
+    let (dev, fs) = mounted();
+    let bs = u64::from(fs.superblock().blocksize);
+    let mut block = vec![0u8; bs as usize];
+    for (at, len) in free_runs(&dev, &fs) {
+        // The run's two ends: a block mkfs zeroed and the setup missed
+        // would be at the front, and a wrong length shows at the back.
+        for offset in [at, at + len - bs] {
+            dev.read_at(offset, &mut block).expect("read");
+            assert!(
+                block.iter().all(|&byte| byte == STALE),
+                "the free block at byte {offset} does not read as STALE"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_mounted_volume_holds_nothing_for_its_free_blocks() {
+    let (dev, fs) = mounted();
+    let runs = free_runs(&dev, &fs);
+    let sectors = dev.0.lock().unwrap();
+    let held: usize = runs
+        .iter()
+        .map(|&(at, len)| sectors.range(at / SECTOR..(at + len) / SECTOR).count())
+        .sum();
+    assert_eq!(held, 0, "sectors held for free blocks");
 }
 
 #[test]
