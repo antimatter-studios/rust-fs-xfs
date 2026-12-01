@@ -50,6 +50,21 @@ impl BlockRead for Sparse {
     }
 }
 
+impl Sparse {
+    /// Drop what is held for `len` bytes at `offset`, both multiples of
+    /// [`SECTOR`], so they read as [`STALE`] again.
+    fn forget(&self, offset: u64, len: u64) {
+        let mut sectors = self.0.lock().unwrap();
+        let held: Vec<u64> = sectors
+            .range(offset / SECTOR..(offset + len) / SECTOR)
+            .map(|(&sector, _)| sector)
+            .collect();
+        for sector in held {
+            sectors.remove(&sector);
+        }
+    }
+}
+
 impl BlockDevice for Sparse {
     fn write_at(&self, offset: u64, buf: &[u8]) -> fs_core::Result<()> {
         let mut sectors = self.0.lock().unwrap();
@@ -67,9 +82,11 @@ impl BlockDevice for Sparse {
 fn mounted() -> (Arc<Sparse>, Filesystem) {
     let dev = Arc::new(Sparse(Mutex::new(BTreeMap::new())));
     fs_xfs::mkfs::format(dev.as_ref(), &fs_xfs::mkfs::Options::default()).expect("mkfs");
-    // The first free blocks are inside the megabyte mkfs zeroed, so every
-    // free block, read off the volume's own free-space tree, is dirtied by
-    // hand before the volume is mounted for writing.
+    // A sector nobody holds reads as STALE already. The first free blocks
+    // are inside the megabyte mkfs zeroed, so what the device holds for the
+    // free blocks, read off the volume's own free-space tree, is dropped
+    // before the volume is mounted for writing. Nothing is written: a free
+    // run is most of a group.
     {
         let fs = Filesystem::mount(dev.clone() as Arc<dyn BlockRead>).expect("mount");
         let sb = fs.superblock().clone();
@@ -83,13 +100,9 @@ fn mounted() -> (Arc<Sparse>, Filesystem) {
                 Ok(raw)
             };
             let free = walk_from_agf(&sb, &agf, Order::ByBlock, read).expect("free space");
-            // One block at a time: a free run is most of a group.
-            let stale = vec![STALE; bs as usize];
             for run in free {
-                for block in run.startblock..run.startblock + run.blockcount {
-                    dev.write_at(ag_start + u64::from(block) * bs, &stale)
-                        .expect("dirty");
-                }
+                let at = ag_start + u64::from(run.startblock) * bs;
+                dev.forget(at, u64::from(run.blockcount) * bs);
             }
         }
     }
@@ -147,6 +160,35 @@ fn pattern(len: usize, seed: u8) -> Vec<u8> {
     (0..len)
         .map(|i| (i as u8).wrapping_mul(31).wrapping_add(seed) | 1)
         .collect()
+}
+
+#[test]
+fn every_free_block_of_a_mounted_volume_reads_as_stale() {
+    let (dev, fs) = mounted();
+    let sb = fs.superblock().clone();
+    let bs = u64::from(sb.blocksize);
+    let mut block = vec![0u8; bs as usize];
+    for ag in 0..sb.agcount {
+        let agf = fs.read_agf(ag).expect("agf");
+        let ag_start = u64::from(ag) * u64::from(sb.agblocks) * bs;
+        let read = |b: u32| -> fs_xfs::Result<Vec<u8>> {
+            let mut raw = vec![0u8; bs as usize];
+            dev.read_at(ag_start + u64::from(b) * bs, &mut raw)?;
+            Ok(raw)
+        };
+        for run in walk_from_agf(&sb, &agf, Order::ByBlock, read).expect("free space") {
+            // The run's two ends: one that mkfs zeroed and the walk missed
+            // would be at the front, and a wrong length shows at the back.
+            for b in [run.startblock, run.startblock + run.blockcount - 1] {
+                dev.read_at(ag_start + u64::from(b) * bs, &mut block)
+                    .expect("read");
+                assert!(
+                    block.iter().all(|&byte| byte == STALE),
+                    "group {ag}, free block {b} does not read as STALE"
+                );
+            }
+        }
+    }
 }
 
 #[test]
