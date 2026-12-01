@@ -76,7 +76,7 @@ fn repair_says(data: &scratch::Volume, rt: &scratch::Volume) -> (bool, String) {
         .args(["-n", "-r"])
         .arg(rt.path())
         .arg(data.path())
-        .output();
+        .repair();
     let report = out.repair_report();
     assert!(
         !repair::was_blind(&report),

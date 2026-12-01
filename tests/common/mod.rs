@@ -425,7 +425,7 @@ pub fn kernel_run(script: &str) -> String {
 /// A tool invocation, built and then run in the guest.
 ///
 /// ```ignore
-/// let out = oracle("xfs_repair").args(["-n", &image]).output();
+/// let out = oracle("xfs_repair").args(["-n", &image]).repair();
 /// assert_eq!(out.status, 0, "{}", out.stderr);
 /// ```
 ///
@@ -493,6 +493,27 @@ impl Oracle {
     /// Run it, and return what the tool did.
     #[track_caller]
     pub fn output(self) -> GuestOutput {
+        self.run(|script| script)
+    }
+
+    /// Keep a bounded checker report and retain evidence of a skipped log.
+    #[track_caller]
+    pub fn repair(self) -> GuestOutput {
+        self.repair_search(&[], false)
+    }
+
+    /// Retain the presence of each requested phrase even when it occurs
+    /// outside the diagnostic excerpt.
+    #[track_caller]
+    pub fn repair_search(self, phrases: &[&str], ignore_case: bool) -> GuestOutput {
+        self.run(|command| {
+            let capture = repair::capture(&command, phrases, ignore_case);
+            format!("{capture}\nexit \"$repair_rc\"")
+        })
+    }
+
+    #[track_caller]
+    fn run(self, wrap: impl FnOnce(String) -> String) -> GuestOutput {
         for argument in &self.args {
             self.check_path(argument);
         }
@@ -509,13 +530,14 @@ impl Oracle {
             Some(input) => format!("printf %s {} | {line}", guest_quote(input)),
             None => line,
         };
-        let out = guest_script(&script);
+        let out = guest_script(&wrap(script));
         assert!(
             out.status != 127,
             "the oracle tool `{}` is not installed in the harness VM. It is \
              provisioned by scripts/vm-setup.sh; `chore vm:provision` applies that \
-             script again. Tests never skip on a missing tool.\n{}",
+             script again. Tests never skip on a missing tool.\n{}{}",
             self.tool,
+            out.stdout,
             out.stderr
         );
         // The evidence a green run carries: every tool call and its
@@ -566,7 +588,7 @@ fn text(argument: &OsStr) -> String {
 /// the report. It runs in the harness VM, like every oracle tool.
 #[track_caller]
 pub fn assert_xfs_repair_clean(image: &str, tag: &str) {
-    let out = oracle("xfs_repair").args(["-n", image]).output();
+    let out = oracle("xfs_repair").args(["-n", image]).repair();
     // GRADED BY repair::assert_agreed, not by the exit status alone: a
     // zero return code beside "valuable metadata changes in a log" is
     // the tool declining to look at an image whose log it did not
@@ -713,23 +735,39 @@ pub mod repair {
     /// The shell an oracle ends with: retain the checker status and enough
     /// output to diagnose it. Search the whole report for a skipped log.
     pub fn script(img: &str) -> String {
+        let capture = capture(&format!("xfs_repair -n {img}"), &[], false);
+        format!(
+            "echo REPAIR_BEGIN\n{capture}\nprintf '\nREPAIR_RC=%s\nREPAIR_END\n' \"$repair_rc\""
+        )
+    }
+
+    pub(crate) fn capture(command: &str, phrases: &[&str], ignore_case: bool) -> String {
+        let retain = |phrase: &str, flags: &str| {
+            let phrase = super::guest_quote(phrase);
+            format!(
+                "if LC_ALL=C grep {flags} -- {phrase} \"$repair_log\"; then \
+                 printf 'xfs_repair reported: %s\n' {phrase}; fi"
+            )
+        };
+        let mut evidence = retain(IGNORED_THE_LOG, "-aFq");
+        let flags = if ignore_case { "-aFiq" } else { "-aFq" };
+        for phrase in phrases {
+            evidence.push('\n');
+            evidence.push_str(&retain(phrase, flags));
+        }
         format!(
             r#"
         repair_log=$(mktemp) || exit 1
         repair_rc=0
-        xfs_repair -n {img} >"$repair_log" 2>&1 || repair_rc=$?
-        echo "REPAIR_BEGIN"
+        {{ {command}; }} >"$repair_log" 2>&1 || repair_rc=$?
         if [ "$(wc -c <"$repair_log")" -le 65536 ]; then
             cat "$repair_log"
         else
             head -c 32768 "$repair_log"
             printf '\n[xfs_repair output truncated]\n'
-            if grep -Fq '{IGNORED_THE_LOG}' "$repair_log"; then
-                printf 'xfs_repair reported: %s\n' '{IGNORED_THE_LOG}'
-            fi
+            {evidence}
             tail -c 32768 "$repair_log"
         fi
-        printf '\nREPAIR_RC=%s\nREPAIR_END\n' "$repair_rc"
         rm -f "$repair_log"
         "#
         )
@@ -760,16 +798,24 @@ pub mod repair {
     /// `program` because one oracle runs a build of xfsprogs newer than
     /// the host's and has to name it.
     pub fn assert_agreed_running(program: &str, img: &str, what: &str) {
-        let out = std::process::Command::new(program)
-            .args(["-n", img])
+        let program = super::guest_quote(program);
+        let img = super::guest_quote(img);
+        let capture = capture(&format!("{program} -n {img}"), &[], false);
+        let out = std::process::Command::new("bash")
+            .args([
+                "-euo",
+                "pipefail",
+                "-c",
+                &format!("{capture}\nexit \"$repair_rc\""),
+            ])
             .output()
             .unwrap_or_else(|e| panic!("{what}: {program} would not run: {e}"));
-        let said = format!(
-            "REPAIR_BEGIN\n{}{}\nREPAIR_RC={}\nREPAIR_END",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr),
-            out.status.code().unwrap_or(-1)
-        );
+        let said = super::GuestOutput {
+            status: out.status.code().unwrap_or(-1),
+            stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+        }
+        .repair_report();
         assert_agreed(&said, what);
     }
 

@@ -111,7 +111,7 @@ fn rmap_volume(tag: &str) -> scratch::Volume {
     // fault has to be finding the one it made.
     let baseline = oracle("xfs_repair")
         .args(["-n", volume.path().to_str().unwrap()])
-        .output()
+        .repair()
         .repair_report();
     common::repair::assert_agreed(&baseline, &format!("{tag}: the volume before any damage"));
     volume
@@ -141,7 +141,7 @@ fn damaged(source: &scratch::Volume, name: &str, commands: &[String]) -> scratch
 /// What `fsck.xfs --text` said, once it has reported `code`.
 fn assert_found(name: &str, volume: &scratch::Volume, code: &str) -> String {
     let image = volume.path().to_str().unwrap();
-    let repair = oracle("xfs_repair").args(["-n", image]).output();
+    let repair = oracle("xfs_repair").args(["-n", image]).repair();
     let report = repair.repair_report();
     assert!(
         !common::repair::was_blind(&report),
