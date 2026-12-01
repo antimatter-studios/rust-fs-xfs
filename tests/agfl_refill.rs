@@ -126,8 +126,8 @@ fn writes_on_rmapbt_keep_going_past_the_free_list() {
     //     it.
     //
     // So both sets of counters are taken, kept in variables, and
-    // printed only when something fails, and `xfs_repair` is quoted in
-    // full rather than from the tail. A mount that cannot be undone is
+    // printed only when something fails, and `xfs_repair` keeps the
+    // start and end of any long report. A mount that cannot be undone is
     // reported rather than swallowed: `umount` failing left the volume
     // mounted while `xfs_repair` read it, and a mounted XFS differs
     // from its own on-disk state in exactly the summary counters.
@@ -200,12 +200,8 @@ fn writes_on_rmapbt_keep_going_past_the_free_list() {
         fi
         rmdir "$m" 2>/dev/null
         after=$(counters)
-        echo "REPAIR_BEGIN"
-        out=$(xfs_repair -n {name} 2>&1) && rc=0 || rc=$?
-        echo "$out"
-        echo "REPAIR_RC=$rc"
-        echo "REPAIR_END"
-        if [ "$rc" != 0 ] || [ "$mounted" != yes ]; then
+        {repair}
+        if [ "$repair_rc" != 0 ] || [ "$mounted" != yes ]; then
             echo "== counters before the mount"
             echo "$before"
             echo "== counters after the mount"
@@ -219,7 +215,8 @@ fn writes_on_rmapbt_keep_going_past_the_free_list() {
             xfs_logprint -t {name} 2>&1 | tail -20
         fi
         echo DONE
-        "#
+        "#,
+        repair = repair::script(&name)
     );
 
     let mut lowest_free_list = u32::MAX;

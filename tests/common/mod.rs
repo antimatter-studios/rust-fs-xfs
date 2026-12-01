@@ -680,19 +680,27 @@ pub mod repair {
     /// mounting the filesystem to replay the log."*
     pub const IGNORED_THE_LOG: &str = "valuable metadata changes in a log";
 
-    /// The shell an oracle ends with: ask `xfs_repair` about `img`, and
-    /// print everything it said.
-    ///
-    /// Everything, rather than only on failure, because the report has
-    /// to be read whichever way it came out — a zero return code beside
-    /// [`IGNORED_THE_LOG`] is a suite reporting green while checking
-    /// nothing, and the return code alone cannot tell anyone that.
+    /// The shell an oracle ends with: retain the checker status and enough
+    /// output to diagnose it. Search the whole report for a skipped log.
     pub fn script(img: &str) -> String {
         format!(
             r#"
+        repair_log=$(mktemp) || exit 1
+        repair_rc=0
+        xfs_repair -n {img} >"$repair_log" 2>&1 || repair_rc=$?
         echo "REPAIR_BEGIN"
-        xfs_repair -n {img} 2>&1 && echo "REPAIR_RC=0" || echo "REPAIR_RC=$?"
-        echo "REPAIR_END"
+        if [ "$(wc -c <"$repair_log")" -le 65536 ]; then
+            cat "$repair_log"
+        else
+            head -c 32768 "$repair_log"
+            printf '\n[xfs_repair output truncated]\n'
+            if grep -Fq '{IGNORED_THE_LOG}' "$repair_log"; then
+                printf 'xfs_repair reported: %s\n' '{IGNORED_THE_LOG}'
+            fi
+            tail -c 32768 "$repair_log"
+        fi
+        printf '\nREPAIR_RC=%s\nREPAIR_END\n' "$repair_rc"
+        rm -f "$repair_log"
         "#
         )
     }
