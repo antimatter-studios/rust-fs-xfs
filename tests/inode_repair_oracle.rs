@@ -99,7 +99,7 @@ fn damage(volume: &scratch::Volume, commands: &[String]) {
     );
     let out = oracle("xfs_repair")
         .args(["-n", volume.path().to_str().unwrap()])
-        .output();
+        .repair();
     let report = out.repair_report();
     assert!(
         !common::repair::was_blind(&report),

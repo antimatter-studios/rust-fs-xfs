@@ -301,7 +301,7 @@ fn every_damaged_extent_is_corruption_to_xfs_repair_and_refused_here() {
     // path in the guest. Graded by repair::assert_agreed rather than the
     // exit status alone: a clean exit beside a note that the log was
     // ignored is the tool declining to look (#124).
-    let judged = oracle("xfs_repair").arg("-n").arg(clean.path()).output();
+    let judged = oracle("xfs_repair").arg("-n").arg(clean.path()).repair();
     repair::assert_agreed(
         &judged.repair_report(),
         "the undamaged copy must be clean to xfs_repair -n, or nothing below means anything",
@@ -314,7 +314,7 @@ fn every_damaged_extent_is_corruption_to_xfs_repair_and_refused_here() {
         let startblock = (d.startblock)(geometry);
         let volume = fresh_copy(&format!("oracle-{i}"));
         damage(volume.path(), *at, *isize, startblock, d.blockcount);
-        let judged = oracle("xfs_repair").arg("-n").arg(volume.path()).output();
+        let judged = oracle("xfs_repair").arg("-n").arg(volume.path()).repair();
         // A complaint from a tool that ignored the log is not a verdict
         // either, so it cannot stand as the corruption this needs.
         if repair::was_blind(&judged.repair_report()) {

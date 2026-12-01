@@ -105,7 +105,7 @@ fn image_hash(path: &std::path::Path) -> String {
 
 /// `xfs_repair -n` on `image`: whether it called the volume clean.
 fn reference_clean(image: &str) -> (bool, String) {
-    let out = oracle("xfs_repair").args(["-n", image]).output();
+    let out = oracle("xfs_repair").args(["-n", image]).repair();
     let report = out.repair_report();
     assert!(
         !common::repair::was_blind(&report),

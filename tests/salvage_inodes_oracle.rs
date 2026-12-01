@@ -160,7 +160,7 @@ fn a_map_block_xfs_db_breaks_is_found_and_repair_agrees() {
 
     let report = oracle("xfs_repair")
         .args(["-n", copy.path().to_str().unwrap()])
-        .output()
+        .repair_search(&[&ino.to_string()], false)
         .repair_report();
     assert!(
         !report.contains(common::repair::IGNORED_THE_LOG),

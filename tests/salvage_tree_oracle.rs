@@ -131,7 +131,7 @@ fn a_directory_xfs_db_destroys_leaves_orphans() {
 
     let report = oracle("xfs_repair")
         .args(["-n", copy.path().to_str().unwrap()])
-        .output()
+        .repair_search(&[&dir_ino.to_string()], false)
         .repair_report();
     assert!(
         !report.contains(common::repair::IGNORED_THE_LOG),

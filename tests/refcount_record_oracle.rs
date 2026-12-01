@@ -273,7 +273,7 @@ fn every_damaged_refcount_record_is_corruption_to_xfs_repair_and_refused_here() 
     // The host path, which is inside the repository and so is the same
     // path in the guest. Graded by repair::assert_agreed rather than the
     // exit status alone (#124).
-    let judged = oracle("xfs_repair").arg("-n").arg(clean.path()).output();
+    let judged = oracle("xfs_repair").arg("-n").arg(clean.path()).repair();
     repair::assert_agreed(
         &judged.repair_report(),
         "the undamaged copy must be clean to xfs_repair -n, or nothing below means anything",
@@ -286,7 +286,7 @@ fn every_damaged_refcount_record_is_corruption_to_xfs_repair_and_refused_here() 
         let mut records = leaf.records.clone();
         (d.apply)(&mut records, leaf.length);
         damage(volume.path(), &leaf, &records);
-        let judged = oracle("xfs_repair").arg("-n").arg(volume.path()).output();
+        let judged = oracle("xfs_repair").arg("-n").arg(volume.path()).repair();
         if repair::was_blind(&judged.repair_report()) {
             wrong.push(format!(
                 "{}: xfs_repair -n ignored the log, so its report judges nothing:\n{}",

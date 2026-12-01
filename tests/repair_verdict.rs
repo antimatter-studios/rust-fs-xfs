@@ -65,6 +65,35 @@ fn every_oracle_reads_its_repair_report_through_the_check() {
     );
 }
 
+#[test]
+fn direct_repair_keeps_a_verdict_outside_the_excerpt() {
+    let mock = r#"
+        printf 'first\n'
+        head -c 70000 /dev/zero | tr '\000' x
+        printf '\nvaluable metadata changes in a log\nWOULD change something\n'
+        head -c 70000 /dev/zero | tr '\000' y
+        printf '\nlast\n'
+        false
+    "#;
+    let capture = repair::capture(mock.trim(), &["would", "not present"], true);
+    let output = std::process::Command::new("bash")
+        .args([
+            "-euo",
+            "pipefail",
+            "-c",
+            &format!("{capture}\nexit \"$repair_rc\""),
+        ])
+        .output()
+        .expect("run the direct repair transcript wrapper");
+    let report = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(report.len() < 65_700);
+    assert!(report.starts_with("first\n") && report.ends_with("last\n"));
+    assert!(repair::was_blind(&report));
+    assert!(report.contains("xfs_repair reported: would"));
+    assert!(!report.contains("not present"));
+}
+
 /// And the check has to recognise the real thing, said by the real tool.
 ///
 /// A volume crashed with its log full is what every oracle's image looks

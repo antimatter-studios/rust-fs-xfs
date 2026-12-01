@@ -64,7 +64,7 @@ fn malformed_records_agree_with_repair_for_each_quota_type() {
                 .arg(image.path())
                 .output();
             assert!(edit.ok(), "{}{}", edit.stdout, edit.stderr);
-            let repair = oracle("xfs_repair").arg("-n").arg(image.path()).output();
+            let repair = oracle("xfs_repair").arg("-n").arg(image.path()).repair();
             assert!(
                 !repair.ok(),
                 "{kind} {field}: reference accepted malformed dquot:\n{}",
@@ -265,7 +265,7 @@ fn a_quota_inode_cannot_be_a_directory() {
     let repair = oracle("xfs_repair")
         .arg("-n")
         .arg(image.path())
-        .output()
+        .repair_search(&["quota"], false)
         .repair_report();
     assert!(
         repair.contains("quota"),

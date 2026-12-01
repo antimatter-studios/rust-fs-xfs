@@ -223,7 +223,7 @@ fn a_volume_changed_through_the_c_abi_is_clean_and_reads_back_in_the_kernel() {
 
     // No mount first: the tools read the volume as the driver left it.
     let path = volume.path().to_str().unwrap();
-    let report = oracle("xfs_repair").args(["-n", path]).output();
+    let report = oracle("xfs_repair").args(["-n", path]).repair();
     repair::assert_agreed(
         &report.repair_report(),
         "a volume changed through the C ABI and released with fs_xfs_umount",

@@ -61,7 +61,7 @@ fn run_repair(image: &str) -> std::process::Output {
 }
 
 fn clean(image: &str, context: &str) {
-    let out = oracle("xfs_repair").args(["-n", image]).output();
+    let out = oracle("xfs_repair").args(["-n", image]).repair();
     repair::assert_agreed(&out.repair_report(), context);
     assert!(out.ok(), "{context}: {}{}", out.stdout, out.stderr);
 }
