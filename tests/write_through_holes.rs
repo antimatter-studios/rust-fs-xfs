@@ -47,6 +47,21 @@ impl BlockRead for Sparse {
     }
 }
 
+impl Sparse {
+    /// Drop what is held for `len` bytes at `offset`, both multiples of
+    /// [`SECTOR`], so they read as [`STALE`] again.
+    fn forget(&self, offset: u64, len: u64) {
+        let mut sectors = self.0.lock().unwrap();
+        let held: Vec<u64> = sectors
+            .range(offset / SECTOR..(offset + len) / SECTOR)
+            .map(|(&sector, _)| sector)
+            .collect();
+        for sector in held {
+            sectors.remove(&sector);
+        }
+    }
+}
+
 impl BlockDevice for Sparse {
     fn write_at(&self, offset: u64, buf: &[u8]) -> fs_core::Result<()> {
         let mut sectors = self.0.lock().unwrap();
@@ -93,13 +108,15 @@ fn free_runs(dev: &Sparse, fs: &Filesystem) -> Vec<(u64, u64)> {
 fn mounted() -> (Arc<Sparse>, Filesystem) {
     let dev = Arc::new(Sparse(Mutex::new(BTreeMap::new())));
     fs_xfs::mkfs::format(dev.as_ref(), &fs_xfs::mkfs::Options::default()).expect("mkfs");
-    // The first free blocks are inside the megabyte mkfs zeroed, so every
-    // free block, read off the volume's own free-space tree, is dirtied by
-    // hand before the volume is mounted for writing.
+    // A sector nobody holds reads as STALE already. The first free blocks
+    // are inside the megabyte mkfs zeroed, so what the device holds for the
+    // free blocks, read off the volume's own free-space tree, is dropped
+    // before the volume is mounted for writing. Nothing is written: a free
+    // run is most of a group.
     {
         let fs = Filesystem::mount(dev.clone() as Arc<dyn BlockRead>).expect("mount");
         for (at, len) in free_runs(&dev, &fs) {
-            dev.write_at(at, &vec![STALE; len as usize]).expect("dirty");
+            dev.forget(at, len);
         }
     }
     let fs = Filesystem::mount_rw(dev.clone() as Arc<dyn BlockDevice>).expect("mount_rw");
