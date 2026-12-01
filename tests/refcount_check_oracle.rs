@@ -119,7 +119,7 @@ fn fsck(image: &str) -> (Option<i32>, String) {
 
 fn assert_found(name: &str, volume: &scratch::Volume, code: &str) {
     let image = volume.path().to_str().unwrap();
-    let out = oracle("xfs_repair").args(["-n", image]).output();
+    let out = oracle("xfs_repair").args(["-n", image]).repair();
     let report = out.repair_report();
     assert!(
         !repair::was_blind(&report),
@@ -142,7 +142,7 @@ fn a_volume_with_blocks_shared_three_ways_is_clean() {
     let volume = shared_volume("clean");
     let image = volume.path().to_str().unwrap();
     shared_record(image);
-    let out = oracle("xfs_repair").args(["-n", image]).output();
+    let out = oracle("xfs_repair").args(["-n", image]).repair();
     repair::assert_agreed(&out.repair_report(), "the shared volume");
     let (status, text) = fsck(image);
     assert_eq!(

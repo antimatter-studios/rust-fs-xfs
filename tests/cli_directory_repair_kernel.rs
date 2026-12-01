@@ -62,7 +62,7 @@ fn an_unambiguous_short_form_entry_type_is_repaired() {
         ])
         .output();
     assert!(edit.ok(), "{}{}", edit.stdout, edit.stderr);
-    let damaged = oracle("xfs_repair").args(["-n", image]).output();
+    let damaged = oracle("xfs_repair").args(["-n", image]).repair();
     let damaged_report = damaged.repair_report();
     assert!(!common::repair::was_blind(&damaged_report));
     assert!(!damaged.ok(), "fault was not detected: {damaged_report}");
@@ -80,7 +80,7 @@ fn an_unambiguous_short_form_entry_type_is_repaired() {
     );
     let report = oracle("xfs_repair")
         .args(["-n", image])
-        .output()
+        .repair()
         .repair_report();
     common::repair::assert_agreed(&report, "the repaired entry type");
     assert_eq!(kernel_contents(image), before);
@@ -230,7 +230,7 @@ fn fault_matrix(dirblock: usize) {
         }
         commands.push(format!("write -d {write}"));
         db(image, &commands, true);
-        let damaged = oracle("xfs_repair").args(["-n", image]).output();
+        let damaged = oracle("xfs_repair").args(["-n", image]).repair();
         let report = damaged.repair_report();
         assert!(
             !common::repair::was_blind(&report),
@@ -265,7 +265,7 @@ fn fault_matrix(dirblock: usize) {
         );
         let report = oracle("xfs_repair")
             .args(["-n", image])
-            .output()
+            .repair()
             .repair_report();
         common::repair::assert_agreed(&report, &format!("{dirblock} {shape} {write}"));
         assert_eq!(kernel_contents(image), before, "{dirblock} {shape} {write}");

@@ -46,7 +46,7 @@ fn an_unmounted_volume_needs_no_replay_to_be_graded_or_mounted() {
 
     // No mount first: the tools read the volume as the driver left it.
     let path = volume.path().to_str().unwrap();
-    let report = oracle("xfs_repair").args(["-n", path]).output();
+    let report = oracle("xfs_repair").args(["-n", path]).repair();
     repair::assert_agreed(
         &report.repair_report(),
         "a driver-written volume after its unmount, with no replay first",
