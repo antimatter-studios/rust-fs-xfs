@@ -31,8 +31,9 @@
 
 mod common;
 
+use common::unsynced::UnsyncedFile;
 use common::{kernel_run, repair, scratch};
-use fs_core::{BlockDevice, FileDevice};
+use fs_core::BlockDevice;
 use fs_xfs::Filesystem;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -99,6 +100,18 @@ fn grown_to(d: &BTreeMap<Vec<u8>, u64>) -> usize {
         .map_or(0, |i| i + 1)
 }
 
+/// Let go of the volume, require a flush request for each change the driver made,
+/// and flush it once for real, for the kernel to read.
+fn finish(fs: Filesystem, dev: &UnsyncedFile, changes: u64) {
+    drop(fs);
+    assert!(
+        dev.requested() >= changes,
+        "the driver asked for {} flushes over {changes} changes",
+        dev.requested()
+    );
+    dev.flush_for_real();
+}
+
 /// A guest shell fragment printing `KEY count sha` for directory `$m/dir`.
 fn list(key: &str, dir: &str) -> String {
     format!(
@@ -131,8 +144,14 @@ fn a_two_level_index_the_driver_builds_is_one_the_kernel_reads_and_edits() {
     let mut e: BTreeMap<Vec<u8>, u64> = BTreeMap::new();
     let (dir_ino, leaf_dblock);
     {
-        let dev = FileDevice::open_rw(volume.path().to_str().unwrap()).expect("open");
-        let fs = Filesystem::mount_rw(Arc::new(dev) as Arc<dyn BlockDevice>).expect("mount_rw");
+        // The driver flushes after every record, which is a real `fdatasync` for
+        // each of 229,435 changes: two runner jobs reached their time limit here.
+        // The guest reads the finished volume and nothing here is about the order
+        // of writes, so the requests are counted and the volume is flushed once,
+        // for real, before the kernel reads it.
+        let dev = Arc::new(UnsyncedFile::open(volume.path().to_str().unwrap()));
+        let fs = Filesystem::mount_rw(dev.clone() as Arc<dyn BlockDevice>).expect("mount_rw");
+        let mut changes = 0;
         let ino = |p: &str| fs.lookup_path(p).expect(p).ino;
         let (dir, other, file) = (ino("/d"), ino("/e"), ino("/f"));
         dir_ino = dir;
@@ -143,6 +162,7 @@ fn a_two_level_index_the_driver_builds_is_one_the_kernel_reads_and_edits() {
             assert!(i < 300_000, "{i} names and the root is not a level-2 node");
             fs.link(file, dir, &name(i))
                 .unwrap_or_else(|err| panic!("link {i}: {err:?}"));
+            changes += 1;
             d.insert(name(i), file);
             i += 1;
         }
@@ -151,6 +171,7 @@ fn a_two_level_index_the_driver_builds_is_one_the_kernel_reads_and_edits() {
         for i in (0..grown).step_by(3) {
             fs.unlink_file(dir, &name(i))
                 .unwrap_or_else(|err| panic!("unlink {i}: {err:?}"));
+            changes += 1;
             d.remove(&name(i));
         }
         // Renames and moves only of names still there: the stride of
@@ -159,6 +180,7 @@ fn a_two_level_index_the_driver_builds_is_one_the_kernel_reads_and_edits() {
             let new = format!("renamed-{i}-to-a-name-of-another-length").into_bytes();
             fs.rename_in_directory(dir, &name(i), &new)
                 .unwrap_or_else(|err| panic!("rename {i}: {err:?}"));
+            changes += 1;
             d.remove(&name(i));
             d.insert(new, file);
         }
@@ -168,15 +190,18 @@ fn a_two_level_index_the_driver_builds_is_one_the_kernel_reads_and_edits() {
         {
             fs.rename(dir, &name(i), other, &name(i))
                 .unwrap_or_else(|err| panic!("move {i}: {err:?}"));
+            changes += 1;
             d.remove(&name(i));
             e.insert(name(i), file);
         }
         for i in 0..20 {
             let n = format!("made-by-the-driver-{i}").into_bytes();
             let (made, _) = fs.create_file(dir, &n, 0o100644).expect("create");
+            changes += 1;
             d.insert(n, made);
         }
         assert_eq!(root_level(&fs, dir), Some(2), "still two levels");
+        finish(fs, &dev, changes);
     }
     // What the kernel does to the driver's tree: takes out every
     // fifteenth of the driver's names, where they are still there, and
@@ -292,8 +317,9 @@ fn a_node_directory_the_kernel_made_over_small_blocks_is_read_and_edited() {
 
     let mut k: BTreeSet<Vec<u8>> = (0..3000).map(kname).collect();
     {
-        let dev = FileDevice::open_rw(volume.path().to_str().unwrap()).expect("open");
-        let fs = Filesystem::mount_rw(Arc::new(dev) as Arc<dyn BlockDevice>).expect("mount_rw");
+        let dev = Arc::new(UnsyncedFile::open(volume.path().to_str().unwrap()));
+        let fs = Filesystem::mount_rw(dev.clone() as Arc<dyn BlockDevice>).expect("mount_rw");
+        let mut changes = 0;
         let dir = fs.lookup_path("/k").expect("k").ino;
         assert!(
             root_level(&fs, dir).is_some(),
@@ -314,20 +340,24 @@ fn a_node_directory_the_kernel_made_over_small_blocks_is_read_and_edited() {
             let n = format!("linked-by-the-driver-{i}").into_bytes();
             fs.link(first, dir, &n)
                 .unwrap_or_else(|err| panic!("link {i}: {err:?}"));
+            changes += 1;
             k.insert(n);
         }
         for i in (1..3000).step_by(2) {
             fs.unlink_file(dir, &kname(i))
                 .unwrap_or_else(|err| panic!("unlink {i}: {err:?}"));
+            changes += 1;
             k.remove(&kname(i));
         }
         for i in (2..3000).step_by(30) {
             let new = format!("renamed-by-the-driver-{i}").into_bytes();
             fs.rename_in_directory(dir, &kname(i), &new)
                 .unwrap_or_else(|err| panic!("rename {i}: {err:?}"));
+            changes += 1;
             k.remove(&kname(i));
             k.insert(new);
         }
+        finish(fs, &dev, changes);
     }
 
     let out = kernel_run(&format!(
