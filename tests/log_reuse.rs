@@ -18,13 +18,14 @@
 
 mod common;
 
+use common::unsynced::UnsyncedFile;
 use common::{kernel_run, repair, scratch, share};
 
 /// Where this suite's scratch volume lives, under
 /// `.vm-share/scratch/`, out of reach of the suites that scan the
 /// fixtures beside them (#223).
 const SUITE: &str = "log_reuse";
-use fs_core::{BlockDevice, FileDevice};
+use fs_core::BlockDevice;
 use fs_xfs::Filesystem;
 use std::sync::Arc;
 
@@ -91,8 +92,8 @@ fn a_mount_writes_past_the_end_of_the_log() {
     let mut most_held = 0usize;
     let mut operations = 0u32;
     {
-        let dev = Arc::new(FileDevice::open_rw(&path).unwrap());
-        let fs = Filesystem::mount_rw(dev as Arc<dyn BlockDevice>).expect("mount_rw");
+        let dev = Arc::new(UnsyncedFile::open(&path));
+        let fs = Filesystem::mount_rw(dev.clone() as Arc<dyn BlockDevice>).expect("mount_rw");
         // Create and unlink in pairs, so the directories stay short-form and
         // the only thing that accumulates is records. It runs until the ring
         // has been started again often enough to say so, rather than for a
@@ -140,6 +141,14 @@ fn a_mount_writes_past_the_end_of_the_log() {
         // And the push a caller makes when it is finished.
         fs.sync().expect("sync");
         assert_eq!(fs.dirty_bytes(), 0, "a sync leaves nothing held");
+        // The driver still asks for a flush at every commit; this device only
+        // does not carry them out until now.
+        assert!(
+            dev.requested() >= u64::from(operations),
+            "the driver asked for {} flushes over {operations} operations",
+            dev.requested()
+        );
+        dev.flush_for_real();
     }
 
     assert!(

@@ -163,7 +163,13 @@ vars:
   # one. The shared guest is sized by a host resource profile.
   # v0.9.1: a macOS host needs the virtiofsd port 1.14.0.1 or newer, and a
   # grep check under pipefail no longer fails on its own match.
-  LINUX_HARNESS_REF: v0.9.1
+  # v0.10.0: a call waiting on a run's virtiofsd that has gone or stopped
+  # answering fails within FLTH_WATCHDOG_TREE_SECS instead of hanging.
+  # v0.11.0: guest test concurrency follows the resource profile, and each
+  # guest run gets a private disk-backed temporary directory.
+  # v0.11.1: ci-setup-linux.sh leaves an already read-write /dev/kvm alone,
+  # so a runner with no udev daemon passes setup.
+  LINUX_HARNESS_REF: v0.12.0
 
 # The harness's consumer tasks, as `chore vm:<task>`. OPTIONAL because the
 # harness is a sibling that `chore siblings` itself checks out: without
@@ -529,7 +535,8 @@ tasks:
     cmds:
       - scripts/tools.sh --check
       - 'FLTH_CONFIG="$PWD/fs-linux-test-harness.debian-13.toml" ../fs-linux-test-harness/scripts/vm.sh up'
-      - 'FLTH_CONFIG="$PWD/fs-linux-test-harness.debian-13.toml" CI_TEST_FLOOR=2 ../rust-fs-core/scripts/tier.sh test:kernel-new kernel-new 155 7100 -- scripts/ci-test.sh $(scripts/test-targets.sh kernel-new)'
+      # kernel-new output limit: merge-queue run 46312145271 printed 8,063 bytes with every test passing (harness v0.11.1 lines); 9,200 is about 14% above.
+      - 'FLTH_CONFIG="$PWD/fs-linux-test-harness.debian-13.toml" CI_TEST_FLOOR=2 ../rust-fs-core/scripts/tier.sh test:kernel-new kernel-new 155 9200 -- scripts/ci-test.sh $(scripts/test-targets.sh kernel-new)'
 
   test:vm:
     desc: 'The whole suite, compiled and run INSIDE the harness VM (how a Mac runs the Linux tests)'
