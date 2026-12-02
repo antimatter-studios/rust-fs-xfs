@@ -17,6 +17,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 pub struct UnsyncedFile {
     file: FileDevice,
     requested: AtomicU64,
+    bytes_written: AtomicU64,
 }
 
 impl UnsyncedFile {
@@ -24,17 +25,23 @@ impl UnsyncedFile {
         Self {
             file: FileDevice::open_rw(path).unwrap(),
             requested: AtomicU64::new(0),
+            bytes_written: AtomicU64::new(0),
         }
     }
 
-    /// The one real flush, for the end of the test.
+    /// A real flush before a reader outside the driver takes over.
     pub fn flush_for_real(&self) {
-        self.file.flush().expect("the one real flush");
+        self.file.flush().expect("flush the volume for real");
     }
 
     /// How many flushes the driver has asked for.
     pub fn requested(&self) -> u64 {
         self.requested.load(Ordering::Relaxed)
+    }
+
+    /// How many bytes the driver successfully wrote to the volume.
+    pub fn bytes_written(&self) -> u64 {
+        self.bytes_written.load(Ordering::Relaxed)
     }
 }
 
@@ -50,7 +57,10 @@ impl BlockRead for UnsyncedFile {
 
 impl BlockDevice for UnsyncedFile {
     fn write_at(&self, offset: u64, buf: &[u8]) -> fs_core::Result<()> {
-        self.file.write_at(offset, buf)
+        self.file.write_at(offset, buf)?;
+        self.bytes_written
+            .fetch_add(buf.len() as u64, Ordering::Relaxed);
+        Ok(())
     }
 
     fn flush(&self) -> fs_core::Result<()> {
