@@ -29,6 +29,8 @@ use crate::cli_support;
 use crate::common;
 use crate::common::kill_window;
 
+use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
@@ -38,6 +40,11 @@ use common::{fixture, guest_quote, kernel_run, repair, scratch};
 use kill_window::KillWindow;
 
 const SUITE: &str = "cli_import_kernel";
+
+#[cfg(target_os = "macos")]
+const O_NONBLOCK: i32 = 0x4;
+#[cfg(not(target_os = "macos"))]
+const O_NONBLOCK: i32 = 0o4000;
 
 /// What the kernel made of `image`: the SHA-256 it reads for each of
 /// `files`, and the names in the root, after it has replayed the log.
@@ -279,59 +286,81 @@ fn an_import_killed_between_persist_and_publish_leaves_the_old_file_and_a_clean_
         old_path.to_str().unwrap(),
         "/victim.bin",
     ]));
-    let new = pattern(160 << 20, 32);
-    let new_path = source("kill-new", &new);
+    let new = pattern(4 << 20, 32);
+    let victim = copy(base.path(), "kill");
+    let image = victim.path().to_str().unwrap();
 
-    // The window between persist and publish is the read-back of the whole
-    // staged file under --verify. It is found by watching the image, not by
-    // guessing a delay, and tried again when a run was too quick to catch.
-    for attempt in 1..=5 {
-        let victim = copy(base.path(), &format!("kill-{attempt}"));
-        let image = victim.path().to_str().unwrap();
-        let mut child = tool("fs.xfs")
-            .args([
-                image,
-                "import",
-                "--replace",
-                "--verify",
-                new_path.to_str().unwrap(),
-                "/victim.bin",
-            ])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("spawn fs.xfs import");
-        let deadline = std::time::Instant::now() + Duration::from_secs(60);
-        let mut caught = false;
-        while std::time::Instant::now() < deadline {
-            if child.try_wait().expect("poll the import").is_some() {
-                break;
-            }
-            if persisted_not_published(image, new.len() as u64) {
-                caught = true;
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        let _ = child.kill();
-        let status = child.wait().expect("wait for the killed import");
-        if !caught || status.code().is_some() {
-            eprintln!("attempt {attempt}: the import was past the window; trying again");
-            continue;
-        }
+    // THE IMPORT STOPS BY ITSELF BETWEEN PERSIST AND PUBLISH. It opens its target by
+    // name three times: to stage, to read back for --verify, and to publish. Once it has
+    // staged, the name is made a pipe, so the read-back waits for a writer and nothing
+    // after the swap can reach the volume. No moment has to be caught.
+    let names = std::env::temp_dir().join(format!("fs-xfs-kill-{}", std::process::id()));
+    std::fs::create_dir(&names).expect("a folder for the target's name");
+    let (target, pipe) = (names.join("target.img"), names.join("pipe"));
+    std::os::unix::fs::symlink(victim.path(), &target).expect("name the volume");
+    let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+    assert!(made.expect("mkfifo").success());
+    let mut child = tool("fs.xfs")
+        .args([
+            target.to_str().unwrap(),
+            "import",
+            "--replace",
+            "--verify",
+            "-",
+            "/victim.bin",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn fs.xfs import");
+    // Staging comes before the first read, and a pipe holds far less than this, so the
+    // import has staged when the write returns. It cannot persist before the last byte.
+    let mut stdin = child.stdin.take().expect("the import's input");
+    let (last, most) = new.split_last().unwrap();
+    stdin.write_all(most).expect("send all but one byte");
+    std::fs::rename(&pipe, &target).expect("make the target's name a pipe");
+    stdin.write_all(&[*last]).expect("send the last byte");
+    drop(stdin);
 
-        let graded = grade(image, &["/victim.bin"]);
-        assert_eq!(
-            graded.sum("/victim.bin"),
-            sha256_hex(&old),
-            "an import killed between persist and publish changed the old file"
-        );
-        for name in graded.staged() {
-            eprintln!("killed between persist and publish: staged name left, reported: {name}");
+    // Opening the pipe to write succeeds only when the import waits to read it.
+    let deadline = std::time::Instant::now() + Duration::from_secs(600);
+    let reached = loop {
+        let writer = std::fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(O_NONBLOCK)
+            .open(&target);
+        if writer.is_ok() {
+            let _ = child.kill();
+            break "the read-back";
         }
-        return;
-    }
-    panic!("no attempt caught the import between persist and publish");
+        if let Some(status) = child.try_wait().expect("poll the import") {
+            panic!("the import finished ({status}) before its read-back");
+        }
+        if std::time::Instant::now() > deadline {
+            let _ = child.kill();
+            break "the time limit, still running";
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let out = child
+        .wait_with_output()
+        .expect("wait for the killed import");
+    std::fs::remove_dir_all(&names).expect("remove the target's name");
+    assert_eq!(reached, "the read-back", "{}", stderr(&out));
+    assert!(
+        persisted_not_published(image, new.len() as u64),
+        "at the read-back the volume must be clean and hold the whole staged file: {}",
+        stderr(&out)
+    );
+
+    let graded = grade(image, &["/victim.bin"]);
+    assert_eq!(
+        graded.sum("/victim.bin"),
+        sha256_hex(&old),
+        "an import killed between persist and publish changed the old file"
+    );
+    assert_eq!(graded.staged().len(), 1, "staged names: {:?}", graded.root);
 }
 
 /// Send the next part of stdin while keeping control of when EOF arrives.
