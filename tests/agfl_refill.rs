@@ -44,13 +44,13 @@
 
 mod common;
 
-use common::{kernel_run, repair, scratch, share};
+use common::{kernel_run, repair, scratch, share, unsynced::UnsyncedFile};
 
 /// Where this suite's scratch volume lives, under
 /// `.vm-share/scratch/`, out of reach of the suites that scan the
 /// fixtures beside them (#223).
 const SUITE: &str = "agfl_refill";
-use fs_core::{BlockDevice, FileDevice};
+use fs_core::FileDevice;
 use fs_xfs::Filesystem;
 use std::sync::Arc;
 
@@ -224,17 +224,30 @@ fn writes_on_rmapbt_keep_going_past_the_free_list() {
 
     let mut lowest_free_list = u32::MAX;
     let mut written = 0usize;
+    let mut requested_saves = 0;
+    let mut bytes_written = 0;
     for d in 0..DIRS {
         for f in 0..PER_DIR {
             let file = format!("/d{d}/f{f}");
+            let dev = Arc::new(UnsyncedFile::open(&path));
             {
-                let dev = Arc::new(FileDevice::open_rw(&path).unwrap());
-                let fs = Filesystem::mount_rw(dev as Arc<dyn BlockDevice>)
+                let fs = Filesystem::mount_rw(dev.clone())
                     .unwrap_or_else(|e| panic!("mount_rw before {file}: {e:?}"));
                 let ino = fs.lookup_path(&file).unwrap().ino;
                 fs.write_into_empty_file(ino, &[0x5A; 1024])
                     .unwrap_or_else(|e| panic!("write {file}, after {written} writes: {e:?}"));
             }
+            // The allocator and replay are under test here. Count the data and
+            // journal flush requests, then force the file once before Linux
+            // reads the data and replays the journal.
+            let requested = dev.requested();
+            assert!(
+                requested >= 2,
+                "{file}: expected data and journal flush requests, got {requested}"
+            );
+            requested_saves += requested;
+            bytes_written += dev.bytes_written();
+            dev.flush_for_real();
             let out = kernel_run(&replay);
             repair::assert_agreed(&out, &format!("after writing {file} (write {written})"));
             assert!(
@@ -254,5 +267,9 @@ fn writes_on_rmapbt_keep_going_past_the_free_list() {
             }
         }
     }
-    eprintln!("{written} writes; the smallest free list seen held {lowest_free_list} blocks");
+    eprintln!(
+        "{written} writes and real saves, {requested_saves} driver flush requests, \
+         {bytes_written} bytes written by the driver; \
+         the smallest free list seen held {lowest_free_list} blocks"
+    );
 }
