@@ -7,7 +7,7 @@
 
 mod common;
 
-use common::{kernel_run, scratch};
+use common::{kernel_run, repair, scratch};
 use fs_core::{BlockDevice, FileDevice};
 use fs_xfs::Filesystem;
 use std::sync::Arc;
@@ -67,20 +67,15 @@ fn files_in_a_new_inode_chunk_survive_a_clean_unmount() {
         fi
         dmesg | grep -E 'XFS.*(orrupt|error)' | tail -3 || true
         rmdir "$m" 2>/dev/null || true
-        echo "REPAIR_BEGIN"
-        xfs_repair -n "$img" >/tmp/repair.out 2>&1 && echo "REPAIR_RC=0" || echo "REPAIR_RC=$?"
-        head -c 4000 /tmp/repair.out
-        echo "REPAIR_END"
+        {repair}
         rm -f "$img"
         echo DONE
-        "#
+        "#,
+        repair = repair::script("$img"),
     ));
     assert!(
         out.contains("WHOLE 200\n"),
         "the kernel does not read all 200 files whole:\n{out}"
     );
-    assert!(
-        out.contains("REPAIR_RC=0"),
-        "xfs_repair found damage:\n{out}"
-    );
+    repair::assert_agreed(&out, "the volume the driver unmounted");
 }
