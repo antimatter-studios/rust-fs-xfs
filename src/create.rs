@@ -499,7 +499,8 @@ impl Filesystem {
     ///
     /// Everything is zero but the four fields that say which inode this
     /// is: the magic, the format version, its own number and the
-    /// filesystem's uuid, plus the generation the icreate item names.
+    /// filesystem's uuid, plus the generation the icreate item names and an
+    /// empty unlinked list.
     /// That is what `xfs_ialloc_inode_init` writes.
     fn freshly_initialised_inode(&self, ino: u64) -> Vec<u8> {
         use crate::inode::offsets as at;
@@ -509,6 +510,10 @@ impl Filesystem {
             .copy_from_slice(&crate::inode::XFS_DINODE_MAGIC.to_be_bytes());
         raw[at::VERSION] = 3;
         raw[at::GEN..at::GEN + 4].copy_from_slice(&NEW_CHUNK_GENERATION.to_be_bytes());
+        // No inode is on an unlinked list: all ones, as a logged core always holds.
+        // A replay of the icreate item sets it too. A sync or an unmount writes this
+        // image home with nothing left to replay, and the kernel refuses a zero.
+        raw[at::NEXT_UNLINKED..at::NEXT_UNLINKED + 4].copy_from_slice(&u32::MAX.to_be_bytes());
         raw[at::INO..at::INO + 8].copy_from_slice(&ino.to_be_bytes());
         raw[at::UUID..at::UUID + 16].copy_from_slice(&self.sb.meta_uuid);
         raw
