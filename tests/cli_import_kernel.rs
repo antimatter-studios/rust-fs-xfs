@@ -121,6 +121,27 @@ fn copy(base: &Path, tag: &str) -> scratch::Volume {
     scratch::Volume::copy_of(SUITE, base, &format!("{}-{tag}.img", std::process::id()))
 }
 
+fn copy_for_kill_loop(base: &Path, tag: &str) -> scratch::Volume {
+    #[cfg(target_os = "linux")]
+    {
+        let name = format!("{}-{tag}.img", std::process::id());
+        // Each attempt still has its own writable image. On filesystems
+        // with reflinks, the copies share the fixture's untouched extents.
+        let volume = scratch::Volume::empty(SUITE, &name, 0);
+        let cloned = std::process::Command::new("cp")
+            .args(["--reflink=always", "--"])
+            .arg(base)
+            .arg(volume.path())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success());
+        if cloned {
+            return volume;
+        }
+    }
+    copy(base, tag)
+}
+
 fn source(name: &str, bytes: &[u8]) -> PathBuf {
     let path = scratch::dir(SUITE).join(format!("{}-{name}", std::process::id()));
     std::fs::write(&path, bytes).expect("write a source file");
@@ -322,7 +343,7 @@ fn an_import_killed_between_persist_and_publish_leaves_the_old_file_and_a_clean_
 fn uninterrupted(base: &Path, tag: &str, args: &[&str]) -> Duration {
     (0..3)
         .map(|run| {
-            let volume = copy(base, &format!("{tag}-timed-{run}"));
+            let volume = copy_for_kill_loop(base, &format!("{tag}-timed-{run}"));
             let started = std::time::Instant::now();
             ok(tool("fs.xfs")
                 .arg(volume.path())
@@ -365,7 +386,7 @@ fn kill_loop(
     let mut seed = u64::from(std::process::id()) ^ 0x581;
     let mut killed = 0;
     for attempt in 0..attempts {
-        let victim = copy(base, &format!("{tag}-{attempt}"));
+        let victim = copy_for_kill_loop(base, &format!("{tag}-{attempt}"));
         let started = std::time::Instant::now();
         let mut child = tool("fs.xfs")
             .arg(victim.path())
@@ -412,6 +433,7 @@ fn kill_loop(
         };
         check(attempt, &graded);
     }
+    eprintln!("{tag}: graded {attempts} images, including {killed} SIGKILLs");
     assert!(
         killed >= attempts / 2,
         "{tag}: only {killed}/{attempts} runs were still going at the kill point \
@@ -432,7 +454,11 @@ fn arbitrary_kills_during_import_leave_a_replayable_volume() {
         old_path.to_str().unwrap(),
         "/victim.bin",
     ]));
-    let new = pattern(96 << 20, 42);
+    // Import gathers 32 MiB at a time. Two full gathers and a 17 MiB
+    // tail still give three journalled writes before clean release,
+    // verification and publish. The fixture's groups hold 80 MiB each,
+    // so the allocation still spans groups.
+    let new = pattern(81 << 20, 42);
     let new_path = source("arbitrary-kill-new", &new);
     let old_sum = sha256_hex(&old);
     let new_sum = sha256_hex(&new);
@@ -465,7 +491,9 @@ fn arbitrary_kills_during_import_leave_a_replayable_volume() {
 fn arbitrary_kills_during_write_leave_a_replayable_volume() {
     const ATTEMPTS: usize = 100;
     let base = fixture("xfscli-v5.img");
-    let data = pattern(64 << 20, 43);
+    // The CLI reads all of stdin before writing the file in one operation.
+    // 16 MiB still exercises that same data write and journal checkpoint.
+    let data = pattern(16 << 20, 43);
     let data_path = source("arbitrary-write", &data);
     // `fs.xfs write` is not atomic: a kill may leave no file, an empty one
     // or one partly written. What is checked is the volume, not the file.
