@@ -17,8 +17,9 @@
 
 mod common;
 
+use common::unsynced::UnsyncedFile;
 use common::{kernel_run, repair, scratch};
-use fs_core::{BlockDevice, FileDevice};
+use fs_core::BlockDevice;
 use fs_xfs::Filesystem;
 use std::sync::Arc;
 
@@ -37,8 +38,13 @@ fn grow_and_check(img: &str, mkfs_options: &str) {
     assert!(built.contains("MKFS_OK"), "mkfs.xfs failed:\n{built}");
 
     let level = {
-        let dev = FileDevice::open_rw(volume.path().to_str().unwrap()).expect("open");
-        let fs = Filesystem::mount_rw(Arc::new(dev) as Arc<dyn BlockDevice>).expect("mount_rw");
+        // The driver flushes after every record, which is a real `fdatasync` for
+        // each of about nine thousand creates: 548 s here and most of the 895 s
+        // this took on a runner. The test reads the finished volume in the guest
+        // through the host's page cache and checks nothing about the order of
+        // writes, so the requests are counted and the volume flushed once.
+        let dev = Arc::new(UnsyncedFile::open(volume.path().to_str().unwrap()));
+        let fs = Filesystem::mount_rw(dev.clone() as Arc<dyn BlockDevice>).expect("mount_rw");
         let root = fs.superblock().rootino;
         for d in 0..FILES.div_ceil(100) {
             let (dir, _) = fs
@@ -49,6 +55,13 @@ fn grow_and_check(img: &str, mkfs_options: &str) {
                     .unwrap_or_else(|e| panic!("dir {d} file {i}: {e:?}"));
             }
         }
+        fs.sync().expect("sync");
+        assert!(
+            dev.requested() >= FILES as u64,
+            "the driver asked for {} flushes over {FILES} creates",
+            dev.requested()
+        );
+        dev.flush_for_real();
         // The group's AGI, as this driver now reads it: the tree's depth.
         let mut agi = vec![0u8; 512];
         fs.device()
