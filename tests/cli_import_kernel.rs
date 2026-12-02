@@ -335,67 +335,111 @@ fn an_import_killed_between_persist_and_publish_leaves_the_old_file_and_a_clean_
     panic!("no attempt caught the import between persist and publish");
 }
 
-/// How long `args` takes, uninterrupted, on a copy of `base`: the window
-/// a kill has to land in. A fixed window let a fast runner finish most
-/// imports before the kill, which tested nothing. The shortest of three
-/// runs, because the first reads its source cold and took twice as long
-/// as the runs it was timing (run 40504181720: 89 of 200 killed).
-fn uninterrupted(base: &Path, tag: &str, args: &[&str]) -> Duration {
+/// Send the next part of stdin while keeping control of when EOF arrives.
+fn feed(child: &mut std::process::Child, pipe: &mut std::process::ChildStdin, data: &[u8]) {
+    use std::io::Write;
+
+    if let Err(error) = pipe.write_all(data) {
+        let _ = child.kill();
+        let _ = child.wait();
+        panic!("feeding fs.xfs: {error}");
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Input<'a> {
+    None,
+    File(&'a Path),
+    Buffered(&'a [u8]),
+}
+
+/// Measure regular commands from spawn and buffered writes from EOF. For
+/// the buffered case the CLI only starts changing the image after EOF.
+fn start_candidate(
+    image: &Path,
+    args: &[&str],
+    input: Input<'_>,
+) -> (std::process::Child, std::time::Instant) {
+    let stdin = match input {
+        Input::None => Stdio::null(),
+        Input::File(source) => {
+            Stdio::from(std::fs::File::open(source).expect("open the write source"))
+        }
+        Input::Buffered(_) => Stdio::piped(),
+    };
+    let started = std::time::Instant::now();
+    let mut child = tool("fs.xfs")
+        .arg(image)
+        .args(args)
+        .stdin(stdin)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn fs.xfs");
+    if let Input::Buffered(data) = input {
+        let mut pipe = child.stdin.take().expect("piped fs.xfs stdin");
+        feed(&mut child, &mut pipe, data);
+        let eof = std::time::Instant::now();
+        drop(pipe);
+        (child, eof)
+    } else {
+        (child, started)
+    }
+}
+
+/// The fastest of three intact runs sets the kill window. The first can
+/// read its source cold and overstate the time available on later attempts.
+fn uninterrupted(base: &Path, tag: &str, args: &[&str], input: Input<'_>) -> Duration {
     (0..3)
         .map(|run| {
             let volume = copy_for_kill_loop(base, &format!("{tag}-timed-{run}"));
-            let started = std::time::Instant::now();
-            ok(tool("fs.xfs")
-                .arg(volume.path())
-                .args(command_of(args))
-                .stdin(stdin_of(args)));
+            let (child, started) = start_candidate(volume.path(), args, input);
+            let out = child.wait_with_output().expect("wait for fs.xfs");
+            assert!(out.status.success(), "{tag} timing run: {}", stderr(&out));
             started.elapsed()
         })
         .min()
         .expect("three timed runs")
 }
 
-/// `args` up to a `<`, which names the file given to stdin.
-fn command_of<'a>(args: &[&'a str]) -> Vec<&'a str> {
-    args.iter().take_while(|a| **a != "<").copied().collect()
-}
-
-/// The source `fs.xfs write` reads, for the loops that run it.
-fn stdin_of(args: &[&str]) -> Stdio {
-    match args.iter().position(|a| *a == "<") {
-        Some(at) => Stdio::from(std::fs::File::open(args[at + 1]).expect("open the write source")),
-        None => Stdio::null(),
+/// Keep the unreplayed image if the independent kernel or repair check fails.
+fn grade_kill(victim: &Path, tag: &str, attempt: usize, digests: &[&str]) -> Graded {
+    match std::panic::catch_unwind(|| grade(victim.to_str().unwrap(), digests)) {
+        Ok(graded) => graded,
+        Err(panic) => {
+            let evidence = scratch::dir(SUITE)
+                .join(format!("{}-{tag}-{attempt}-failed.img", std::process::id()));
+            scratch::sparse_copy(victim, &evidence)
+                .expect("keep the image that failed kernel replay");
+            eprintln!(
+                "{tag} attempt {attempt}: kept failed image at {}",
+                evidence.display()
+            );
+            std::panic::resume_unwind(panic);
+        }
     }
 }
 
-/// SIGKILL `fs.xfs <copy> <args>` at `attempts` seeded moments inside
-/// `window`, have the kernel replay, unmount and `xfs_repair -n` each copy,
+/// SIGKILL `fs.xfs <copy> <args>` at `attempts` seeded moments, have the
+/// kernel replay, unmount and `xfs_repair -n` each copy,
 /// and hand each graded copy to `check`. A copy that fails is kept, with
 /// the guest's output in the panic.
 fn kill_loop(
     base: &Path,
     tag: &str,
     args: &[&str],
-    window: Duration,
+    input: Input<'_>,
     attempts: usize,
     digests: &[&str],
     check: impl Fn(usize, &Graded),
 ) {
-    let mut window = KillWindow::new(window);
+    let mut window = KillWindow::new(uninterrupted(base, tag, args, input));
     let timed_ms = window.millis();
     let mut seed = u64::from(std::process::id()) ^ 0x581;
     let mut killed = 0;
     for attempt in 0..attempts {
         let victim = copy_for_kill_loop(base, &format!("{tag}-{attempt}"));
-        let started = std::time::Instant::now();
-        let mut child = tool("fs.xfs")
-            .arg(victim.path())
-            .args(command_of(args))
-            .stdin(stdin_of(args))
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("spawn fs.xfs");
+        let (mut child, started) = start_candidate(victim.path(), args, input);
         seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
         std::thread::sleep(window.delay(seed));
         let (status, was_killed) = match child.try_wait().expect("poll fs.xfs") {
@@ -415,22 +459,7 @@ fn kill_loop(
         );
         // The kernel replays the image after each kill, unmounts it, and
         // xfs_repair -n checks every superblock and allocation counter.
-        let graded = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            grade(victim.path().to_str().unwrap(), digests)
-        })) {
-            Ok(graded) => graded,
-            Err(panic) => {
-                let evidence = scratch::dir(SUITE)
-                    .join(format!("{}-{tag}-{attempt}-failed.img", std::process::id()));
-                std::fs::copy(victim.path(), &evidence)
-                    .expect("keep the image that failed kernel replay");
-                eprintln!(
-                    "{tag} attempt {attempt}: kept failed image at {}",
-                    evidence.display()
-                );
-                std::panic::resume_unwind(panic);
-            }
-        };
+        let graded = grade_kill(victim.path(), tag, attempt, digests);
         check(attempt, &graded);
     }
     eprintln!("{tag}: graded {attempts} images, including {killed} SIGKILLs");
@@ -442,9 +471,94 @@ fn kill_loop(
     );
 }
 
+fn wait_for_staged_size(
+    child: &mut std::process::Child,
+    image: &Path,
+    staged: &str,
+    size: u64,
+) -> bool {
+    use fs_core::FileDevice;
+    use fs_xfs::Filesystem;
+    use std::sync::Arc;
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(600);
+    loop {
+        let visible = FileDevice::open(image)
+            .map(Arc::new)
+            .ok()
+            .and_then(|dev| Filesystem::mount(dev).ok())
+            .is_some_and(|fs| fs.open(staged).is_ok_and(|file| file.len() == size));
+        if visible {
+            return true;
+        }
+        if child.try_wait().expect("poll full-size import").is_some()
+            || std::time::Instant::now() >= deadline
+        {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Send each 32 MiB gather separately so a pipe read cannot carry bytes
+/// from the next gather across the threshold. Withhold EOF, and kill after
+/// the third gather is journalled and before persist can release the volume.
+fn kill_after_third_gather(base: &Path, data: &[u8], old_sum: &str, attempts: usize) {
+    let tag = "full-import-gather";
+    let new_sum = sha256_hex(data);
+    for attempt in 0..attempts {
+        let victim = copy_for_kill_loop(base, &format!("{tag}-{attempt}"));
+        let mut child = tool("fs.xfs")
+            .arg(victim.path())
+            .args(["import", "--replace", "--verify", "-", "/victim.bin"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn full-size fs.xfs import");
+        let staged = format!("/.fs-xfs-import-{}-1.partial", child.id());
+        let mut pipe = child.stdin.take().expect("piped full-size import stdin");
+        let mut chunks = data.chunks_exact(32 << 20);
+        assert!(chunks.remainder().is_empty());
+        assert_eq!(chunks.len(), 3);
+        let mut seen = 0;
+        for chunk in &mut chunks {
+            feed(&mut child, &mut pipe, chunk);
+            let size = (seen + chunk.len()) as u64;
+            if !wait_for_staged_size(&mut child, victim.path(), &staged, size) {
+                break;
+            }
+            seen += chunk.len();
+        }
+        let killed = child.kill();
+        let out = child.wait_with_output().expect("wait for full-size import");
+        drop(pipe);
+        assert_eq!(
+            seen,
+            data.len(),
+            "{tag} attempt {attempt}: staged bytes before timeout or exit: {}",
+            stderr(&out)
+        );
+        killed.expect("kill the import while EOF is withheld");
+        assert!(
+            out.status.code().is_none(),
+            "{tag} attempt {attempt}: {}",
+            out.status
+        );
+        let graded = grade_kill(victim.path(), tag, attempt, &["/victim.bin", &staged]);
+        assert_eq!(
+            graded.sum("/victim.bin"),
+            old_sum,
+            "{tag} attempt {attempt}"
+        );
+        assert_eq!(graded.sum(&staged), new_sum, "{tag} attempt {attempt}");
+    }
+}
+
 #[test]
 fn arbitrary_kills_during_import_leave_a_replayable_volume() {
     const ATTEMPTS: usize = 200;
+    const FULL_ATTEMPTS: usize = 12;
     let base = copy(&fixture("xfscli-v5.img"), "arbitrary-kill-base");
     let old = pattern(70_000, 41);
     let old_path = source("arbitrary-kill-old", &old);
@@ -458,10 +572,11 @@ fn arbitrary_kills_during_import_leave_a_replayable_volume() {
     // tail still give three journalled writes before clean release,
     // verification and publish. The fixture's groups hold 80 MiB each,
     // so the allocation still spans groups.
-    let new = pattern(81 << 20, 42);
-    let new_path = source("arbitrary-kill-new", &new);
+    let (new_path, new_sum) = {
+        let new = pattern(81 << 20, 42);
+        (source("arbitrary-kill-new", &new), sha256_hex(&new))
+    };
     let old_sum = sha256_hex(&old);
-    let new_sum = sha256_hex(&new);
     let args = [
         "import",
         "--replace",
@@ -469,13 +584,12 @@ fn arbitrary_kills_during_import_leave_a_replayable_volume() {
         new_path.to_str().unwrap(),
         "/victim.bin",
     ];
-    let window = uninterrupted(base.path(), "arbitrary-kill", &args);
     kill_loop(
         base.path(),
         "arbitrary-kill",
         &args,
-        window,
-        ATTEMPTS,
+        Input::None,
+        ATTEMPTS - FULL_ATTEMPTS,
         &["/victim.bin"],
         |attempt, graded| {
             let actual = graded.sum("/victim.bin");
@@ -485,26 +599,37 @@ fn arbitrary_kills_during_import_leave_a_replayable_volume() {
             );
         },
     );
+    let full = pattern(96 << 20, 42);
+    kill_after_third_gather(base.path(), &full, &old_sum, FULL_ATTEMPTS);
 }
 
 #[test]
 fn arbitrary_kills_during_write_leave_a_replayable_volume() {
     const ATTEMPTS: usize = 100;
+    const FULL_ATTEMPTS: usize = 6;
     let base = fixture("xfscli-v5.img");
     // The CLI reads all of stdin before writing the file in one operation.
     // 16 MiB still exercises that same data write and journal checkpoint.
-    let data = pattern(16 << 20, 43);
-    let data_path = source("arbitrary-write", &data);
+    let data_path = source("arbitrary-write", &pattern(16 << 20, 43));
     // `fs.xfs write` is not atomic: a kill may leave no file, an empty one
     // or one partly written. What is checked is the volume, not the file.
-    let args = ["write", "/written.bin", "<", data_path.to_str().unwrap()];
-    let window = uninterrupted(&base, "arbitrary-write", &args);
+    let args = ["write", "/written.bin"];
     kill_loop(
         &base,
         "arbitrary-write",
         &args,
-        window,
-        ATTEMPTS,
+        Input::File(&data_path),
+        ATTEMPTS - FULL_ATTEMPTS,
+        &[],
+        |_, _| {},
+    );
+    let full = pattern(64 << 20, 43);
+    kill_loop(
+        &base,
+        "full-write",
+        &args,
+        Input::Buffered(&full),
+        FULL_ATTEMPTS,
         &[],
         |_, _| {},
     );
