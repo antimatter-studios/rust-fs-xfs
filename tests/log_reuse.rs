@@ -24,9 +24,75 @@ use common::{kernel_run, repair, scratch, share};
 /// `.vm-share/scratch/`, out of reach of the suites that scan the
 /// fixtures beside them (#223).
 const SUITE: &str = "log_reuse";
-use fs_core::{BlockDevice, FileDevice};
+use fs_core::{BlockDevice, BlockRead, FileDevice};
 use fs_xfs::Filesystem;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+
+/// THE LOOP BELOW ASKS FOR A FLUSH AT EVERY COMMIT AND IS NOT ABOUT DURABILITY.
+/// The driver flushes its device after each log record, as it must, and a real
+/// `fdatasync` per record is the whole cost of this test: 32,764 operations are
+/// needed to start the 64 MiB log again, one flush each, and on a runner whose
+/// disk takes 118 ms to sync that was 3,856 seconds (merge queue run 46781170361,
+/// where the job's two-hour limit ran out). What is checked here is that the ring
+/// is reused, the memory held stays bounded and the kernel then finds exactly the
+/// files the sequence describes; none of that depends on a record reaching the
+/// platter before the next is written, and the guest reads the file through the
+/// host's page cache. So the driver's flush requests are counted and answered with
+/// nothing while the loop runs, and the volume is flushed for real once, at the
+/// end. The tests that are about flush counts and their order use devices of
+/// their own.
+struct UnsyncedFile {
+    file: FileDevice,
+    requested: AtomicU64,
+}
+
+impl UnsyncedFile {
+    fn open(path: &str) -> Self {
+        Self {
+            file: FileDevice::open_rw(path).unwrap(),
+            requested: AtomicU64::new(0),
+        }
+    }
+
+    /// How many flushes the driver has asked for.
+    fn requested(&self) -> u64 {
+        self.requested.load(Ordering::Relaxed)
+    }
+}
+
+impl BlockRead for UnsyncedFile {
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> fs_core::Result<()> {
+        self.file.read_at(offset, buf)
+    }
+
+    fn size_bytes(&self) -> u64 {
+        self.file.size_bytes()
+    }
+}
+
+impl BlockDevice for UnsyncedFile {
+    fn write_at(&self, offset: u64, buf: &[u8]) -> fs_core::Result<()> {
+        self.file.write_at(offset, buf)
+    }
+
+    fn flush(&self) -> fs_core::Result<()> {
+        self.requested.fetch_add(1, Ordering::Relaxed);
+        Ok(())
+    }
+
+    fn is_writable(&self) -> bool {
+        true
+    }
+
+    fn set_len(&self, new_len: u64) -> fs_core::Result<()> {
+        self.file.set_len(new_len)
+    }
+
+    fn can_grow(&self) -> bool {
+        self.file.can_grow()
+    }
+}
 
 /// Directories the kernel makes for this to work in. Four is enough: each
 /// holds one name at a time, because every create is undone by an unlink.
@@ -91,8 +157,8 @@ fn a_mount_writes_past_the_end_of_the_log() {
     let mut most_held = 0usize;
     let mut operations = 0u32;
     {
-        let dev = Arc::new(FileDevice::open_rw(&path).unwrap());
-        let fs = Filesystem::mount_rw(dev as Arc<dyn BlockDevice>).expect("mount_rw");
+        let dev = Arc::new(UnsyncedFile::open(&path));
+        let fs = Filesystem::mount_rw(dev.clone() as Arc<dyn BlockDevice>).expect("mount_rw");
         // Create and unlink in pairs, so the directories stay short-form and
         // the only thing that accumulates is records. It runs until the ring
         // has been started again often enough to say so, rather than for a
@@ -140,6 +206,14 @@ fn a_mount_writes_past_the_end_of_the_log() {
         // And the push a caller makes when it is finished.
         fs.sync().expect("sync");
         assert_eq!(fs.dirty_bytes(), 0, "a sync leaves nothing held");
+        // The driver still asks for a flush at every commit; this device only
+        // does not carry them out until now.
+        assert!(
+            dev.requested() >= u64::from(operations),
+            "the driver asked for {} flushes over {operations} operations",
+            dev.requested()
+        );
+        dev.file.flush().expect("the one real flush");
     }
 
     assert!(
