@@ -8,7 +8,7 @@
 
 use std::collections::HashSet;
 use std::ffi::OsString;
-use std::io::Write;
+use std::io::{self, Read, Seek, Write};
 use std::sync::{Arc, Mutex};
 
 use clap::{value_parser, Arg, ArgAction, ArgMatches, Command as Cmd};
@@ -252,7 +252,14 @@ fn command() -> Cmd {
                      given its contents. An existing file of exactly the same length is \
                      overwritten in place. Anything else -- appending, shortening, a v4 \
                      volume, a file too large for one free run -- is refused with the \
-                     reason (exit 3), and the volume is left as it was.\n\n\
+                     reason (exit 3). An out-of-space volume fails with exit 1.\n\n\
+                     Both forms spool stdin to a host temporary file and sync it before opening the image. \
+                     A stdin read error, spool write or sync error, or interruption during spooling \
+                     leaves the image untouched. \
+                     A pipe reports EOF even if its producer exits unsuccessfully. After EOF, \
+                     an interrupted in-place overwrite can leave a mixture of old and new bytes. \
+                     A new file is created under PATH before its contents are logged. An interruption \
+                     between those operations can leave an empty file. The volume may need log replay.\n\n\
                      --at writes stdin into an existing regular file starting at that \
                      byte, and nothing else of it changes: not its size, not its blocks. \
                      Writing past the end or into a hole or an unwritten extent is \
@@ -1207,33 +1214,111 @@ pub(super) fn split_path(path: &[u8]) -> Result<(&[u8], &[u8]), CliError> {
     Ok((parent, name))
 }
 
-/// Replace a file's contents, or make it, with everything on stdin, in
-/// one of the shapes the driver can write -- and refuse the rest, naming
-/// why, before the volume is touched.
-///
-/// The whole input is read before the image is opened, so a failing
-/// producer (`false | fs.xfs img write /f`) leaves the image as it was.
-///
-/// - **A new path**: `create_file`, then `write_into_empty_file` (both
-///   journalled, v5 only). If the second is refused -- no single free run
-///   long enough, a file too large for one extent -- the new file is
-///   unlinked again in the same mount, so a refused write leaves no file
-///   behind, and the volume is released clean as after a write.
-/// - **An existing empty file**: `write_into_empty_file`.
-/// - **An existing file of the same length**: `write_at` in place, which
-///   changes no metadata and needs no journal.
-/// - **Longer**: `write_at` is asked, and refuses (it would grow the file);
-///   its reason is the error.
-/// - **Shorter**: refused here. Replacing means truncating and
-///   reallocating, which the driver does not do as one operation.
-///
-/// A journalled write then releases the volume clean, so the next one
-/// follows on the volume this one left.
+/// Open a private host spool and require its removal before reading stdin.
+fn open_spool() -> Result<std::fs::File, CliError> {
+    let (file, path) = tempfile::Builder::new()
+        .make(|path| {
+            let mut opts = std::fs::OpenOptions::new();
+            opts.read(true).write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.mode(0o600);
+            }
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::OpenOptionsExt;
+                // Permit removal while the handle remains open. Deny
+                // other handles access to the data.
+                const FILE_SHARE_DELETE: u32 = 0x4;
+                opts.share_mode(FILE_SHARE_DELETE);
+            }
+            opts.open(path)
+        })
+        .map_err(|e| CliError::failed(format!("create stdin spool: {e}")))?
+        .into_parts();
+    path.close()
+        .map_err(|e| CliError::failed(format!("remove stdin spool name: {e}")))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+        let metadata = file
+            .metadata()
+            .map_err(|e| CliError::failed(format!("inspect stdin spool: {e}")))?;
+        if metadata.nlink() != 0 {
+            return Err(CliError::failed("stdin spool still has a directory entry"));
+        }
+        // Restore owner permissions that a restrictive umask removed.
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))
+            .map_err(|e| CliError::failed(format!("set stdin spool permissions: {e}")))?;
+    }
+    Ok(file)
+}
+
+/// Capture stdin to EOF before opening the volume.
+fn spool_input(input: impl Read) -> Result<(std::fs::File, u64), CliError> {
+    spool_input_with_sync(input, std::fs::File::sync_data)
+}
+
+fn spool_input_with_sync(
+    mut input: impl Read,
+    sync: impl FnOnce(&std::fs::File) -> io::Result<()>,
+) -> Result<(std::fs::File, u64), CliError> {
+    let mut spool = open_spool()?;
+    let mut buffer = vec![0; 64 * 1024];
+    let mut size = 0;
+    loop {
+        let n = match input.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(CliError::failed(format!("read stdin: {e}"))),
+        };
+        spool
+            .write_all(&buffer[..n])
+            .map_err(|e| CliError::failed(format!("write stdin spool: {e}")))?;
+        size += n as u64;
+    }
+    sync(&spool).map_err(|e| CliError::failed(format!("sync stdin spool: {e}")))?;
+    spool
+        .rewind()
+        .map_err(|e| CliError::failed(format!("rewind stdin spool: {e}")))?;
+    Ok((spool, size))
+}
+
+fn overwrite_from_spool(
+    fs: &Filesystem,
+    file: &File<'_>,
+    path: &[u8],
+    offset: u64,
+    len: u64,
+    data: std::fs::File,
+    available_space: impl FnOnce(&std::fs::File) -> io::Result<Option<u64>>,
+) -> Result<(), CliError> {
+    const HOST_SPACE_MARGIN: u64 = 1024 * 1024;
+    let available = available_space(&data)
+        .map_err(|e| CliError::failed(format!("{}: check host free space: {e}", show(path))))?;
+    if let Some(available) = available {
+        let needed = len.saturating_add(HOST_SPACE_MARGIN);
+        if available < needed {
+            return Err(CliError::failed(format!(
+                "{}: stdin spool and image share the same host filesystem, which has \
+                 {available} bytes available. Overwriting {len} bytes needs {needed} bytes \
+                 available, including a 1 MiB margin",
+                show(path)
+            )));
+        }
+    }
+    fs.write_at_from(file.inode(), file.raw(), offset, len, data)
+        .map_err(|e| write_error(path, e))
+}
+
+/// Spool the input first, then create and fill a new file, fill an empty
+/// inode, or replace a file of the same size in place.
 fn write(target: &OsString, offset: u64, path: &[u8]) -> Result<Outcome, CliError> {
     let (parent_path, name) = split_path(path)?;
-    let mut data = Vec::new();
-    std::io::Read::read_to_end(&mut std::io::stdin().lock(), &mut data)
-        .map_err(|e| CliError::failed(format!("read stdin: {e}")))?;
+    let (data, want) = spool_input(io::stdin().lock())?;
 
     let fs = super::device::mount_rw(target, offset)?;
     let parent = fs
@@ -1249,13 +1334,15 @@ fn write(target: &OsString, offset: u64, path: &[u8]) -> Result<Outcome, CliErro
         Err(e) => return Err(xfs_error(path, e)),
     };
 
-    let (how, bytes) = match existing {
+    let how = match existing {
         None => {
+            fs.single_extent_write_blocks(want)
+                .map_err(|e| write_error(path, e))?;
             let (ino, _) = fs
                 .create_file(parent_ino, name, FILE_MODE)
                 .map_err(|e| write_error(path, e))?;
-            if !data.is_empty() {
-                if let Err(e) = fs.write_into_empty_file(ino, &data) {
+            if want != 0 {
+                if let Err(e) = fs.write_into_empty_file_from(ino, want, data) {
                     let refused = write_error(path, e);
                     if let Err(undo) = fs.unlink_file(parent_ino, name) {
                         return Err(CliError::failed(format!(
@@ -1272,7 +1359,7 @@ fn write(target: &OsString, offset: u64, path: &[u8]) -> Result<Outcome, CliErro
                     });
                 }
             }
-            ("created", data.len())
+            "created"
         }
         Some(file) => {
             if file.is_dir() {
@@ -1282,21 +1369,21 @@ fn write(target: &OsString, offset: u64, path: &[u8]) -> Result<Outcome, CliErro
                 return Err(xfs_error(path, fs_xfs::Error::NotAFile));
             }
             let size = file.len();
-            let want = data.len() as u64;
             if want == size {
-                if !data.is_empty() {
-                    fs.write_at(file.inode(), file.raw(), 0, &data)
-                        .map_err(|e| write_error(path, e))?;
+                if want != 0 {
+                    overwrite_from_spool(&fs, &file, path, 0, want, data, |spool| {
+                        super::device::available_shared_host_space(target, spool)
+                    })?;
                 }
-                ("overwritten", data.len())
+                "overwritten"
             } else if size == 0 {
-                fs.write_into_empty_file(file.inode().ino, &data)
+                fs.write_into_empty_file_from(file.inode().ino, want, data)
                     .map_err(|e| write_error(path, e))?;
-                ("filled", data.len())
+                "filled"
             } else if want > size {
                 // The driver's own refusal is the answer: it names why a
                 // longer write is a metadata change it will not make.
-                fs.write_at(file.inode(), file.raw(), 0, &data)
+                fs.write_at_from(file.inode(), file.raw(), 0, want, data)
                     .map_err(|e| write_error(path, e))?;
                 return Err(CliError::failed(format!(
                     "{}: the driver accepted a write past the end of the file, which it \
@@ -1320,12 +1407,12 @@ fn write(target: &OsString, offset: u64, path: &[u8]) -> Result<Outcome, CliErro
     }
     let report = Json::object([
         ("path", Json::from(show(path))),
-        ("bytes", Json::from(bytes as u64)),
+        ("bytes", Json::from(want)),
         ("result", Json::from(how)),
         ("created", Json::from(how == "created")),
         ("journalled", Json::from(journalled)),
     ]);
-    let text = format!("{how} {} ({bytes} bytes)", show(path));
+    let text = format!("{how} {} ({want} bytes)", show(path));
     Ok(Outcome::report(report).with_text(text))
 }
 
@@ -1333,11 +1420,11 @@ fn write(target: &OsString, offset: u64, path: &[u8]) -> Result<Outcome, CliErro
 /// starting at byte `at`, in place: nothing is truncated, grown or
 /// allocated.
 ///
-/// The whole input is read before the image is opened, so a failing
-/// producer leaves the image as it was. Everything the write could be
+/// Stdin is spooled before the image is opened, so an input read error
+/// leaves the image as it was. Everything the write could be
 /// refused for that a read can decide is then decided on a read-only
 /// mount ([`in_place_range`]), so such a refusal never opens the image for
-/// writing. The write itself is the library's `write_at`, which checks
+/// writing. The write itself is the library's `write_at_from`, which checks
 /// again and refuses the shapes it does not write in place (a reflinked
 /// extent, for one) before it writes anything.
 ///
@@ -1345,31 +1432,29 @@ fn write(target: &OsString, offset: u64, path: &[u8]) -> Result<Outcome, CliErro
 /// clean as the writable mount required it to be, with nothing to release.
 /// An empty input writes nothing and never opens the image for writing.
 fn write_at(target: &OsString, offset: u64, path: &[u8], at: u64) -> Result<Outcome, CliError> {
-    let mut data = Vec::new();
-    std::io::Read::read_to_end(&mut std::io::stdin().lock(), &mut data)
-        .map_err(|e| CliError::failed(format!("read stdin: {e}")))?;
+    let (data, len) = spool_input(io::stdin().lock())?;
     let (ino, size) = in_place_range(
         &super::device::mount(target, offset)?,
         target,
         path,
         at,
-        data.len() as u64,
+        len,
     )?;
-    if !data.is_empty() {
+    if len != 0 {
         let fs = super::device::mount_rw(target, offset)?;
         let file = fs.open_ino(ino).map_err(|e| xfs_error(path, e))?;
-        fs.write_at(file.inode(), file.raw(), at, &data)
-            .map_err(|e| write_error(path, e))?;
+        overwrite_from_spool(&fs, &file, path, at, len, data, |spool| {
+            super::device::available_shared_host_space(target, spool)
+        })?;
     }
     let mut fields = named(path);
     fields.extend([
         ("at", Json::from(at)),
-        ("bytes", Json::from(data.len() as u64)),
+        ("bytes", Json::from(len)),
         ("size", Json::from(size)),
     ]);
     Ok(Outcome::report(Json::object(fields)).with_text(format!(
-        "wrote {} bytes into {} at byte {at}",
-        data.len(),
+        "wrote {len} bytes into {} at byte {at}",
         show(path)
     )))
 }
@@ -1425,7 +1510,8 @@ fn in_place_range(
             .data_extents(file.inode(), file.raw())
             .map_err(|e| write_error(path, e))?;
         let block = u64::from(fs.superblock().blocksize);
-        for file_block in at / block..=(end - 1) / block {
+        let mut file_block = at / block;
+        while file_block <= (end - 1) / block {
             match fs_xfs::extent::lookup(&extents, file_block) {
                 None => {
                     return Err(CliError::refused(format!(
@@ -1442,7 +1528,7 @@ fn in_place_range(
                         show(path)
                     )))
                 }
-                Some(_) => {}
+                Some(extent) => file_block = extent.startoff + extent.blockcount,
             }
         }
     }
@@ -2169,6 +2255,130 @@ fn set(target: &OsString, offset: u64, sub: &ArgMatches) -> Result<Outcome, CliE
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn stdin_spool_is_owner_only_and_unlinked() {
+        use std::os::unix::fs::MetadataExt;
+
+        let (spool, _) = spool_input(&b"payload"[..]).unwrap();
+        let metadata = spool.metadata().unwrap();
+        assert_eq!(metadata.mode() & 0o777, 0o600);
+        assert_eq!(metadata.nlink(), 0);
+    }
+
+    struct ReadFn<F>(F);
+
+    impl<F: FnMut(&mut [u8]) -> io::Result<usize>> Read for ReadFn<F> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            (self.0)(buf)
+        }
+    }
+
+    #[test]
+    fn stdin_spool_handles_short_reads_and_an_empty_stream() {
+        let expected = vec![0x5a; 200_001];
+        let mut input = expected.as_slice();
+        let short_reads = ReadFn(|buf: &mut [u8]| {
+            assert!(buf.len() <= 64 * 1024);
+            let n = buf.len().min(73);
+            input.read(&mut buf[..n])
+        });
+        let (mut spool, len) = spool_input(short_reads).unwrap();
+        assert_eq!(len, expected.len() as u64);
+        let mut actual = Vec::new();
+        spool.read_to_end(&mut actual).unwrap();
+        assert_eq!(actual, expected);
+
+        let (mut spool, len) = spool_input(io::empty()).unwrap();
+        assert_eq!(len, 0);
+        assert_eq!(spool.read(&mut [0]).unwrap(), 0);
+    }
+
+    #[test]
+    fn stdin_spool_reports_a_read_failure_after_a_prefix() {
+        let mut calls = 0;
+        let input = ReadFn(|buf: &mut [u8]| {
+            calls += 1;
+            match calls {
+                1 => {
+                    buf[..3].copy_from_slice(b"old");
+                    Ok(3)
+                }
+                2 => Err(io::ErrorKind::Interrupted.into()),
+                _ => Err(io::Error::other("broken source")),
+            }
+        });
+        let err = spool_input(input).unwrap_err();
+        assert_eq!(calls, 3);
+        assert!(err.message.contains("read stdin: broken source"));
+    }
+
+    #[test]
+    fn stdin_spool_reports_deferred_write_errors() {
+        let payload = b"pending input";
+        let result = spool_input_with_sync(&payload[..], |file| {
+            assert_eq!(file.metadata()?.len(), payload.len() as u64);
+            Err(io::Error::other("deferred spool failure"))
+        });
+        let error = result.unwrap_err();
+        assert!(error
+            .message
+            .contains("sync stdin spool: deferred spool failure"));
+    }
+
+    fn image_for_overwrite() -> (tempfile::NamedTempFile, Filesystem) {
+        use fs_core::FileDevice;
+
+        let image = tempfile::NamedTempFile::new().unwrap();
+        image
+            .as_file()
+            .set_len(fs_xfs::mkfs::MIN_DEVICE_BYTES)
+            .unwrap();
+        let device = Arc::new(FileDevice::open_rw(image.path()).unwrap());
+        fs_xfs::mkfs::format(device.as_ref(), &fs_xfs::mkfs::Options::default()).unwrap();
+        let fs = Filesystem::mount_rw(device.clone()).unwrap();
+        let (ino, _) = fs
+            .create_file(fs.superblock().rootino, b"file", FILE_MODE)
+            .unwrap();
+        fs.write_into_empty_file(ino, &vec![0x11; 64 * 1024 + 1])
+            .unwrap();
+        release_clean(fs, b"test volume").unwrap();
+        (image, Filesystem::mount_rw(device).unwrap())
+    }
+
+    #[test]
+    fn an_overwrite_without_host_space_leaves_the_old_bytes() {
+        let (_image, fs) = image_for_overwrite();
+        let file = fs.open("/file").unwrap();
+        let before = file.read_all().unwrap();
+        let (spool, len) = spool_input(io::repeat(0x22).take(file.len())).unwrap();
+        let result = overwrite_from_spool(&fs, &file, b"/file", 0, len, spool, |_| Ok(Some(len)));
+        assert!(
+            file.read_all().unwrap() == before,
+            "the image was written before the space check"
+        );
+        let error = result.unwrap_err();
+        assert!(error.message.contains("same host filesystem"));
+    }
+
+    #[test]
+    fn a_source_error_after_progress_reports_a_partial_overwrite() {
+        let (_image, fs) = image_for_overwrite();
+        let file = fs.open("/file").unwrap();
+        let broken = ReadFn(|_: &mut [u8]| Err(io::Error::other("unreadable spool")));
+        let source = io::repeat(0x22).take(64 * 1024).chain(broken);
+        let error = fs
+            .write_at_from(file.inode(), file.raw(), 0, file.len(), source)
+            .unwrap_err();
+        let actual = file.read_all().unwrap();
+        assert!(actual[..64 * 1024].iter().all(|&b| b == 0x22));
+        assert_eq!(actual[64 * 1024], 0x11);
+        assert!(error
+            .to_string()
+            .contains("partial overwrite: wrote 65536 of 65537 bytes"));
+        assert!(error.to_string().contains("unreadable spool"));
+    }
 
     #[test]
     fn unknown_inode_flag_bits_are_kept_as_hex() {

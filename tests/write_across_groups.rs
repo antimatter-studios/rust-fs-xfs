@@ -21,11 +21,14 @@ const BYTES: u64 = 300 * 1024 * 1024;
 const SECTOR: usize = 512;
 
 /// Only the sectors written are kept, copied a sector at a time.
-struct Sparse(Mutex<BTreeMap<u64, Box<[u8; SECTOR]>>>);
+struct Sparse {
+    sectors: Mutex<BTreeMap<u64, Box<[u8; SECTOR]>>>,
+    bytes: u64,
+}
 
 impl BlockRead for Sparse {
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> fs_core::Result<()> {
-        let sectors = self.0.lock().unwrap();
+        let sectors = self.sectors.lock().unwrap();
         let mut done = 0;
         while done < buf.len() {
             let at = offset + done as u64;
@@ -40,13 +43,13 @@ impl BlockRead for Sparse {
         Ok(())
     }
     fn size_bytes(&self) -> u64 {
-        BYTES
+        self.bytes
     }
 }
 
 impl BlockDevice for Sparse {
     fn write_at(&self, offset: u64, buf: &[u8]) -> fs_core::Result<()> {
-        let mut sectors = self.0.lock().unwrap();
+        let mut sectors = self.sectors.lock().unwrap();
         let mut done = 0;
         while done < buf.len() {
             let at = offset + done as u64;
@@ -73,7 +76,10 @@ fn pattern(len: usize) -> Vec<u8> {
 
 #[test]
 fn a_write_larger_than_the_inodes_group_spans_groups() {
-    let dev = Arc::new(Sparse(Mutex::new(BTreeMap::new())));
+    let dev = Arc::new(Sparse {
+        sectors: Mutex::default(),
+        bytes: BYTES,
+    });
     let opts = fs_xfs::mkfs::Options {
         agcount: Some(4),
         ..fs_xfs::mkfs::Options::default()
@@ -123,4 +129,40 @@ fn a_write_larger_than_the_inodes_group_spans_groups() {
         extents.iter().map(|e| e.blockcount).sum::<u64>(),
         "the block count is not what the extents map"
     );
+}
+
+#[test]
+fn the_single_extent_limit_is_checked_before_reading_any_data() {
+    struct Unreadable;
+    impl std::io::Read for Unreadable {
+        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            panic!("an unencodable extent must be rejected before reading the payload");
+        }
+    }
+
+    let dev = Arc::new(Sparse {
+        sectors: Mutex::default(),
+        bytes: 9 * 1024 * 1024 * 1024,
+    });
+    let opts = fs_xfs::mkfs::Options {
+        agcount: Some(1),
+        ..fs_xfs::mkfs::Options::default()
+    };
+    fs_xfs::mkfs::format(dev.as_ref(), &opts).expect("mkfs");
+    let fs = Filesystem::mount_rw(dev).expect("mount_rw");
+    let (ino, _) = fs
+        .create_file(fs.superblock().rootino, b"big", 0o100644)
+        .unwrap();
+
+    // A single group has room for this many data blocks, but the
+    // extent record can encode at most 2^21 - 1 blocks.
+    let size = ((1 << 21) - 1) * u64::from(fs.superblock().blocksize) + 1;
+    let err = fs
+        .write_into_empty_file_from(ino, size, Unreadable)
+        .unwrap_err();
+    assert!(
+        matches!(err, fs_xfs::Error::UnsupportedFeature(ref why) if why.contains("more than one extent")),
+        "{err}"
+    );
+    assert_eq!(fs.open_ino(ino).unwrap().len(), 0);
 }
