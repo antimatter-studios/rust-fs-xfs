@@ -85,6 +85,8 @@ mod suite {
     mod hardlinks_oracle;
     mod header_declares_every_entry_point;
     mod header_sentinels_match_the_abi;
+    #[cfg(target_os = "linux")]
+    mod held_writer;
     mod image_bytes;
     mod in_place_after_checkpoint;
     mod inode_alloc_oracle;

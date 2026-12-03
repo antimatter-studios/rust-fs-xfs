@@ -76,6 +76,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
 
 pub mod feature_expectations;
+#[cfg(target_os = "linux")]
+pub mod held_writer;
 pub mod image;
 pub mod kill_window;
 pub mod sparse;
