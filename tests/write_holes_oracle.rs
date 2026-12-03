@@ -124,7 +124,7 @@ fn the_kernel_reads_writes_into_holes_and_unwritten_extents() {
     let out = kernel_run(&format!(
         r#"
         img=$(mktemp -u /tmp/oracle-XXXXXX.img)
-        cp {image} "$img"
+        cp --reflink=auto --sparse=always -- {image} "$img"
         m=$(mktemp -d)
         if mount -o loop,nouuid "$img" "$m"; then
             for f in sparse prealloc small leading; do

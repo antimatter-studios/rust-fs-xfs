@@ -90,7 +90,7 @@ fn the_kernel_lists_directories_moved_into_leaf_form_and_back() {
     let out = kernel_run(&format!(
         r#"
         img=$(mktemp -u /tmp/oracle-XXXXXX.img)
-        cp {image} "$img"
+        cp --reflink=auto --sparse=always -- {image} "$img"
         m=$(mktemp -d)
         if mount -o loop,nouuid "$img" "$m"; then
             for d in big shrunk kept; do

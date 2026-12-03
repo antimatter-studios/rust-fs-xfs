@@ -395,7 +395,7 @@ fn exercise(img: &Path, combo: &str, op: &str) -> Outcome {
         img=$(mktemp -u /tmp/feat-XXXXXX.img)
         export PATH=/usr/local/xfsprogs-parent/sbin:$PATH
         [ "$(xfs_repair -V 2>&1)" = "xfs_repair version 6.13.0" ] || exit 1
-        cp {image} "$img"
+        cp --reflink=auto --sparse=always -- {image} "$img"
         m=$(mktemp -d)
 
         # MOUNT, CHECK, AND RETRY IF THE LOG DID NOT GO IN.

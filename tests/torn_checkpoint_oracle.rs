@@ -189,7 +189,7 @@ fn replay(volume: &scratch::Volume, what: &str, tag: &str, probe: &str) -> Strin
     let script = format!(
         r#"
         img=$(mktemp -u /tmp/oracle-XXXXXX.img)
-        cp {image} "$img"
+        cp --reflink=auto --sparse=always -- {image} "$img"
         dmesg -C >/dev/null 2>&1
         m=$(mktemp -d)
         payload={payload_file}

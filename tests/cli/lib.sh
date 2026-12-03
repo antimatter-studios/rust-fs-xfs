@@ -58,7 +58,52 @@ need_fixture() {
 # itself. A clone where the filesystem has them (APFS), holes kept where
 # it does not: the images are 320 MiB and almost all of it is holes.
 copy_image() {
-    cp -c "$1" "$2" 2>/dev/null || cp --sparse=always "$1" "$2" 2>/dev/null || cp "$1" "$2"
+    cp -c "$1" "$2" 2>/dev/null ||
+        cp --reflink=auto --sparse=always -- "$1" "$2" 2>/dev/null ||
+        cp --sparse=always -- "$1" "$2" 2>/dev/null ||
+        cp "$1" "$2"
+}
+
+# copy_embedded_image SOURCE DEST: a private image with a 1 MiB hole in
+# front of it. Linux can clone the source directly into the shifted range.
+copy_embedded_image() {
+    local source="$1" dest="$2" status=0 size
+
+    if [ "$(uname -s)" = Linux ] && command -v python3 >/dev/null; then
+        python3 - "$source" "$dest" <<'PYTHON' || status=$?
+import errno
+import fcntl
+import struct
+import sys
+
+with open(sys.argv[1], "rb") as source, open(sys.argv[2], "wb") as dest:
+    prefix = 1 << 20
+    dest.truncate(prefix)
+    # Linux's struct file_clone_range with a zero length clones through EOF.
+    request = getattr(fcntl, "FICLONERANGE", 0x4020940D)
+    source_range = struct.pack("=qQQQ", source.fileno(), 0, 0, prefix)
+    try:
+        fcntl.ioctl(dest, request, source_range)
+    except OSError as error:
+        if error.errno in (
+            errno.EOPNOTSUPP, errno.ENOTTY, errno.EXDEV,
+            errno.EINVAL, errno.ENOSYS, errno.EPERM,
+        ):
+            sys.exit(2)
+        raise
+PYTHON
+        case "$status" in
+            0) return 0 ;;
+            2) ;;
+            *) return "$status" ;;
+        esac
+    fi
+
+    size="$(wc -c <"$source")" || return
+    # A failed clone may have written bytes where the sparse copy skips zeros.
+    : >"$dest" &&
+        truncate -s "$((1048576 + size))" "$dest" &&
+        dd if="$source" of="$dest" bs=1048576 seek=1 conv=sparse,notrunc status=none
 }
 
 # poke FILE OFFSET: invert the byte at OFFSET, in place.

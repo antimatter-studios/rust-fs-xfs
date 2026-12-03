@@ -224,7 +224,7 @@ fn a_two_level_index_the_driver_builds_is_one_the_kernel_reads_and_edits() {
     let out = kernel_run(&format!(
         r#"
         img=$(mktemp -u /tmp/oracle-XXXXXX.img)
-        cp {image} "$img"
+        cp --reflink=auto --sparse=always -- {image} "$img"
         m=$(mktemp -d)
         if mount -o loop,nouuid "$img" "$m"; then
             {list_d}
@@ -363,7 +363,7 @@ fn a_node_directory_the_kernel_made_over_small_blocks_is_read_and_edited() {
     let out = kernel_run(&format!(
         r#"
         img=$(mktemp -u /tmp/oracle-XXXXXX.img)
-        cp {image} "$img"
+        cp --reflink=auto --sparse=always -- {image} "$img"
         m=$(mktemp -d)
         if mount -o loop,nouuid "$img" "$m"; then
             {list_k}

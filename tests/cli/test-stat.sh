@@ -15,7 +15,7 @@ check "mkdir /d exits 0" test $? -eq 0
 head -c 5000 /dev/urandom >"$SANDBOX/src"
 fs.xfs "$file_img" write /f <"$SANDBOX/src" >/dev/null 2>&1
 check "write /f exits 0" test $? -eq 0
-cp "$img" "$SANDBOX/before.img"
+copy_image "$img" "$SANDBOX/before.img"
 
 shared='["path","inode","type","mode","uid","gid","nlink","size","allocated_bytes","atime","atime_nsec","mtime","mtime_nsec","ctime","ctime_nsec","btime","btime_nsec"]'
 typed='(.path|type)=="string" and (.inode|type)=="number" and (.type|type)=="string"

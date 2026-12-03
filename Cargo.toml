@@ -87,6 +87,10 @@ sha2 = "0.10"
 # never reaches a consumer of this crate.
 saphyr = "0.0.12"
 
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dev-dependencies]
+# Test images can share extents on a filesystem that supports cloning.
+rustix = { version = "=1.1.5", features = ["fs"] }
+
 [profile.release]
 lto = true
 codegen-units = 1

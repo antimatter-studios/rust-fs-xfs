@@ -251,7 +251,7 @@ fn a_dirty_volume_mounts_and_reads_as_the_kernel_reads_it() {
         exec 9<&-
         umount "$m" || umount -l "$m" || echo UMOUNT_FAILED
         rmdir "$m"
-        cp {dirty} {replayed}
+        cp --reflink=auto --sparse=always -- {dirty} {replayed}
         m2=$(mktemp -d)
         if mount -o loop,nouuid {replayed} "$m2"; then
             echo REPLAY_MOUNT_OK

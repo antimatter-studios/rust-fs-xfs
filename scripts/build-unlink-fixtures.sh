@@ -86,7 +86,7 @@ for entry in "${CASES[@]}"; do
     sync
     as_root umount "$m"
 
-    cp --reflink=never "$base-before.img" "$base-after.img"
+    cp --reflink=auto --sparse=always -- "$base-before.img" "$base-after.img"
     as_root mount -o loop "$base-after.img" "$m"
     as_root rm -f "$m/victim"
     sync
