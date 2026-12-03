@@ -826,17 +826,69 @@ pub mod scratch {
         }
     }
 
-    /// Copy `source` to `dest`, leaving holes where it has them (#454).
-    ///
-    /// Not `std::fs::copy`: where it cannot share extents it writes every
-    /// zero, and a fixture is 400 MiB of image around a few MiB of
-    /// metadata. Over the guest's 9p share that cost 28 seconds a copy.
+    /// Make a private image copy, sharing extents where possible and
+    /// writing only nonzero pieces otherwise.
     pub fn sparse_copy(source: &Path, dest: &Path) -> std::io::Result<()> {
-        let from = std::fs::File::open(source)?;
-        let len = from.metadata()?.len();
+        copy_image_from(&std::fs::File::open(source)?, dest)
+    }
+
+    fn copy_image_from(mut from: &std::fs::File, dest: &Path) -> std::io::Result<()> {
+        use std::io::Seek as _;
+
+        let metadata = from.metadata()?;
+        #[cfg(target_os = "macos")]
+        if clone_completed(rustix::fs::fclonefileat(
+            from,
+            rustix::fs::CWD,
+            dest,
+            rustix::fs::CloneFlags::NOOWNERCOPY,
+        ))? {
+            use std::os::unix::fs::PermissionsExt as _;
+
+            let mut permissions = metadata.permissions();
+            if permissions.mode() & 0o200 == 0 {
+                permissions.set_mode(permissions.mode() | 0o200);
+                std::fs::set_permissions(dest, permissions)?;
+            }
+            return Ok(());
+        }
+        let len = metadata.len();
         let mut to = std::fs::File::create(dest)?;
+        #[cfg(all(
+            target_os = "linux",
+            not(any(target_arch = "sparc", target_arch = "sparc64"))
+        ))]
+        {
+            if clone_completed(rustix::fs::ioctl_ficlone(&to, from))? {
+                return Ok(());
+            }
+            // A failed clone may have copied part of the image. Clear it
+            // before skipping writes for zero pieces.
+            to.set_len(0)?;
+        }
         to.set_len(len)?;
+        from.rewind()?;
         copy_sparsely(from, len, &mut to)
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn clone_completed(result: rustix::io::Result<()>) -> std::io::Result<bool> {
+        use rustix::io::Errno;
+
+        match result {
+            Ok(()) => Ok(true),
+            Err(
+                Errno::OPNOTSUPP
+                | Errno::NOTTY
+                | Errno::XDEV
+                | Errno::INVAL
+                | Errno::NOSYS
+                | Errno::PERM,
+            ) => Ok(false),
+            #[cfg(target_os = "macos")]
+            Err(Errno::EXIST | Errno::NOTSUP) => Ok(false),
+            Err(error) => Err(error.into()),
+        }
     }
 
     /// The `len` bytes of `from` into `to`, which already reads as zeros

@@ -77,7 +77,7 @@ fn grow_and_check(img: &str, mkfs_options: &str) {
     let out = kernel_run(&format!(
         r#"
         img=$(mktemp -u /tmp/oracle-XXXXXX.img)
-        cp {image} "$img"
+        cp --reflink=auto --sparse=always -- {image} "$img"
         m=$(mktemp -d)
         if mount -o loop,nouuid "$img" "$m"; then
             echo "FILES $(find "$m" -type f | wc -l)"

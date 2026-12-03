@@ -130,7 +130,7 @@ for entry in "${CASES[@]}"; do
     # is a cache of what is in memory, and the tests read the image.
     as_root umount "$m"
 
-    cp --reflink=never "$before" "$final"
+    cp --reflink=auto --sparse=always -- "$before" "$final"
     as_root mount -o loop "$final" "$m"
     # The entry that tips it over.
     as_root touch "$m/d/f$last"

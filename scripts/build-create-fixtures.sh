@@ -116,7 +116,7 @@ for entry in "${CASES[@]}"; do
     # image rather than the mount.
     as_root umount "$m"
 
-    cp --reflink=never "$base-before.img" "$base-after.img"
+    cp --reflink=auto --sparse=always -- "$base-before.img" "$base-after.img"
     as_root mount -o loop "$base-after.img" "$m"
     as_root touch "$m/victim"
     sync
