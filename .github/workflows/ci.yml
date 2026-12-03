@@ -248,7 +248,7 @@ jobs:
           toolchain: 1.95.0
           components: rustfmt, clippy
       - name: Cache cargo
-        uses: actions/cache@v4
+        uses: ./.github/actions/cargo-cache
         with:
           path: |
             ~/.cargo/registry
@@ -449,7 +449,7 @@ jobs:
           toolchain: 1.95.0
           components: rustfmt, clippy
       - name: Cache cargo
-        uses: actions/cache@v4
+        uses: ./.github/actions/cargo-cache
         with:
           path: |
             ~/.cargo/registry
@@ -575,7 +575,7 @@ jobs:
         with:
           toolchain: 1.95.0
       - name: Cache cargo
-        uses: actions/cache@v4
+        uses: ./.github/actions/cargo-cache
         with:
           path: |
             ~/.cargo/registry
@@ -654,7 +654,7 @@ jobs:
           toolchain: 1.95.0
           components: rustfmt, clippy
       - name: Cache cargo
-        uses: actions/cache@v4
+        uses: ./.github/actions/cargo-cache
         with:
           path: |
             ~/.cargo/registry
@@ -735,7 +735,7 @@ jobs:
           components: rustfmt, clippy
           targets: aarch64-apple-darwin
       - name: Cache cargo
-        uses: actions/cache@v4
+        uses: ./.github/actions/cargo-cache
         with:
           path: |
             ~/.cargo/registry
@@ -898,7 +898,7 @@ jobs:
         with:
           toolchain: 1.95.0
       - name: Cache cargo
-        uses: actions/cache@v4
+        uses: ./.github/actions/cargo-cache
         with:
           path: |
             ~/.cargo/registry
