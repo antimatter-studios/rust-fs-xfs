@@ -1026,6 +1026,24 @@ pub mod scratch {
             )
         }
 
+        /// Prepare a separate replay on the guest disk, with cleanup when
+        /// the grading shell exits. A local victim shares unchanged extents.
+        pub fn guest_replay_script(&self) -> String {
+            let image = super::guest_quote(&self.guest());
+            let template = if is_guest_replay_image(&self.path) {
+                let path = self.path.with_file_name("replay-XXXXXX.img");
+                super::guest_quote(path.to_str().unwrap())
+            } else {
+                "/tmp/replay-XXXXXX.img".to_string()
+            };
+            format!(
+                r#"img=$(mktemp -- {template})
+                trap 'rm -f -- "$img"' EXIT
+                cp --reflink=always -- {image} "$img" 2>/dev/null ||
+                    cp --reflink=never --sparse=always -- {image} "$img""#
+            )
+        }
+
         /// Keep it, and say where. For a failure worth looking at
         /// afterwards: the drop below would otherwise take the evidence
         /// with it.
