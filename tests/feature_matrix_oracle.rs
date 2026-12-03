@@ -397,14 +397,16 @@ fn exercise(img: &Path, combo: &str, op: &str) -> Outcome {
         let image = common::guest_quote(&scratch::guest_path(img));
         format!(
             r#"img=$(mktemp /tmp/feat-XXXXXX.img) || exit 1
-            trap 'rm -f -- "$img"' EXIT
+            staged_image=$img
             cp --reflink=auto --sparse=always -- {image} "$img" || exit 1"#
         )
     };
+    let cleanup = scratch::REPLAY_CLEANUP;
     let script = format!(
         r#"
         export PATH=/usr/local/xfsprogs-parent/sbin:$PATH
         [ "$(xfs_repair -V 2>&1)" = "xfs_repair version 6.13.0" ] || exit 1
+        {cleanup}
         {prepare}
         m=$(mktemp -d)
 
@@ -436,7 +438,6 @@ fn exercise(img: &Path, combo: &str, op: &str) -> Outcome {
                 *) break ;;
             esac
         done
-        rmdir "$m" 2>/dev/null
         [ "$mounted" -gt 0 ] || {{ echo "MOUNT_FAILED"; dmesg | tail -8; }}
         echo "REPAIR_BEGIN"
         echo "$out"

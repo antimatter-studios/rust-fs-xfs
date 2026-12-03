@@ -500,22 +500,24 @@ impl Oracle {
         out
     }
 
-    /// Everything a tool touches is inside this repository, because that
-    /// is the tree the guest has. Caught here, where the rule can be
-    /// explained, rather than in the guest as a missing file.
+    /// A native caller must pass paths the guest can see through the
+    /// repository mount. The in-guest suite also owns a local scratch disk.
     #[track_caller]
     fn check_path(&self, argument: &str) {
-        if !argument.starts_with('/') || !Path::new(argument).exists() {
+        let path = Path::new(argument);
+        if !path.is_absolute() || !path.exists() {
             return;
         }
         let repo = repo();
+        let in_replay_scratch = scratch::guest_replay_root()
+            .filter(|root| path.starts_with(root))
+            .and_then(|root| Some((root.canonicalize().ok()?, path.canonicalize().ok()?)))
+            .is_some_and(|(root, path)| path.starts_with(root));
         assert!(
-            Path::new(argument).starts_with(&repo),
-            "`{}` was given {argument}, which is outside {}. The oracle tools run in \
-             the harness VM, which sees this repository and nothing else of the host, \
-             so a path outside it does not exist there. Put scratch files under the \
-             directory scripts/with-test-temp.sh selects, which is inside the \
-             repository for exactly this reason.",
+            path.starts_with(&repo) || in_replay_scratch,
+            "`{}` was given {argument}, which is outside {}. Oracle files must be in the \
+             repository or, for a test running inside the harness guest, in its configured \
+             replay scratch directory.",
             self.tool,
             repo.display()
         );
@@ -812,6 +814,25 @@ pub mod scratch {
         guest_replay_root().is_some_and(|root| path.starts_with(root))
     }
 
+    /// Shell cleanup for an optional loop mount and a staged image. Install
+    /// before making either so probes can fail under errexit.
+    pub const REPLAY_CLEANUP: &str = r#"
+        m=
+        staged_image=
+        cleanup_replay() {
+            if [ -n "$m" ]; then
+                if mountpoint -q "$m"; then
+                    umount "$m" || { sleep 2; umount "$m" || return 1; }
+                fi
+                rmdir "$m"
+            fi
+            if [ -n "$staged_image" ]; then
+                rm -f -- "$staged_image"
+            fi
+        }
+        trap cleanup_replay EXIT
+    "#;
+
     /// Where a path under the fixture directory is inside the guest,
     /// which mounts that directory at `/share`.
     ///
@@ -1037,8 +1058,9 @@ pub mod scratch {
                 "/tmp/replay-XXXXXX.img".to_string()
             };
             format!(
-                r#"img=$(mktemp -- {template})
-                trap 'rm -f -- "$img"' EXIT
+                r#"{REPLAY_CLEANUP}
+                img=$(mktemp -- {template})
+                staged_image=$img
                 cp --reflink=always -- {image} "$img" 2>/dev/null ||
                     cp --reflink=never --sparse=always -- {image} "$img""#
             )

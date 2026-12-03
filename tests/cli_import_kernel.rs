@@ -67,7 +67,7 @@ fn replay_workspace(image: &str) -> String {
         r#"
         {settle}
         work=$({workspace}) || exit 1
-        trap 'mountpoint -q "$work/m" && umount "$work/m"; rm -rf "$work"' EXIT
+        trap 'if mountpoint -q "$work/m"; then umount "$work/m" || exit 1; fi; rm -rf "$work"' EXIT
         cp --reflink=always -- {image_arg} "$work/image" 2>/dev/null ||
             cp --reflink=never --sparse=always -- {image_arg} "$work/image" || exit 1
         mkdir "$work/m" || exit 1
