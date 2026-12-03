@@ -41,7 +41,7 @@ check "prepare a v5 image ($(cat "$SANDBOX/err"))" test "$status" -eq 0
 head -c 262147 /dev/urandom >"$SANDBOX/input"
 head -c 262147 "$SANDBOX/input" | fs.xfs "$img" write /file >"$SANDBOX/out" 2>"$SANDBOX/err"
 jq_check "create writes across buffer boundaries" '.result == "created" and .bytes == 262147' "$SANDBOX/out"
-check "all bytes are published" cmp -s "$SANDBOX/input" <(fs.xfs "$img" read /file)
+check "all created bytes read back" cmp -s "$SANDBOX/input" <(fs.xfs "$img" read /file)
 check "the created file occupies one extent" test "$(fs.xfs "$img" stat /file | jq -r '.xfs.nextents')" = 1
 
 fs.xfs "$img" write /empty </dev/null >"$SANDBOX/out" 2>"$SANDBOX/err"
@@ -76,12 +76,12 @@ check "empty write --at leaves the image byte-identical" cmp -s "$img" "$SANDBOX
 head -c 335544320 /dev/zero | fs.xfs "$img" write /no-room >"$SANDBOX/out" 2>"$SANDBOX/err"
 jq_check "a full-volume write is refused" '.code == 1 and (.error | contains("no space left"))' "$SANDBOX/err"
 fs.xfs "$img" ls / >"$SANDBOX/ls" 2>"$SANDBOX/err"
-jq_check "a refused write leaves neither its destination nor a staged name" \
+jq_check "a refused write leaves the directory entries as they were" \
     'map(.name) | sort == ["empty", "file"]' "$SANDBOX/ls"
 check "the log is clean after the refusal" test "$(fs.xfs "$img" get dirty --text)" = false
 
 # Eight 31-byte names leave room for a one-byte entry in the short-form
-# directory. The staging name must fit without allocating a directory block.
+# directory without allocating a directory block.
 short="$SANDBOX/short-form"
 mkfs.xfs --size 335544320 "$short" >"$SANDBOX/out" 2>"$SANDBOX/err"
 check "prepare short-form directory image" test $? -eq 0
@@ -93,10 +93,10 @@ fs.xfs "$short" stat / >"$SANDBOX/out" 2>"$SANDBOX/err"
 jq_check "the first eight names occupy the inline directory" \
     '.xfs.format == "local" and .size == 318' "$SANDBOX/out"
 printf x | fs.xfs "$short" write /x >"$SANDBOX/out" 2>"$SANDBOX/err"
-jq_check "publish the one-byte file" '.result == "created" and .bytes == 1' "$SANDBOX/out"
-check "the published file reads back" test "$(fs.xfs "$short" read /x)" = x
+jq_check "create the one-byte file" '.result == "created" and .bytes == 1' "$SANDBOX/out"
+check "the one-byte file reads back" test "$(fs.xfs "$short" read /x)" = x
 fs.xfs "$short" stat / >"$SANDBOX/out" 2>"$SANDBOX/err"
-jq_check "publishing /x keeps the directory inline" \
+jq_check "creating /x keeps the directory inline" \
     '.xfs.format == "local" and .size == 327' "$SANDBOX/out"
 
 printf -v too_long '%0256d' 0

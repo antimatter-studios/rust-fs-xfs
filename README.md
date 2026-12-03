@@ -310,12 +310,10 @@ The spool needs host disk space for the payload. A read error on stdin, a spool
 failure, or an interruption before EOF leaves the image untouched. A pipe
 reports EOF even when its producer exits unsuccessfully, so the command can
 write the bytes that reached it. Once the in-place overwrite starts, an
-interruption or I/O error can leave a mixture of old and new bytes. A new
-nonempty file is published under its requested name after its data is complete.
-An interruption or journal I/O failure can leave a staging entry beside the
-destination. Its name has the same byte length as the requested name and uses
-tilde bytes where possible. After log replay, remove the staging entry with
-`rm` if it is still present.
+interruption or I/O error can leave a mixture of old and new bytes. The command
+creates a new file under its requested name before logging its contents. An
+interruption between those operations can leave an empty file at that name.
+The volume may need log replay after an interruption or journal I/O failure.
 
 `--offset BYTES` says where the filesystem starts, for a partition inside a whole-disk
 image. Metadata is JSON on stdout by default, `--text` for people. A failure is

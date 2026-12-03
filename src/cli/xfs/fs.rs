@@ -257,8 +257,8 @@ fn command() -> Cmd {
                      A stdin read error or interruption during spooling leaves the image untouched. \
                      A pipe reports EOF even if its producer exits unsuccessfully. After EOF, \
                      an interrupted in-place overwrite can leave a mixture of old and new bytes. \
-                     A new file appears under PATH only after its data is complete. An interruption \
-                     or journal I/O failure can leave a staging entry as long as the final name.\n\n\
+                     A new file is created under PATH before its contents are logged. An interruption \
+                     between those operations can leave an empty file. The volume may need log replay.\n\n\
                      --at writes stdin into an existing regular file starting at that \
                      byte, and nothing else of it changes: not its size, not its blocks. \
                      Writing past the end or into a hole or an unwritten extent is \
@@ -1278,8 +1278,8 @@ fn spool_input(mut input: impl Read) -> Result<(std::fs::File, u64), CliError> {
     Ok((spool, size))
 }
 
-/// Replace a file of the same size in place, fill an empty inode in one
-/// journalled operation, or publish a complete new file by renaming it.
+/// Spool the input first, then create and fill a new file, fill an empty
+/// inode, or replace a file of the same size in place.
 fn write(target: &OsString, offset: u64, path: &[u8]) -> Result<Outcome, CliError> {
     let (parent_path, name) = split_path(path)?;
     let (data, want) = spool_input(io::stdin().lock())?;
@@ -1300,12 +1300,28 @@ fn write(target: &OsString, offset: u64, path: &[u8]) -> Result<Outcome, CliErro
 
     let how = match existing {
         None => {
-            if want == 0 {
-                fs.create_file(parent_ino, name, FILE_MODE)
-                    .map_err(|e| write_error(path, e))?;
-                release_clean(fs, path)?;
-            } else {
-                write_new_file(fs, parent_ino, name, path, want, data)?;
+            fs.single_extent_write_blocks(want)
+                .map_err(|e| write_error(path, e))?;
+            let (ino, _) = fs
+                .create_file(parent_ino, name, FILE_MODE)
+                .map_err(|e| write_error(path, e))?;
+            if want != 0 {
+                if let Err(e) = fs.write_into_empty_file_from(ino, want, data) {
+                    let refused = write_error(path, e);
+                    if let Err(undo) = fs.unlink_file(parent_ino, name) {
+                        return Err(CliError::failed(format!(
+                            "{} (and removing the file it had created failed too: {undo})",
+                            refused.message
+                        )));
+                    }
+                    return Err(match release_clean(fs, path) {
+                        Ok(()) => refused,
+                        Err(release) => CliError::failed(format!(
+                            "{} (and then {})",
+                            refused.message, release.message
+                        )),
+                    });
+                }
             }
             "created"
         }
@@ -1326,7 +1342,6 @@ fn write(target: &OsString, offset: u64, path: &[u8]) -> Result<Outcome, CliErro
             } else if size == 0 {
                 fs.write_into_empty_file_from(file.inode().ino, want, data)
                     .map_err(|e| write_error(path, e))?;
-                release_clean(fs, path)?;
                 "filled"
             } else if want > size {
                 // The driver's own refusal is the answer: it names why a
@@ -1350,6 +1365,9 @@ fn write(target: &OsString, offset: u64, path: &[u8]) -> Result<Outcome, CliErro
         }
     };
     let journalled = how != "overwritten";
+    if journalled {
+        release_clean(fs, path)?;
+    }
     let report = Json::object([
         ("path", Json::from(show(path))),
         ("bytes", Json::from(want)),
@@ -1359,93 +1377,6 @@ fn write(target: &OsString, offset: u64, path: &[u8]) -> Result<Outcome, CliErro
     ]);
     let text = format!("{how} {} ({want} bytes)", show(path));
     Ok(Outcome::report(report).with_text(text))
-}
-
-/// Keep the final name absent until its data has been written and logged.
-fn write_new_file(
-    fs: Filesystem,
-    parent: u64,
-    name: &[u8],
-    path: &[u8],
-    len: u64,
-    data: std::fs::File,
-) -> Result<(), CliError> {
-    if name.len() > 255 || name.contains(&0) {
-        return Err(write_error(
-            path,
-            fs_xfs::Error::UnsupportedFeature(format!(
-                "{:?} is not a name a directory entry can hold",
-                String::from_utf8_lossy(name)
-            )),
-        ));
-    }
-    let (stage, ino) = create_write_stage(&fs, parent, name, path)?;
-    let result = fs
-        .write_into_empty_file_from(ino, len, data)
-        .and_then(|_| fs.rename_in_directory(parent, &stage, name));
-    if let Err(e) = result {
-        let refused = write_error(path, e);
-        if let Err(undo) = fs.unlink_file(parent, &stage) {
-            return Err(CliError::failed(format!(
-                "{} (and removing staged file {} failed: {undo})",
-                refused.message,
-                show(&stage)
-            )));
-        }
-        return Err(match release_clean(fs, path) {
-            Ok(()) => refused,
-            Err(release) => CliError::failed(format!(
-                "{} (and then {})",
-                refused.message, release.message
-            )),
-        });
-    }
-    release_clean(fs, path)
-}
-
-/// Use a name the same byte length as the destination, so creating the
-/// stage needs only the space the final directory entry would have used.
-fn create_write_stage(
-    fs: &Filesystem,
-    parent: u64,
-    name: &[u8],
-    path: &[u8],
-) -> Result<(Vec<u8>, u64), CliError> {
-    // Prefer printable names, then try the rest of the valid bytes if
-    // short names are crowded.
-    let alphabet: Vec<_> = std::iter::once(b'~')
-        .chain(b'!'..b'~')
-        .chain(1..=b' ')
-        .chain(127..=255)
-        .filter(|&b| b != b'/')
-        .collect();
-    let mut stage = vec![b'~'; name.len()];
-    for attempt in 0..=u64::MAX {
-        let mut digits = attempt;
-        for byte in stage.iter_mut().rev() {
-            *byte = alphabet[(digits % alphabet.len() as u64) as usize];
-            digits /= alphabet.len() as u64;
-            if digits == 0 {
-                break;
-            }
-        }
-        if digits != 0 {
-            break;
-        }
-        if stage == name || stage == b"." || stage == b".." {
-            continue;
-        }
-        match fs.create_file(parent, &stage, FILE_MODE) {
-            Ok((ino, _)) => return Ok((stage, ino)),
-            Err(fs_xfs::Error::AlreadyExists) => {}
-            Err(e) => return Err(write_error(path, e)),
-        }
-    }
-    Err(CliError::refused_by_state(format!(
-        "{}: no free staging name of {} bytes",
-        show(path),
-        name.len()
-    )))
 }
 
 /// Write everything on stdin into the existing regular file at `path`,

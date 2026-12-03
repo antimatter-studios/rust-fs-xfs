@@ -118,6 +118,20 @@ fn filled_core(raw: &[u8], size: u64, blocks: u64) -> Vec<u8> {
 }
 
 impl Filesystem {
+    /// Return the block count for a single-extent write of `size` bytes.
+    ///
+    /// An unencodable length is refused before the caller creates a file
+    /// or allocates its data blocks. Free space is checked when writing.
+    pub fn single_extent_write_blocks(&self, size: u64) -> Result<u32> {
+        let blocks = size.div_ceil(u64::from(self.sb.blocksize));
+        if blocks > BLOCKCOUNT_MAX {
+            return Err(Error::UnsupportedFeature(format!(
+                "{size} bytes needs {blocks} blocks, more than one extent can hold"
+            )));
+        }
+        Ok(blocks as u32)
+    }
+
     /// Give an empty file `data` as its contents, writing the blocks and
     /// logging the change.
     ///
@@ -176,13 +190,8 @@ impl Filesystem {
         }
 
         let blocksize = u64::from(self.sb.blocksize);
-        let blocks = size.div_ceil(blocksize);
-        if blocks > BLOCKCOUNT_MAX {
-            return Err(Error::UnsupportedFeature(format!(
-                "{size} bytes needs {blocks} blocks, more than one extent can hold"
-            )));
-        }
-        let want = blocks as u32;
+        let want = self.single_extent_write_blocks(size)?;
+        let blocks = u64::from(want);
 
         // The inode's own group, for locality. Any group would produce a
         // filesystem the kernel accepts; this one keeps the file near
