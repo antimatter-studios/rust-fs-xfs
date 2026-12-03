@@ -90,13 +90,22 @@ impl Filesystem {
         mut source: impl std::io::Read,
     ) -> Result<()> {
         let mut buf = vec![0; 64 * 1024];
+        let mut completed = 0;
         self.write_at_with(inode, raw, offset, len, |device, mut at, mut left| {
             while left != 0 {
                 let n = left.min(buf.len() as u64) as usize;
-                source
-                    .read_exact(&mut buf[..n])
-                    .map_err(|e| Error::Io(format!("read write source: {e}")))?;
+                source.read_exact(&mut buf[..n]).map_err(|e| {
+                    if completed == 0 {
+                        Error::Io(format!("read write source: {e}"))
+                    } else {
+                        Error::Io(format!(
+                            "partial overwrite: wrote {completed} of {len} bytes before \
+                             reading the write source failed: {e}"
+                        ))
+                    }
+                })?;
                 device.write_at(at, &buf[..n])?;
+                completed += n as u64;
                 at += n as u64;
                 left -= n as u64;
             }

@@ -335,10 +335,12 @@ dependencies = [
  "clap",
  "crc32c",
  "rust-fs-core",
+ "rustix",
  "saphyr",
  "serde",
  "sha2",
  "tempfile",
+ "windows-sys",
 ]
 
 [[package]]

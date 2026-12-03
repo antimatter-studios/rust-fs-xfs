@@ -305,15 +305,24 @@ fs.xfs --offset 1048576 whole-disk.img info
 | `set label <value>` | writes the label (at most 12 bytes) into the superblock of every allocation group; a volume whose log is not clean is refused |
 | `resize <size>` | answers `not implemented` (exit 3): the library has no resize |
 
-Both write forms spool stdin to a host temporary file using bounded buffers.
-The spool needs host disk space for the payload. A read error on stdin, a spool
-failure, or an interruption before EOF leaves the image untouched. A pipe
-reports EOF even when its producer exits unsuccessfully, so the command can
-write the bytes that reached it. Once the in-place overwrite starts, an
-interruption or I/O error can leave a mixture of old and new bytes. The command
-creates a new file under its requested name before logging its contents. An
-interruption between those operations can leave an empty file at that name.
-The volume may need log replay after an interruption or journal I/O failure.
+Both write forms spool stdin to a host temporary file using bounded buffers
+and sync it before opening the image. The spool needs host disk space for
+the payload. An interruption before EOF, a stdin read error, or a spool write
+or sync error leaves the image untouched. A pipe reports EOF even when its
+producer exits unsuccessfully, so the command can write the bytes that reached
+it.
+
+If an image file and its spool share a host filesystem, an in-place overwrite
+is refused before writing unless available host space covers the whole range
+plus 1 MiB. This check is a snapshot of available space. Once overwriting
+starts, an interruption or I/O error can leave a mixture of old and new bytes.
+A spool read error after writing begins reports a partial overwrite and how
+many bytes were written.
+
+The command creates a new file under its requested name before logging its
+contents. An interruption between those operations can leave an empty file at
+that name. The volume may need log replay after an interruption or journal
+I/O failure.
 
 `--offset BYTES` says where the filesystem starts, for a partition inside a whole-disk
 image. Metadata is JSON on stdout by default, `--text` for people. A failure is

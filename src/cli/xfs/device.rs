@@ -2,6 +2,8 @@
 //! optionally `--offset` bytes in (a partition inside a whole-disk image).
 
 use std::ffi::OsString;
+use std::fs::File;
+use std::io;
 use std::sync::Arc;
 
 use fs_core::cli::CliError;
@@ -68,6 +70,81 @@ pub fn mount_rw(target: &OsString, offset: u64) -> Result<Filesystem, CliError> 
         }
         other => not_readable(&name, other),
     })
+}
+
+/// Space available to the caller when a regular image and its spool share
+/// a host filesystem. Raw devices and images on a different volume need no
+/// allowance for the spool's allocation.
+#[cfg(unix)]
+pub(super) fn available_shared_host_space(
+    target: &OsString,
+    spool: &File,
+) -> io::Result<Option<u64>> {
+    use std::os::unix::fs::MetadataExt;
+
+    let image = File::open(target.to_string_lossy().as_ref())?;
+    let metadata = image.metadata()?;
+    if !metadata.is_file() || metadata.dev() != spool.metadata()?.dev() {
+        return Ok(None);
+    }
+    let space = rustix::fs::fstatvfs(&image)?;
+    Ok(Some(space.f_bavail.saturating_mul(space.f_frsize)))
+}
+
+#[cfg(windows)]
+pub(super) fn available_shared_host_space(
+    target: &OsString,
+    spool: &File,
+) -> io::Result<Option<u64>> {
+    use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::io::AsRawHandle;
+    use std::ptr::null_mut;
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetDiskFreeSpaceExW, GetVolumeInformationByHandleW,
+    };
+
+    fn volume_serial(file: &File) -> io::Result<u32> {
+        let mut serial = 0;
+        // SAFETY: the handle is live and serial is the only requested output.
+        let ok = unsafe {
+            GetVolumeInformationByHandleW(
+                file.as_raw_handle(),
+                null_mut(),
+                0,
+                &mut serial,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                0,
+            )
+        };
+        if ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(serial)
+    }
+
+    let target = target.to_string_lossy();
+    let image = File::open(target.as_ref())?;
+    if !image.metadata()?.is_file() || volume_serial(&image)? != volume_serial(spool)? {
+        return Ok(None);
+    }
+    let resolved = std::fs::canonicalize(target.as_ref())?;
+    let directory = resolved.parent().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "image path has no parent directory",
+        )
+    })?;
+    let directory: Vec<u16> = directory.as_os_str().encode_wide().chain(Some(0)).collect();
+    let mut available = 0;
+    // SAFETY: directory is NUL-terminated and available points to a u64.
+    let ok =
+        unsafe { GetDiskFreeSpaceExW(directory.as_ptr(), &mut available, null_mut(), null_mut()) };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(Some(available))
 }
 
 /// Why a volume whose log holds records is not written to, for a verb

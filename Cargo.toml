@@ -49,7 +49,7 @@ required-features = ["cli"]
 # dispatch, --version, doctor, the output contract, man pages and
 # completions -- is rust-fs-core's `cli` feature, turned on only here, so
 # the static library gains nothing. clap is MIT/Apache-2.0.
-cli = ["dep:clap", "dep:tempfile", "rust-fs-core/cli"]
+cli = ["dep:clap", "dep:rustix", "dep:tempfile", "dep:windows-sys", "rust-fs-core/cli"]
 
 [dependencies]
 # CRC32C (Castagnoli) protects every v5 metadata block. Apache-2.0.
@@ -72,6 +72,13 @@ clap = { version = "4.5", optional = true, default-features = false, features = 
 
 # Anonymous host spool for CLI writes. MIT OR Apache-2.0.
 tempfile = { version = "3.27", optional = true }
+
+# Host filesystem identity and free space for spooled overwrites.
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1", optional = true, features = ["fs"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", optional = true, features = ["Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
 # Test-only. The write oracle compares a whole file against the hash the

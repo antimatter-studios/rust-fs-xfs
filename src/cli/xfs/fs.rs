@@ -253,8 +253,9 @@ fn command() -> Cmd {
                      overwritten in place. Anything else -- appending, shortening, a v4 \
                      volume, a file too large for one free run -- is refused with the \
                      reason (exit 3). An out-of-space volume fails with exit 1.\n\n\
-                     Both forms spool stdin to a host temporary file before opening the image. \
-                     A stdin read error or interruption during spooling leaves the image untouched. \
+                     Both forms spool stdin to a host temporary file and sync it before opening the image. \
+                     A stdin read error, spool write or sync error, or interruption during spooling \
+                     leaves the image untouched. \
                      A pipe reports EOF even if its producer exits unsuccessfully. After EOF, \
                      an interrupted in-place overwrite can leave a mixture of old and new bytes. \
                      A new file is created under PATH before its contents are logged. An interruption \
@@ -1256,7 +1257,14 @@ fn open_spool() -> Result<std::fs::File, CliError> {
 }
 
 /// Capture stdin to EOF before opening the volume.
-fn spool_input(mut input: impl Read) -> Result<(std::fs::File, u64), CliError> {
+fn spool_input(input: impl Read) -> Result<(std::fs::File, u64), CliError> {
+    spool_input_with_sync(input, std::fs::File::sync_data)
+}
+
+fn spool_input_with_sync(
+    mut input: impl Read,
+    sync: impl FnOnce(&std::fs::File) -> io::Result<()>,
+) -> Result<(std::fs::File, u64), CliError> {
     let mut spool = open_spool()?;
     let mut buffer = vec![0; 64 * 1024];
     let mut size = 0;
@@ -1272,10 +1280,38 @@ fn spool_input(mut input: impl Read) -> Result<(std::fs::File, u64), CliError> {
             .map_err(|e| CliError::failed(format!("write stdin spool: {e}")))?;
         size += n as u64;
     }
+    sync(&spool).map_err(|e| CliError::failed(format!("sync stdin spool: {e}")))?;
     spool
         .rewind()
         .map_err(|e| CliError::failed(format!("rewind stdin spool: {e}")))?;
     Ok((spool, size))
+}
+
+fn overwrite_from_spool(
+    fs: &Filesystem,
+    file: &File<'_>,
+    path: &[u8],
+    offset: u64,
+    len: u64,
+    data: std::fs::File,
+    available_space: impl FnOnce(&std::fs::File) -> io::Result<Option<u64>>,
+) -> Result<(), CliError> {
+    const HOST_SPACE_MARGIN: u64 = 1024 * 1024;
+    let available = available_space(&data)
+        .map_err(|e| CliError::failed(format!("{}: check host free space: {e}", show(path))))?;
+    if let Some(available) = available {
+        let needed = len.saturating_add(HOST_SPACE_MARGIN);
+        if available < needed {
+            return Err(CliError::failed(format!(
+                "{}: stdin spool and image share the same host filesystem, which has \
+                 {available} bytes available. Overwriting {len} bytes needs {needed} bytes \
+                 available, including a 1 MiB margin",
+                show(path)
+            )));
+        }
+    }
+    fs.write_at_from(file.inode(), file.raw(), offset, len, data)
+        .map_err(|e| write_error(path, e))
 }
 
 /// Spool the input first, then create and fill a new file, fill an empty
@@ -1335,8 +1371,9 @@ fn write(target: &OsString, offset: u64, path: &[u8]) -> Result<Outcome, CliErro
             let size = file.len();
             if want == size {
                 if want != 0 {
-                    fs.write_at_from(file.inode(), file.raw(), 0, want, data)
-                        .map_err(|e| write_error(path, e))?;
+                    overwrite_from_spool(&fs, &file, path, 0, want, data, |spool| {
+                        super::device::available_shared_host_space(target, spool)
+                    })?;
                 }
                 "overwritten"
             } else if size == 0 {
@@ -1406,8 +1443,9 @@ fn write_at(target: &OsString, offset: u64, path: &[u8], at: u64) -> Result<Outc
     if len != 0 {
         let fs = super::device::mount_rw(target, offset)?;
         let file = fs.open_ino(ino).map_err(|e| xfs_error(path, e))?;
-        fs.write_at_from(file.inode(), file.raw(), at, len, data)
-            .map_err(|e| write_error(path, e))?;
+        overwrite_from_spool(&fs, &file, path, at, len, data, |spool| {
+            super::device::available_shared_host_space(target, spool)
+        })?;
     }
     let mut fields = named(path);
     fields.extend([
@@ -2274,6 +2312,72 @@ mod tests {
         let err = spool_input(input).unwrap_err();
         assert_eq!(calls, 3);
         assert!(err.message.contains("read stdin: broken source"));
+    }
+
+    #[test]
+    fn stdin_spool_reports_deferred_write_errors() {
+        let payload = b"pending input";
+        let result = spool_input_with_sync(&payload[..], |file| {
+            assert_eq!(file.metadata()?.len(), payload.len() as u64);
+            Err(io::Error::other("deferred spool failure"))
+        });
+        let error = result.unwrap_err();
+        assert!(error
+            .message
+            .contains("sync stdin spool: deferred spool failure"));
+    }
+
+    fn image_for_overwrite() -> (tempfile::NamedTempFile, Filesystem) {
+        use fs_core::FileDevice;
+
+        let image = tempfile::NamedTempFile::new().unwrap();
+        image
+            .as_file()
+            .set_len(fs_xfs::mkfs::MIN_DEVICE_BYTES)
+            .unwrap();
+        let device = Arc::new(FileDevice::open_rw(image.path()).unwrap());
+        fs_xfs::mkfs::format(device.as_ref(), &fs_xfs::mkfs::Options::default()).unwrap();
+        let fs = Filesystem::mount_rw(device.clone()).unwrap();
+        let (ino, _) = fs
+            .create_file(fs.superblock().rootino, b"file", FILE_MODE)
+            .unwrap();
+        fs.write_into_empty_file(ino, &vec![0x11; 64 * 1024 + 1])
+            .unwrap();
+        fs.unmount().unwrap();
+        (image, Filesystem::mount_rw(device).unwrap())
+    }
+
+    #[test]
+    fn an_overwrite_without_host_space_leaves_the_old_bytes() {
+        let (_image, fs) = image_for_overwrite();
+        let file = fs.open("/file").unwrap();
+        let before = file.read_all().unwrap();
+        let (spool, len) = spool_input(io::repeat(0x22).take(file.len())).unwrap();
+        let result = overwrite_from_spool(&fs, &file, b"/file", 0, len, spool, |_| Ok(Some(len)));
+        assert!(
+            file.read_all().unwrap() == before,
+            "the image was written before the space check"
+        );
+        let error = result.unwrap_err();
+        assert!(error.message.contains("same host filesystem"));
+    }
+
+    #[test]
+    fn a_source_error_after_progress_reports_a_partial_overwrite() {
+        let (_image, fs) = image_for_overwrite();
+        let file = fs.open("/file").unwrap();
+        let broken = ReadFn(|_: &mut [u8]| Err(io::Error::other("unreadable spool")));
+        let source = io::repeat(0x22).take(64 * 1024).chain(broken);
+        let error = fs
+            .write_at_from(file.inode(), file.raw(), 0, file.len(), source)
+            .unwrap_err();
+        let actual = file.read_all().unwrap();
+        assert!(actual[..64 * 1024].iter().all(|&b| b == 0x22));
+        assert_eq!(actual[64 * 1024], 0x11);
+        assert!(error
+            .to_string()
+            .contains("partial overwrite: wrote 65536 of 65537 bytes"));
+        assert!(error.to_string().contains("unreadable spool"));
     }
 
     #[test]
