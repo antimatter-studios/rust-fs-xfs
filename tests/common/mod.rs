@@ -954,12 +954,16 @@ pub mod scratch {
 
         /// Keep replay inputs on the guest disk when the suite provides it.
         pub fn replay_copy(suite: &str, source: &Path, name: &str) -> Volume {
+            Self::copy_in(suite, source, Self::replay_dir(suite), name)
+        }
+
+        fn replay_dir(suite: &str) -> PathBuf {
             let Some(root) = guest_replay_root() else {
-                return Self::copy_of(suite, source, name);
+                return dir(suite);
             };
             let dir = root.join(suite);
             std::fs::create_dir_all(&dir).expect("create guest replay directory");
-            Self::copy_in(suite, source, dir, name)
+            dir
         }
 
         fn copy_in(suite: &str, source: &Path, dir: PathBuf, name: &str) -> Volume {
@@ -983,7 +987,15 @@ pub mod scratch {
 
         /// An empty file of `bytes`, for a guest to make a filesystem in.
         pub fn empty(suite: &str, name: &str, bytes: u64) -> Volume {
-            let path = dir(suite).join(name);
+            Self::empty_in(suite, dir(suite), name, bytes)
+        }
+
+        pub fn replay_empty(suite: &str, name: &str, bytes: u64) -> Volume {
+            Self::empty_in(suite, Self::replay_dir(suite), name, bytes)
+        }
+
+        fn empty_in(suite: &str, dir: PathBuf, name: &str, bytes: u64) -> Volume {
+            let path = dir.join(name);
             std::fs::File::create(&path)
                 .and_then(|f| f.set_len(bytes))
                 .unwrap_or_else(|e| panic!("making {}: {e}", path.display()));
@@ -1001,6 +1013,9 @@ pub mod scratch {
         /// Where it is inside the guest, which mounts the same directory
         /// at `/share`.
         pub fn guest(&self) -> String {
+            if is_guest_replay_image(&self.path) {
+                return self.path.display().to_string();
+            }
             format!(
                 "/share/scratch/{}/{}",
                 self.suite,
