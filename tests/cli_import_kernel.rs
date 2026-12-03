@@ -454,17 +454,17 @@ fn an_import_killed_between_persist_and_publish_leaves_the_old_file_and_a_clean_
         let victim = copy(base.path(), &format!("kill-{len}"));
         kill_between_persist_and_publish(victim.path(), pattern(len, 32));
         let image = victim.path().to_str().unwrap();
-        assert!(
-            persisted_not_published(image, len as u64),
-            "{len}: at the read-back the volume must be clean and hold the whole staged file"
-        );
-        // The log as it was left, before a mount can replay it, and not in this crate's
-        // words: "CLEAN" only when it ends in an unmount record.
+        // The log as it was left, before fs.xfs or a mount touches the image, and not in
+        // this crate's words: "CLEAN" only when it ends in an unmount record.
         let log = oracle("xfs_logprint").args(["-t", image]).output();
         assert!(
             log.stdout.contains("state: <CLEAN>"),
             "{len}: xfs_logprint does not call the log clean:\n{}",
             log.stdout
+        );
+        assert!(
+            persisted_not_published(image, len as u64),
+            "{len}: at the read-back the volume must be clean and hold the whole staged file"
         );
         let graded = grade(image, &["/victim.bin"]);
         assert_eq!(
