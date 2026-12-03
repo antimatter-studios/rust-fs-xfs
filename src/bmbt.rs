@@ -518,6 +518,17 @@ where
             extents.len()
         )));
     }
+    // Each leaf is checked on decode. Check the assembled list so leaf
+    // boundaries obey the same ordering before callers search the extents.
+    for pair in extents.windows(2) {
+        let previous_end = pair[0].end_offset();
+        let start = pair[1].startoff;
+        if start < previous_end {
+            return Err(Error::BadSuperblock(format!(
+                "inode {ino}: bmbt extent starts at file block {start} but the previous extent ran to {previous_end}"
+            )));
+        }
+    }
     Ok((extents, blocks))
 }
 
