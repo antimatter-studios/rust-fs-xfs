@@ -31,6 +31,7 @@ mod common;
 mod kill_window;
 
 use std::io::Write;
+#[cfg(not(target_os = "linux"))]
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -41,11 +42,6 @@ use common::{fixture, guest_quote, kernel_run, repair, scratch};
 use kill_window::KillWindow;
 
 const SUITE: &str = "cli_import_kernel";
-
-#[cfg(target_os = "macos")]
-const O_NONBLOCK: i32 = 0x4;
-#[cfg(not(target_os = "macos"))]
-const O_NONBLOCK: i32 = 0o4000;
 
 /// What the kernel made of `image`: the SHA-256 it reads for each of
 /// `files`, and the names in the root, after it has replayed the log.
@@ -276,29 +272,78 @@ fn persisted_not_published(image: &str, len: u64) -> bool {
         && listing.contains(&format!("\"size\": {len},"))
 }
 
-#[test]
-fn an_import_killed_between_persist_and_publish_leaves_the_old_file_and_a_clean_volume() {
-    let base = copy(&fixture("xfscli-v5.img"), "kill-base");
-    let old = pattern(70_000, 31);
-    let old_path = source("kill-old", &old);
-    ok(tool("fs.xfs").args([
-        base.path().to_str().unwrap(),
-        "import",
-        old_path.to_str().unwrap(),
-        "/victim.bin",
-    ]));
-    let new = pattern(4 << 20, 32);
-    let victim = copy(base.path(), "kill");
-    let image = victim.path().to_str().unwrap();
+/// Whether a thread of process `pid` waits in an open of `path` for reading alone.
+///
+/// The read-back opens its target that way, and a pipe makes it wait. `publish` opens it
+/// to read and write, which never waits on a pipe, so the two cannot be taken for each
+/// other.
+#[cfg(target_os = "linux")]
+fn waits_to_read(pid: u32, path: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::FileExt;
+    #[cfg(target_arch = "x86_64")]
+    const OPENAT: &str = "257";
+    #[cfg(not(target_arch = "x86_64"))]
+    const OPENAT: &str = "56";
+    const O_ACCMODE: u64 = 3;
+    let Ok(tasks) = std::fs::read_dir(format!("/proc/{pid}/task")) else {
+        return false;
+    };
+    tasks.filter_map(Result::ok).any(|task| {
+        // The call's number, then its arguments: the folder, the name, the flags.
+        let Ok(call) = std::fs::read_to_string(task.path().join("syscall")) else {
+            return false;
+        };
+        let words: Vec<&str> = call.split_whitespace().collect();
+        let number = |at: usize| {
+            let word = words.get(at)?.strip_prefix("0x")?;
+            u64::from_str_radix(word, 16).ok()
+        };
+        let (Some(name), Some(flags)) = (number(2), number(3)) else {
+            return false;
+        };
+        let want = path.as_os_str().as_bytes();
+        let mut got = vec![0; want.len() + 1];
+        words[0] == OPENAT
+            && flags & O_ACCMODE == 0
+            && std::fs::File::open(task.path().join("mem"))
+                .and_then(|mem| mem.read_exact_at(&mut got, name))
+                .is_ok()
+            && got[..want.len()] == *want
+            && got[want.len()] == 0
+    })
+}
 
-    // THE IMPORT STOPS BY ITSELF BETWEEN PERSIST AND PUBLISH. It opens its target by
-    // name three times: to stage, to read back for --verify, and to publish. Once it has
-    // staged, the name is made a pipe, so the read-back waits for a writer and nothing
-    // after the swap can reach the volume. No moment has to be caught.
-    let names = std::env::temp_dir().join(format!("fs-xfs-kill-{}", std::process::id()));
+/// Elsewhere the open is not seen: something waits to read the pipe.
+#[cfg(not(target_os = "linux"))]
+fn waits_to_read(_: u32, path: &Path) -> bool {
+    const O_NONBLOCK: i32 = 0x4;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .custom_flags(O_NONBLOCK)
+        .open(path)
+        .is_ok()
+}
+
+/// What the import said, for a test that stops here.
+fn said(child: std::process::Child) -> String {
+    let out = child.wait_with_output().expect("wait for the import");
+    format!("{}: {}", out.status, stderr(&out))
+}
+
+/// Import `new` over `/victim.bin` of `volume`, and kill it between persist and publish.
+///
+/// THE IMPORT STOPS BY ITSELF THERE. It opens its target by name three times: to stage,
+/// to read back for --verify, and to publish. Once it has staged, the name is made a
+/// pipe, so the read-back waits for a writer and nothing after the swap can reach the
+/// volume. No moment has to be caught.
+fn kill_between_persist_and_publish(volume: &Path, new: Vec<u8>) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(600);
+    let names =
+        std::env::temp_dir().join(format!("fs-xfs-kill-{}-{}", std::process::id(), new.len()));
     std::fs::create_dir(&names).expect("a folder for the target's name");
     let (target, pipe) = (names.join("target.img"), names.join("pipe"));
-    std::os::unix::fs::symlink(victim.path(), &target).expect("name the volume");
+    std::os::unix::fs::symlink(volume, &target).expect("name the volume");
     let made = std::process::Command::new("mkfifo").arg(&pipe).status();
     assert!(made.expect("mkfifo").success());
     let mut child = tool("fs.xfs")
@@ -315,53 +360,82 @@ fn an_import_killed_between_persist_and_publish_leaves_the_old_file_and_a_clean_
         .stderr(Stdio::piped())
         .spawn()
         .expect("spawn fs.xfs import");
-    // Staging comes before the first read, and a pipe holds far less than this, so the
-    // import has staged when the write returns. It cannot persist before the last byte.
-    let mut stdin = child.stdin.take().expect("the import's input");
-    let (last, most) = new.split_last().unwrap();
-    stdin.write_all(most).expect("send all but one byte");
-    std::fs::rename(&pipe, &target).expect("make the target's name a pipe");
-    stdin.write_all(&[*last]).expect("send the last byte");
-    drop(stdin);
 
-    // Opening the pipe to write succeeds only when the import waits to read it.
-    let deadline = std::time::Instant::now() + Duration::from_secs(600);
-    let reached = loop {
-        let writer = std::fs::OpenOptions::new()
-            .write(true)
-            .custom_flags(O_NONBLOCK)
-            .open(&target);
-        if writer.is_ok() {
-            let _ = child.kill();
-            break "the read-back";
+    // Staging comes before the first read, and a pipe holds far less than `new`, so the
+    // import has staged when all but the last byte is sent. It cannot persist before
+    // that byte. Sent by a thread, so that an import that stops reading is noticed.
+    let mut stdin = child.stdin.take().expect("the import's input");
+    let (sent, all_but_one) = std::sync::mpsc::channel();
+    let (go, last_byte) = std::sync::mpsc::channel();
+    let sender = std::thread::spawn(move || -> std::io::Result<()> {
+        let (last, most) = new.split_last().expect("something to import");
+        stdin.write_all(most)?;
+        let _ = sent.send(());
+        match last_byte.recv() {
+            Ok(()) => stdin.write_all(&[*last]),
+            Err(_) => Ok(()),
         }
-        if let Some(status) = child.try_wait().expect("poll the import") {
-            panic!("the import finished ({status}) before its read-back");
+    });
+    let mut swapped = false;
+    let stopped = loop {
+        if child.try_wait().expect("poll the import").is_some() {
+            break "it finished before its read-back";
         }
         if std::time::Instant::now() > deadline {
             let _ = child.kill();
-            break "the time limit, still running";
+            break "it was still running at the time limit";
+        }
+        if !swapped && all_but_one.try_recv().is_ok() {
+            std::fs::rename(&pipe, &target).expect("make the target's name a pipe");
+            go.send(()).expect("let the last byte go");
+            swapped = true;
+        }
+        if swapped && waits_to_read(child.id(), &target) {
+            let _ = child.kill();
+            break "";
         }
         std::thread::sleep(Duration::from_millis(20));
     };
-    let out = child
-        .wait_with_output()
-        .expect("wait for the killed import");
+    drop(go);
+    let said = said(child);
+    let input = sender.join().expect("the thread that sends the input");
     std::fs::remove_dir_all(&names).expect("remove the target's name");
-    assert_eq!(reached, "the read-back", "{}", stderr(&out));
-    assert!(
-        persisted_not_published(image, new.len() as u64),
-        "at the read-back the volume must be clean and hold the whole staged file: {}",
-        stderr(&out)
-    );
+    assert!(stopped.is_empty(), "{stopped}: {said} (input: {input:?})");
+}
 
-    let graded = grade(image, &["/victim.bin"]);
-    assert_eq!(
-        graded.sum("/victim.bin"),
-        sha256_hex(&old),
-        "an import killed between persist and publish changed the old file"
-    );
-    assert_eq!(graded.staged().len(), 1, "staged names: {:?}", graded.root);
+#[test]
+fn an_import_killed_between_persist_and_publish_leaves_the_old_file_and_a_clean_volume() {
+    let base = copy(&fixture("xfscli-v5.img"), "kill-base");
+    let old = pattern(70_000, 31);
+    let old_path = source("kill-old", &old);
+    ok(tool("fs.xfs").args([
+        base.path().to_str().unwrap(),
+        "import",
+        old_path.to_str().unwrap(),
+        "/victim.bin",
+    ]));
+    // One piece of what the import gathers, and five of them across allocation groups.
+    for len in [4 << 20, 160 << 20] {
+        let victim = copy(base.path(), &format!("kill-{len}"));
+        kill_between_persist_and_publish(victim.path(), pattern(len, 32));
+        let image = victim.path().to_str().unwrap();
+        assert!(
+            persisted_not_published(image, len as u64),
+            "{len}: at the read-back the volume must be clean and hold the whole staged file"
+        );
+        let graded = grade(image, &["/victim.bin"]);
+        assert_eq!(
+            graded.sum("/victim.bin"),
+            sha256_hex(&old),
+            "{len}: an import killed between persist and publish changed the old file"
+        );
+        assert_eq!(
+            graded.staged().len(),
+            1,
+            "{len}: staged names: {:?}",
+            graded.root
+        );
+    }
 }
 
 /// Send the next part of stdin while keeping control of when EOF arrives.
