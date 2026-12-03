@@ -30,9 +30,6 @@ mod common;
 #[path = "common/kill_window.rs"]
 mod kill_window;
 
-use std::io::Write;
-#[cfg(not(target_os = "linux"))]
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
@@ -258,6 +255,7 @@ fn an_import_that_runs_out_of_space_leaves_the_old_file_and_a_clean_volume() {
 /// log: the moment after `persist` (the volume released clean) and before
 /// `publish` (the rename). Read through a fresh read-only open, which never
 /// changes the image.
+#[cfg(target_os = "linux")]
 fn persisted_not_published(image: &str, len: u64) -> bool {
     let listing = tool("fs.xfs").args([image, "ls", "/"]).output();
     let dirty = tool("fs.xfs")
@@ -314,30 +312,17 @@ fn waits_to_read(pid: u32, path: &Path) -> bool {
     })
 }
 
-/// Elsewhere the open is not seen: something waits to read the pipe.
-#[cfg(not(target_os = "linux"))]
-fn waits_to_read(_: u32, path: &Path) -> bool {
-    const O_NONBLOCK: i32 = 0x4;
-    std::fs::OpenOptions::new()
-        .write(true)
-        .custom_flags(O_NONBLOCK)
-        .open(path)
-        .is_ok()
-}
-
-/// What the import said, for a test that stops here.
-fn said(child: std::process::Child) -> String {
-    let out = child.wait_with_output().expect("wait for the import");
-    format!("{}: {}", out.status, stderr(&out))
-}
-
 /// Import `new` over `/victim.bin` of `volume`, and kill it between persist and publish.
 ///
 /// THE IMPORT STOPS BY ITSELF THERE. It opens its target by name three times: to stage,
 /// to read back for --verify, and to publish. Once it has staged, the name is made a
 /// pipe, so the read-back waits for a writer and nothing after the swap can reach the
 /// volume. No moment has to be caught.
+#[cfg(target_os = "linux")]
 fn kill_between_persist_and_publish(volume: &Path, new: Vec<u8>) {
+    use std::io::{Read, Write};
+    use std::os::unix::process::ExitStatusExt;
+    const SIGKILL: i32 = 9;
     let deadline = std::time::Instant::now() + Duration::from_secs(600);
     let names =
         std::env::temp_dir().join(format!("fs-xfs-kill-{}-{}", std::process::id(), new.len()));
@@ -376,6 +361,13 @@ fn kill_between_persist_and_publish(volume: &Path, new: Vec<u8>) {
             Err(_) => Ok(()),
         }
     });
+    // Read as it comes: a full pipe would stop the import.
+    let mut stderr = child.stderr.take().expect("the import's messages");
+    let messages = std::thread::spawn(move || {
+        let mut said = Vec::new();
+        let read = stderr.read_to_end(&mut said);
+        (read, String::from_utf8_lossy(&said).into_owned())
+    });
     let mut swapped = false;
     let stopped = loop {
         if child.try_wait().expect("poll the import").is_some() {
@@ -391,18 +383,25 @@ fn kill_between_persist_and_publish(volume: &Path, new: Vec<u8>) {
             swapped = true;
         }
         if swapped && waits_to_read(child.id(), &target) {
-            let _ = child.kill();
+            child.kill().expect("kill the waiting import");
             break "";
         }
         std::thread::sleep(Duration::from_millis(20));
     };
     drop(go);
-    let said = said(child);
+    let status = child.wait().expect("wait for the import");
+    let said = messages.join().expect("the thread that reads the messages");
     let input = sender.join().expect("the thread that sends the input");
     std::fs::remove_dir_all(&names).expect("remove the target's name");
-    assert!(stopped.is_empty(), "{stopped}: {said} (input: {input:?})");
+    assert!(
+        stopped.is_empty() && status.signal() == Some(SIGKILL),
+        "the import was not killed in its read-back; {stopped} ({status}): {said:?} (input: {input:?})"
+    );
 }
 
+/// Linux only: elsewhere nothing here tells the read-back's open from another one and
+/// leaves it waiting.
+#[cfg(target_os = "linux")]
 #[test]
 fn an_import_killed_between_persist_and_publish_leaves_the_old_file_and_a_clean_volume() {
     let base = copy(&fixture("xfscli-v5.img"), "kill-base");
