@@ -911,6 +911,24 @@ pub mod scratch {
         Ok(())
     }
 
+    /// An immutable, disk-backed image template for one test binary. The
+    /// read-only descriptor keeps the unlinked file alive until process exit.
+    pub struct Seed(std::sync::Mutex<std::fs::File>);
+
+    impl Seed {
+        /// Take over a fully prepared seed after its writable handles close.
+        pub fn open(path: &Path) -> std::io::Result<Self> {
+            let from = std::fs::File::open(path)?;
+            std::fs::remove_file(path)?;
+            Ok(Self(std::sync::Mutex::new(from)))
+        }
+
+        pub fn copy_to(&self, dest: &Path) -> std::io::Result<()> {
+            let from = self.0.lock().unwrap();
+            copy_image_from(&from, dest)
+        }
+    }
+
     /// A scratch volume, removed when this is dropped.
     pub struct Volume {
         path: PathBuf,
