@@ -60,6 +60,23 @@ bash ../rust-fs-core/scripts/guest-rust-toolchain.sh
 command -v cargo >/dev/null ||
     { echo "guest-suite.sh: no cargo in the guest after the toolchain install." >&2; exit 1; }
 
+# Put short-lived replay images on one disk-backed filesystem so the
+# driver and the kernel can share unchanged extents across private images.
+# The harness share remains the source of fixtures and failure captures.
+scratch=$(mktemp -d /var/tmp/fs-xfs-replay-XXXXXX)
+cleanup_scratch() {
+    if mountpoint -q "$scratch/volumes"; then
+        umount "$scratch/volumes" || return 1
+    fi
+    rm -rf -- "$scratch"
+}
+trap cleanup_scratch EXIT
+mkdir "$scratch/volumes"
+truncate -s 2G "$scratch/backing.img"
+mkfs.xfs -q -K -m reflink=1 "$scratch/backing.img"
+mount -o loop,noatime "$scratch/backing.img" "$scratch/volumes"
+export XFS_GUEST_REPLAY_SCRATCH="$scratch/volumes"
+
 # THROUGH ci-test.sh, like every other way of running this suite: it
 # supplies --locked and --profile test-opt itself, refuses a run whose output
 # says it skipped, and refuses one that executed fewer tests than its floor. A
@@ -80,3 +97,6 @@ else
     scripts/ci-test.sh $(scripts/test-targets.sh all)
 fi
 echo "== in-guest suite: $(( $(date +%s) - started ))s"
+
+cleanup_scratch
+trap - EXIT

@@ -801,6 +801,17 @@ pub mod scratch {
         d
     }
 
+    pub fn guest_replay_root() -> Option<PathBuf> {
+        if !super::in_guest() {
+            return None;
+        }
+        std::env::var_os("XFS_GUEST_REPLAY_SCRATCH").map(PathBuf::from)
+    }
+
+    pub fn is_guest_replay_image(path: &Path) -> bool {
+        guest_replay_root().is_some_and(|root| path.starts_with(root))
+    }
+
     /// Where a path under the fixture directory is inside the guest,
     /// which mounts that directory at `/share`.
     ///
@@ -938,6 +949,20 @@ pub mod scratch {
     impl Volume {
         /// A copy of `source` to write to.
         pub fn copy_of(suite: &str, source: &Path, name: &str) -> Volume {
+            Self::copy_in(suite, source, dir(suite), name)
+        }
+
+        /// Keep replay inputs on the guest disk when the suite provides it.
+        pub fn replay_copy(suite: &str, source: &Path, name: &str) -> Volume {
+            let Some(root) = guest_replay_root() else {
+                return Self::copy_of(suite, source, name);
+            };
+            let dir = root.join(suite);
+            std::fs::create_dir_all(&dir).expect("create guest replay directory");
+            Self::copy_in(suite, source, dir, name)
+        }
+
+        fn copy_in(suite: &str, source: &Path, dir: PathBuf, name: &str) -> Volume {
             // A missing fixture is named as one, not folded into an
             // ENOENT that reads the same as a missing destination.
             assert!(
@@ -946,7 +971,7 @@ pub mod scratch {
                  a run without it fails rather than skips.",
                 source.display()
             );
-            let path = dir(suite).join(name);
+            let path = dir.join(name);
             sparse_copy(source, &path).unwrap_or_else(|e| {
                 panic!("copying {} to {}: {e}", source.display(), path.display())
             });
