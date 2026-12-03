@@ -20,6 +20,7 @@
 //!   inside the time an uninterrupted one takes, leave every image
 //!   replayable and unmountable, with no partial file and clean
 //!   allocation counters; and the same holds for `fs.xfs write` (#581).
+//!   A full-size write is killed where the kernel holds it, not at a moment.
 //!
 //! EVERY GUEST STEP WORKS ON A COPY ON THE GUEST'S OWN DISK, for the
 //! reason `cli_write_kernel.rs` gives: a loop mount of a file on the
@@ -27,6 +28,9 @@
 
 mod cli_support;
 mod common;
+#[cfg(target_os = "linux")]
+#[path = "common/held_writer.rs"]
+mod held_writer;
 #[path = "common/kill_window.rs"]
 mod kill_window;
 
@@ -496,6 +500,8 @@ fn feed(child: &mut std::process::Child, pipe: &mut std::process::ChildStdin, da
 enum Input<'a> {
     None,
     File(&'a Path),
+    // Linux kills a buffered write where it is held, with no timed window.
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
     Buffered(&'a [u8]),
 }
 
@@ -614,6 +620,140 @@ fn kill_loop(
         "{tag}: only {killed}/{attempts} runs were still going at the kill point \
          (window {timed_ms} ms when timed, {} ms at the end)",
         window.millis()
+    );
+}
+
+/// A `fs.xfs write` of `data` from standard input, held at each of its calls on `image`.
+///
+/// The CLI writes nothing before the end of its input, so it is held before that end is
+/// sent and misses no call. Its messages come back through the pipe.
+#[cfg(target_os = "linux")]
+fn held_write(
+    image: &Path,
+    args: &[&str],
+    data: &[u8],
+) -> (held_writer::HeldWriter, std::process::ChildStderr) {
+    let mut child = tool("fs.xfs")
+        .arg(image)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn fs.xfs");
+    let mut pipe = child.stdin.take().expect("piped fs.xfs stdin");
+    let messages = child.stderr.take().expect("piped fs.xfs stderr");
+    feed(&mut child, &mut pipe, data);
+    let held = held_writer::HeldWriter::new(child, image);
+    drop(pipe);
+    (held, messages)
+}
+
+/// Whether `image` holds the first `part` bytes of `data` at `at`, and after them what
+/// `base` has there: a write that was torn at `part`.
+#[cfg(target_os = "linux")]
+fn torn_at(image: &Path, base: &Path, at: u64, data: &[u8], part: u64) -> bool {
+    use std::os::unix::fs::FileExt;
+
+    let image = std::fs::File::open(image).expect("open the killed image");
+    let base = std::fs::File::open(base).expect("open the base image");
+    let part = part as usize;
+    let (mut got, mut old) = (vec![0; 1 << 16], vec![0; 1 << 16]);
+    let mut lost = false;
+    for (n, want) in data.chunks(1 << 16).enumerate() {
+        let (got, old) = (&mut got[..want.len()], &mut old[..want.len()]);
+        let start = n << 16;
+        image
+            .read_exact_at(got, at + start as u64)
+            .expect("read the killed image");
+        base.read_exact_at(old, at + start as u64)
+            .expect("read the base image");
+        let here = part.saturating_sub(start).min(want.len());
+        if got[..here] != want[..here] || got[here..] != old[here..] {
+            return false;
+        }
+        lost |= got[here..] != want[here..];
+    }
+    lost
+}
+
+/// SIGKILL `fs.xfs <copy> <args>`, fed `data`, where it is held: after part of its data
+/// write and at the start of other writes and flushes. One run that is left alone first
+/// says which calls there are.
+#[cfg(target_os = "linux")]
+fn kill_held_writes(base: &Path, tag: &str, args: &[&str], data: &[u8], attempts: usize) {
+    use std::io::Read;
+
+    let mut calls = Vec::new();
+    {
+        let volume = copy_for_kill_loop(base, &format!("{tag}-whole"));
+        let (mut held, mut messages) = held_write(volume.path(), args, data);
+        while let Some(call) = held.next_call() {
+            calls.push(call);
+            held.go_on();
+        }
+        let mut said = String::new();
+        let _ = messages.read_to_string(&mut said);
+        assert!(
+            held.status().is_some_and(|status| status.success()),
+            "{tag} whole run: {said}"
+        );
+    }
+    // The bytes go out in one write, and the writer was followed through all of it.
+    let data_write = calls.iter().max_by_key(|call| call.len).copied();
+    assert_eq!(
+        data_write.map(|call| call.len),
+        Some(data.len() as u64),
+        "{tag}: the calls seen hold no write of all the data: {calls:?}"
+    );
+    let seed = u64::from(std::process::id()) ^ 0x581;
+    let points = held_writer::kill_points(&calls, attempts, seed);
+    let mut killed = 0;
+    let (mut cut, mut torn) = (0, 0);
+    for (attempt, (number, part)) in points.into_iter().enumerate() {
+        let victim = copy_for_kill_loop(base, &format!("{tag}-{attempt}"));
+        let (mut held, mut messages) = held_write(victim.path(), args, data);
+        for (n, expected) in calls.iter().enumerate().take(number + 1) {
+            let Some(call) = held.next_call() else {
+                break;
+            };
+            assert_eq!(call, *expected, "{tag} attempt {attempt}: call {n}");
+            if n < number {
+                held.go_on();
+            } else if part > 0 {
+                held.cut_short(call, part);
+            }
+        }
+        let was_killed = held.kill();
+        killed += usize::from(was_killed);
+        let mut said = String::new();
+        let _ = messages.read_to_string(&mut said);
+        let status = held.status().expect("the writer ended");
+        assert!(
+            was_killed || status.success(),
+            "{tag} attempt {attempt}: fs.xfs exited unexpectedly before the kill: {status}: {said}"
+        );
+        if part > 0 {
+            cut += 1;
+            let at = calls[number].at;
+            torn += usize::from(torn_at(victim.path(), base, at, data, part));
+        }
+        grade_kill(victim.path(), tag, attempt, &[]);
+    }
+    eprintln!(
+        "{tag}: graded {attempts} images, including {killed} SIGKILLs, {torn} of them \
+         with the data write torn"
+    );
+    // The writer waits for its kill, so a single one that misses is a fault of this test.
+    assert_eq!(
+        killed,
+        attempts,
+        "{tag}: only {killed}/{attempts} runs were still going at the kill point ({} calls)",
+        calls.len()
+    );
+    assert!(
+        cut > 0 && torn == cut,
+        "{tag}: only {torn}/{cut} kills inside the data write left it torn"
     );
 }
 
@@ -770,6 +910,9 @@ fn arbitrary_kills_during_write_leave_a_replayable_volume() {
         |_, _| {},
     );
     let full = pattern(64 << 20, 43);
+    #[cfg(target_os = "linux")]
+    kill_held_writes(&base, "full-write", &args, &full, FULL_ATTEMPTS);
+    #[cfg(not(target_os = "linux"))]
     kill_loop(
         &base,
         "full-write",
