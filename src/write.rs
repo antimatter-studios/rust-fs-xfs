@@ -65,9 +65,56 @@ impl Filesystem {
     /// deciding whether to fall back needs to know whether it hit a
     /// hole or a shared extent, not merely that the write was declined.
     pub fn write_at(&self, inode: &Inode, raw: &[u8], offset: u64, data: &[u8]) -> Result<usize> {
+        let mut done = 0;
+        self.write_at_with(inode, raw, offset, data.len() as u64, |device, at, len| {
+            let len = len as usize;
+            device.write_at(at, &data[done..done + len])?;
+            done += len;
+            Ok(())
+        })?;
+        Ok(done)
+    }
+
+    /// Overwrite a range with exactly `len` bytes from a reader, using bounded
+    /// payload memory. The entire destination is checked before any write.
+    ///
+    /// The caller must stage the source first if a failure reading the source
+    /// must leave the file unchanged. A source or device I/O failure during
+    /// the overwrite can leave some of the data updated.
+    pub fn write_at_from(
+        &self,
+        inode: &Inode,
+        raw: &[u8],
+        offset: u64,
+        len: u64,
+        mut source: impl std::io::Read,
+    ) -> Result<()> {
+        let mut buf = vec![0; 64 * 1024];
+        self.write_at_with(inode, raw, offset, len, |device, mut at, mut left| {
+            while left != 0 {
+                let n = left.min(buf.len() as u64) as usize;
+                source
+                    .read_exact(&mut buf[..n])
+                    .map_err(|e| Error::Io(format!("read write source: {e}")))?;
+                device.write_at(at, &buf[..n])?;
+                at += n as u64;
+                left -= n as u64;
+            }
+            Ok(())
+        })
+    }
+
+    fn write_at_with(
+        &self,
+        inode: &Inode,
+        raw: &[u8],
+        offset: u64,
+        len: u64,
+        mut write: impl FnMut(&dyn fs_core::BlockDevice, u64, u64) -> Result<()>,
+    ) -> Result<()> {
         let device = self.writable_device()?;
-        if data.is_empty() {
-            return Ok(0);
+        if len == 0 {
+            return Ok(());
         }
         self.refuse_after_checkpoint()?;
 
@@ -99,7 +146,7 @@ impl Filesystem {
             )));
         }
 
-        let end = offset.checked_add(data.len() as u64).ok_or_else(|| {
+        let end = offset.checked_add(len).ok_or_else(|| {
             Error::UnsupportedFeature(format!(
                 "inode {}: write range overflows a 64-bit offset",
                 inode.ino
@@ -131,43 +178,30 @@ impl Filesystem {
         }
         let (inode, raw) = (&current, current_raw.as_slice());
 
-        // Resolve every destination before writing any of them. A write
-        // that discovered a hole halfway through would leave the file
-        // half updated with no way to say how far it got.
-        let plan = self.plan_in_place_write(inode, raw, offset, data.len())?;
-
-        let mut done = 0usize;
-        for Chunk { at, len } in plan {
-            device.write_at(at, &data[done..done + len])?;
-            done += len;
-        }
+        // A whole-range preflight keeps logical refusals ahead of the first
+        // write. Walking the same extents twice avoids a plan entry per block.
+        let extents = self.data_extents(inode, raw)?;
+        self.in_place_runs(inode, &extents, offset, end, |_, _| Ok(()))?;
+        self.in_place_runs(inode, &extents, offset, end, |at, len| {
+            write(device.as_ref(), at, len)
+        })?;
         device.flush()?;
-        Ok(done)
+        Ok(())
     }
 
-    /// Where each part of an in-place write lands on the device.
-    ///
-    /// Built in full before any write happens, so the refusals below all
-    /// occur while the file is still untouched.
-    fn plan_in_place_write(
+    fn in_place_runs(
         &self,
         inode: &Inode,
-        raw: &[u8],
-        offset: u64,
-        len: usize,
-    ) -> Result<Vec<Chunk>> {
-        let extents = self.data_extents(inode, raw)?;
+        extents: &[extent::Extent],
+        mut pos: u64,
+        end: u64,
+        mut visit: impl FnMut(u64, u64) -> Result<()>,
+    ) -> Result<()> {
         let block_size = u64::from(self.sb.blocksize);
-        let mut plan = Vec::new();
-        let mut done = 0usize;
-
-        while done < len {
-            let pos = offset + done as u64;
+        while pos < end {
             let file_block = pos / block_size;
-            let within = (pos % block_size) as usize;
-            let chunk = (block_size as usize - within).min(len - done);
-
-            let Some(e) = extent::lookup(&extents, file_block) else {
+            let within = pos % block_size;
+            let Some(e) = extent::lookup(extents, file_block) else {
                 return Err(Error::UnsupportedFeature(format!(
                     "inode {}: file block {file_block} is a hole, and filling it \
                      would allocate blocks",
@@ -185,13 +219,12 @@ impl Filesystem {
             let phys = e
                 .map(file_block)
                 .expect("lookup returned an extent covering this block");
-            plan.push(Chunk {
-                at: self.block_offset(phys) + within as u64,
-                len: chunk,
-            });
-            done += chunk;
+            let blocks_left = e.blockcount - (file_block - e.startoff);
+            let len = (blocks_left * block_size - within).min(end - pos);
+            visit(self.block_offset(phys) + within, len)?;
+            pos += len;
         }
-        Ok(plan)
+        Ok(())
     }
 }
 
@@ -624,12 +657,6 @@ fn derived_ctime(change: &AttrChange) -> Option<Timestamp> {
         (None, Some(a)) => Some(a),
         (None, None) => None,
     }
-}
-
-/// One contiguous run of a write, already resolved to a device offset.
-struct Chunk {
-    at: u64,
-    len: usize,
 }
 
 #[cfg(test)]

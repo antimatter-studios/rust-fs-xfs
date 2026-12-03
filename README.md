@@ -292,7 +292,7 @@ fs.xfs --offset 1048576 whole-disk.img info
 | `read <path> [-o FILE]` | the file's raw bytes on stdout, or into FILE; v4 and v5 |
 | `export [--recursive] [--replace] [--verify] [--preserve=links,times,sparse] <path> <dest>` | a file copied out in fixed chunks to a local file, published only when complete, or to stdout for `-`; or, with `--recursive`, a directory tree, every item reported as completed, skipped, refused or failed with a nonzero status unless all completed. An existing DEST is refused without `--replace`. Reports each file's byte count and SHA-256; the image is opened read-only (v4 and v5) |
 | `import [--recursive] [--replace] [--verify] <source> <path>` | a local file, stdin (`-`) or a directory tree streamed into the image through the shared bounded import (v5). The bytes go to a staged file beside PATH, the volume is released clean, and only then is the staged file renamed to PATH, so PATH is never half written; a failure removes the staged file and leaves PATH as it was. An existing PATH is refused unless `--replace`, which replaces it in the one rename. `--verify` reads the persisted staged file back through a fresh open before publishing. `--preserve=times,links` sets the modification and access times, makes hard links to a file already published and creates symbolic links (never followed). A file whose blocks would need more than the inode's extent list, and sparse files, are refused |
-| `write <path>` | the bytes on stdin. A new path becomes a file in one extent (v5); an empty file is given its contents; a file of exactly the same length is overwritten in place (v4 and v5). Anything else -- appending, shortening, a v4 create, a file too large for one free run -- is refused with the reason (exit 3), and the volume is left as it was. A journalled write leaves the log clean, so the next write follows at once |
+| `write <path>` | the bytes on stdin. A new path becomes a file in one extent (v5); an empty file is given its contents; a file of exactly the same length is overwritten in place (v4 and v5). Appending, shortening, v4 creation and files that need multiple free runs are refused with the reason (exit 3). A journalled write leaves the log clean, so the next write follows at once |
 | `write --at <bytes> <path>` | the bytes on stdin, written into an existing regular file from that byte, in place: nothing is truncated, grown or allocated. A range past the end, a hole or an unwritten extent is refused with the reason (exit 3), and so are a missing file, a directory and a symlink (exit 1), all before the image is opened for writing. Reports `{"path": ..., "at": N, "bytes": N, "size": N}` and leaves the log clean (v4 and v5). `--offset` stays the device offset |
 | `mkdir <path>` | a directory, mode 0755, whose parent must exist (v5), leaving the log clean |
 | `mkdir --parents <path>` (`-p`) | every missing directory in one writable mount and clean release (v5). Reports `{"path": ..., "created": [...]}` with only the directories made, as absolute paths. An existing chain succeeds read-only; a file, symlink or invalid name anywhere on the way is refused before any directory is created |
@@ -304,6 +304,17 @@ fs.xfs --offset 1048576 whole-disk.img info
 | `get [key]`, `info [key]` | `fs`, `label`, `total_bytes`, `free_bytes`, `block_size`, `dirty` (the log holds records nothing has applied yet), and `xfs` or `xfs.<field>` |
 | `set label <value>` | writes the label (at most 12 bytes) into the superblock of every allocation group; a volume whose log is not clean is refused |
 | `resize <size>` | answers `not implemented` (exit 3): the library has no resize |
+
+Both write forms spool stdin to a host temporary file using bounded buffers.
+The spool needs host disk space for the payload. A read error on stdin, a spool
+failure, or an interruption before EOF leaves the image untouched. A pipe
+reports EOF even when its producer exits unsuccessfully, so the command can
+write the bytes that reached it. Once the in-place overwrite starts, an
+interruption or I/O error can leave a mixture of old and new bytes. A new
+nonempty file is published under its requested name after its data is complete.
+If interrupted while creating a new file, a staging entry whose name begins
+with `.fs-xfs-write-` may remain. After log replay, remove that entry with `rm`
+if it is still present.
 
 `--offset BYTES` says where the filesystem starts, for a partition inside a whole-disk
 image. Metadata is JSON on stdout by default, `--text` for people. A failure is

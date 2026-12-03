@@ -132,13 +132,26 @@ impl Filesystem {
     /// [`Error::UnsupportedFeature`] for each of the shapes listed in
     /// this module's documentation.
     pub fn write_into_empty_file(&self, ino: u64, data: &[u8]) -> Result<u64> {
+        self.write_into_empty_file_from(ino, data.len() as u64, data)
+    }
+
+    /// Fill an empty file with exactly `size` bytes from a reader, using
+    /// bounded payload memory. The inode and allocation changes are logged
+    /// only after the data is written and flushed. A source read error leaves
+    /// the file empty and the blocks free.
+    pub fn write_into_empty_file_from(
+        &self,
+        ino: u64,
+        size: u64,
+        mut source: impl std::io::Read,
+    ) -> Result<u64> {
         let device = self.writable_device()?;
         if !self.sb.is_v5() {
             return Err(Error::UnsupportedFeature(
                 "writing allocates v5 metadata; a v4 filesystem is not supported".into(),
             ));
         }
-        if data.is_empty() {
+        if size == 0 {
             return Err(Error::UnsupportedFeature(
                 "a write of no bytes allocates nothing and has nothing to log".into(),
             ));
@@ -163,11 +176,10 @@ impl Filesystem {
         }
 
         let blocksize = u64::from(self.sb.blocksize);
-        let blocks = (data.len() as u64).div_ceil(blocksize);
+        let blocks = size.div_ceil(blocksize);
         let want = u32::try_from(blocks).map_err(|_| {
             Error::UnsupportedFeature(format!(
-                "{} bytes needs {blocks} blocks, more than one extent can hold",
-                data.len()
+                "{size} bytes needs {blocks} blocks, more than one extent can hold"
             ))
         })?;
 
@@ -219,10 +231,22 @@ impl Filesystem {
         // record that claims them. A machine that dies between the two
         // leaves blocks written but unclaimed — lost space, not a file
         // pointing at someone else's data.
-        let at = ag_start + u64::from(agblock) * blocksize;
-        let mut padded = data.to_vec();
-        padded.resize((blocks * blocksize) as usize, 0);
-        device.write_at(at, &padded)?;
+        let mut at = ag_start + u64::from(agblock) * blocksize;
+        // An integral number of blocks, so only the last write needs padding.
+        let capacity = (64 * 1024 / blocksize).max(1) * blocksize;
+        let mut buf = vec![0; capacity.min(blocks * blocksize) as usize];
+        let mut left = size;
+        while left != 0 {
+            let n = left.min(buf.len() as u64) as usize;
+            source
+                .read_exact(&mut buf[..n])
+                .map_err(|e| Error::Io(format!("read write source: {e}")))?;
+            let padded = (n as u64).div_ceil(blocksize) * blocksize;
+            buf[n..padded as usize].fill(0);
+            device.write_at(at, &buf[..padded as usize])?;
+            at += padded;
+            left -= n as u64;
+        }
         device.flush()?;
 
         // The extent record names a filesystem block, which packs the
@@ -239,7 +263,7 @@ impl Filesystem {
         let mut fork_op = fork;
         fork_op.resize(dsize.div_ceil(OP_ALIGN) * OP_ALIGN, 0);
 
-        let core = filled_core(&raw, data.len() as u64, blocks);
+        let core = filled_core(&raw, size, blocks);
         let logged = log_dinode_from_disk(&core)
             .map_err(|why| Error::UnsupportedFeature(format!("inode {ino}: {why}")))?;
         let buffer =
