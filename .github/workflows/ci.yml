@@ -61,10 +61,9 @@ name: CI
 #
 # THE OUTPUT BUDGET IS IN THE TASKS, so it is in this workflow too. Each
 # tier writes its full output to tmp/logs/<tier>.log and prints a
-# verdict; a tier that prints more than its measured budget FAILS (exit
-# 65), which is how a job that starts emitting thousands of lines turns
-# red here rather than being noticed by whoever scrolls it next. The
-# executed-test floors and the skip gate are in the tasks too, through
+# verdict. A passing tier warns up to 10% over its measured budget
+# and fails above that (exit 65). The executed-test floors and the skip
+# gate are in the tasks too, through
 # scripts/ci-test.sh: a suite that selected nothing, or printed a skip,
 # fails wherever it runs.
 
