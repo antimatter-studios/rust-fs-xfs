@@ -2343,7 +2343,7 @@ mod tests {
             .unwrap();
         fs.write_into_empty_file(ino, &vec![0x11; 64 * 1024 + 1])
             .unwrap();
-        fs.unmount().unwrap();
+        release_clean(fs, b"test volume").unwrap();
         (image, Filesystem::mount_rw(device).unwrap())
     }
 
