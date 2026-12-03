@@ -124,7 +124,7 @@ fn base_image(tag: &str) -> scratch::Volume {
         ),
     )
     .unwrap();
-    let image = scratch::Volume::empty(SUITE, &format!("{tag}-base.img"), 300 * 1024 * 1024);
+    let image = scratch::Volume::replay_empty(SUITE, &format!("{tag}-base.img"), 300 * 1024 * 1024);
     let out = oracle("mkfs.xfs")
         .args(["-q", "-f", "-p"])
         .arg(dir.join(format!("{tag}-proto")))
@@ -148,7 +148,7 @@ fn tear_with(
     keeps_going: bool,
     op: impl FnOnce(&Filesystem),
 ) -> scratch::Volume {
-    let volume = scratch::Volume::copy_of(SUITE, base, name);
+    let volume = scratch::Volume::replay_copy(SUITE, base, name);
     let (log_start, log_end) = {
         let fs = Filesystem::mount(Arc::new(
             FileDevice::open(volume.path().to_str().unwrap()).unwrap(),
@@ -184,12 +184,11 @@ fn tear_with(
 /// Mount the torn image in the kernel (which replays), report `probe`'s
 /// lines, then have `xfs_repair -n` judge it.
 fn replay(volume: &scratch::Volume, what: &str, tag: &str, probe: &str) -> String {
-    let image = volume.guest();
+    let prepare = volume.guest_replay_script();
     let payload_file = scratch::guest_path(&scratch::dir(SUITE).join(format!("{tag}-payload")));
     let script = format!(
         r#"
-        img=$(mktemp -u /tmp/oracle-XXXXXX.img)
-        cp --reflink=auto --sparse=always -- {image} "$img"
+        {prepare}
         dmesg -C >/dev/null 2>&1
         m=$(mktemp -d)
         payload={payload_file}
@@ -204,7 +203,6 @@ fn replay(volume: &scratch::Volume, what: &str, tag: &str, probe: &str) -> Strin
         echo "REPAIR_BEGIN"
         xfs_repair -n "$img" 2>&1 && echo "REPAIR_RC=0" || echo "REPAIR_RC=$?"
         echo "REPAIR_END"
-        rm -f "$img"
         echo "DONE"
         "#
     );
