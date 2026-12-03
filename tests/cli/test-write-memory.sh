@@ -77,7 +77,32 @@ head -c 335544320 /dev/zero | fs.xfs "$img" write /no-room >"$SANDBOX/out" 2>"$S
 jq_check "a full-volume write is refused" '.code == 1 and (.error | contains("no space left"))' "$SANDBOX/err"
 fs.xfs "$img" ls / >"$SANDBOX/ls" 2>"$SANDBOX/err"
 jq_check "a refused write leaves neither its destination nor a staged name" \
-    'all(.[]; .name != "no-room" and (.name | startswith(".fs-xfs-write-") | not))' "$SANDBOX/ls"
+    'map(.name) | sort == ["empty", "file"]' "$SANDBOX/ls"
 check "the log is clean after the refusal" test "$(fs.xfs "$img" get dirty --text)" = false
+
+# Eight 31-byte names leave room for a one-byte entry in the short-form
+# directory. The staging name must fit without allocating a directory block.
+short="$SANDBOX/short-form"
+mkfs.xfs --size 335544320 "$short" >"$SANDBOX/out" 2>"$SANDBOX/err"
+check "prepare short-form directory image" test $? -eq 0
+for n in 1 2 3 4 5 6 7 8; do
+    fs.xfs "$short" write "/123456789012345678901234567890$n" </dev/null >/dev/null 2>"$SANDBOX/err"
+    check "create short-form entry $n" test $? -eq 0
+done
+fs.xfs "$short" stat / >"$SANDBOX/out" 2>"$SANDBOX/err"
+jq_check "the first eight names occupy the inline directory" \
+    '.xfs.format == "local" and .size == 318' "$SANDBOX/out"
+printf x | fs.xfs "$short" write /x >"$SANDBOX/out" 2>"$SANDBOX/err"
+jq_check "publish the one-byte file" '.result == "created" and .bytes == 1' "$SANDBOX/out"
+check "the published file reads back" test "$(fs.xfs "$short" read /x)" = x
+fs.xfs "$short" stat / >"$SANDBOX/out" 2>"$SANDBOX/err"
+jq_check "publishing /x keeps the directory inline" \
+    '.xfs.format == "local" and .size == 327' "$SANDBOX/out"
+
+printf -v too_long '%0256d' 0
+printf x | fs.xfs "$short" write "/$too_long" >"$SANDBOX/out" 2>"$SANDBOX/err"
+check "a 256-byte name is refused with the quoted component" \
+    jq -e --arg quoted "\"$too_long\"" \
+    '.code == 3 and (.error | contains($quoted + " is not a name"))' "$SANDBOX/err" >/dev/null
 
 finish

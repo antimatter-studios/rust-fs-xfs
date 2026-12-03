@@ -65,7 +65,7 @@
 //! - a real-time file and a v4 filesystem.
 
 use crate::error::{Error, Result};
-use crate::extent::Extent;
+use crate::extent::{Extent, BLOCKCOUNT_MAX};
 use crate::fs::Filesystem;
 use crate::inode::Format;
 use crate::log_write::{
@@ -177,11 +177,12 @@ impl Filesystem {
 
         let blocksize = u64::from(self.sb.blocksize);
         let blocks = size.div_ceil(blocksize);
-        let want = u32::try_from(blocks).map_err(|_| {
-            Error::UnsupportedFeature(format!(
+        if blocks > BLOCKCOUNT_MAX {
+            return Err(Error::UnsupportedFeature(format!(
                 "{size} bytes needs {blocks} blocks, more than one extent can hold"
-            ))
-        })?;
+            )));
+        }
+        let want = blocks as u32;
 
         // The inode's own group, for locality. Any group would produce a
         // filesystem the kernel accepts; this one keeps the file near

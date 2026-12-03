@@ -252,13 +252,13 @@ fn command() -> Cmd {
                      given its contents. An existing file of exactly the same length is \
                      overwritten in place. Anything else -- appending, shortening, a v4 \
                      volume, a file too large for one free run -- is refused with the \
-                     reason (exit 3).\n\n\
+                     reason (exit 3). An out-of-space volume fails with exit 1.\n\n\
                      Both forms spool stdin to a host temporary file before opening the image. \
                      A stdin read error or interruption during spooling leaves the image untouched. \
                      A pipe reports EOF even if its producer exits unsuccessfully. After EOF, \
                      an interrupted in-place overwrite can leave a mixture of old and new bytes. \
-                     A new file appears under PATH only after its data is complete. An interrupted \
-                     new-file write may leave a staging entry beginning .fs-xfs-write-.\n\n\
+                     A new file appears under PATH only after its data is complete. An interruption \
+                     or journal I/O failure can leave a staging entry as long as the final name.\n\n\
                      --at writes stdin into an existing regular file starting at that \
                      byte, and nothing else of it changes: not its size, not its blocks. \
                      Writing past the end or into a hole or an unwritten extent is \
@@ -1213,11 +1213,51 @@ pub(super) fn split_path(path: &[u8]) -> Result<(&[u8], &[u8]), CliError> {
     Ok((parent, name))
 }
 
-/// Capture stdin to EOF before opening the volume. The host spool is
-/// anonymous and is closed on exit, including if this process is killed.
+/// Open a private host spool and require its removal before reading stdin.
+fn open_spool() -> Result<std::fs::File, CliError> {
+    let (file, path) = tempfile::Builder::new()
+        .make(|path| {
+            let mut opts = std::fs::OpenOptions::new();
+            opts.read(true).write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.mode(0o600);
+            }
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::OpenOptionsExt;
+                // Permit removal while the handle remains open. Deny
+                // other handles access to the data.
+                const FILE_SHARE_DELETE: u32 = 0x4;
+                opts.share_mode(FILE_SHARE_DELETE);
+            }
+            opts.open(path)
+        })
+        .map_err(|e| CliError::failed(format!("create stdin spool: {e}")))?
+        .into_parts();
+    path.close()
+        .map_err(|e| CliError::failed(format!("remove stdin spool name: {e}")))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+        let metadata = file
+            .metadata()
+            .map_err(|e| CliError::failed(format!("inspect stdin spool: {e}")))?;
+        if metadata.nlink() != 0 {
+            return Err(CliError::failed("stdin spool still has a directory entry"));
+        }
+        // Restore owner permissions that a restrictive umask removed.
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))
+            .map_err(|e| CliError::failed(format!("set stdin spool permissions: {e}")))?;
+    }
+    Ok(file)
+}
+
+/// Capture stdin to EOF before opening the volume.
 fn spool_input(mut input: impl Read) -> Result<(std::fs::File, u64), CliError> {
-    let mut spool =
-        tempfile::tempfile().map_err(|e| CliError::failed(format!("create stdin spool: {e}")))?;
+    let mut spool = open_spool()?;
     let mut buffer = vec![0; 64 * 1024];
     let mut size = 0;
     loop {
@@ -1333,27 +1373,13 @@ fn write_new_file(
     if name.len() > 255 || name.contains(&0) {
         return Err(write_error(
             path,
-            fs_xfs::Error::UnsupportedFeature("not a name a directory entry can hold".into()),
+            fs_xfs::Error::UnsupportedFeature(format!(
+                "{:?} is not a name a directory entry can hold",
+                String::from_utf8_lossy(name)
+            )),
         ));
     }
-    let (stage, ino) = {
-        let mut attempt = 0;
-        loop {
-            let mut stage =
-                format!(".fs-xfs-write-{}-{attempt}.partial", std::process::id()).into_bytes();
-            // The final name must fit even in a short-form directory.
-            stage.resize(stage.len().max(name.len()), b'-');
-            attempt += 1;
-            if stage == name {
-                continue;
-            }
-            match fs.create_file(parent, &stage, FILE_MODE) {
-                Ok((ino, _)) => break (stage, ino),
-                Err(fs_xfs::Error::AlreadyExists) => {}
-                Err(e) => return Err(write_error(path, e)),
-            }
-        }
-    };
+    let (stage, ino) = create_write_stage(&fs, parent, name, path)?;
     let result = fs
         .write_into_empty_file_from(ino, len, data)
         .and_then(|_| fs.rename_in_directory(parent, &stage, name));
@@ -1375,6 +1401,51 @@ fn write_new_file(
         });
     }
     release_clean(fs, path)
+}
+
+/// Use a name the same byte length as the destination, so creating the
+/// stage needs only the space the final directory entry would have used.
+fn create_write_stage(
+    fs: &Filesystem,
+    parent: u64,
+    name: &[u8],
+    path: &[u8],
+) -> Result<(Vec<u8>, u64), CliError> {
+    // Prefer printable names, then try the rest of the valid bytes if
+    // short names are crowded.
+    let alphabet: Vec<_> = std::iter::once(b'~')
+        .chain(b'!'..b'~')
+        .chain(1..=b' ')
+        .chain(127..=255)
+        .filter(|&b| b != b'/')
+        .collect();
+    let mut stage = vec![b'~'; name.len()];
+    for attempt in 0..=u64::MAX {
+        let mut digits = attempt;
+        for byte in stage.iter_mut().rev() {
+            *byte = alphabet[(digits % alphabet.len() as u64) as usize];
+            digits /= alphabet.len() as u64;
+            if digits == 0 {
+                break;
+            }
+        }
+        if digits != 0 {
+            break;
+        }
+        if stage == name || stage == b"." || stage == b".." {
+            continue;
+        }
+        match fs.create_file(parent, &stage, FILE_MODE) {
+            Ok((ino, _)) => return Ok((stage, ino)),
+            Err(fs_xfs::Error::AlreadyExists) => {}
+            Err(e) => return Err(write_error(path, e)),
+        }
+    }
+    Err(CliError::refused_by_state(format!(
+        "{}: no free staging name of {} bytes",
+        show(path),
+        name.len()
+    )))
 }
 
 /// Write everything on stdin into the existing regular file at `path`,
@@ -2215,6 +2286,17 @@ fn set(target: &OsString, offset: u64, sub: &ArgMatches) -> Result<Outcome, CliE
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn stdin_spool_is_owner_only_and_unlinked() {
+        use std::os::unix::fs::MetadataExt;
+
+        let (spool, _) = spool_input(&b"payload"[..]).unwrap();
+        let metadata = spool.metadata().unwrap();
+        assert_eq!(metadata.mode() & 0o777, 0o600);
+        assert_eq!(metadata.nlink(), 0);
+    }
 
     struct ReadFn<F>(F);
 

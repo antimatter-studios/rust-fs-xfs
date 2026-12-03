@@ -48,7 +48,7 @@ const STARTBLOCK_BITS_IN_HIGH_HALF: u32 = 9;
 /// The largest value each field can hold, used both to mask on decode
 /// and to reject a value too large to encode.
 const STARTOFF_MAX: u64 = (1 << STARTOFF_BITS) - 1;
-const BLOCKCOUNT_MAX: u64 = (1 << BLOCKCOUNT_BITS) - 1;
+pub(crate) const BLOCKCOUNT_MAX: u64 = (1 << BLOCKCOUNT_BITS) - 1;
 const STARTBLOCK_MAX: u64 = (1 << (STARTBLOCK_BITS_IN_LOW_HALF + STARTBLOCK_BITS_IN_HIGH_HALF)) - 1;
 
 /// One extent: a contiguous run of file blocks mapped to a contiguous
