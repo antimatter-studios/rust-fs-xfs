@@ -206,7 +206,6 @@ fn replayed(volume: &scratch::Volume, what: &str) -> Vec<String> {
             echo MOUNT_FAILED
             dmesg | tail -12
         fi
-        rmdir "$m" 2>/dev/null
         echo "REPAIR_BEGIN"
         xfs_repair -n "$img" 2>&1 && echo "REPAIR_RC=0" || echo "REPAIR_RC=$?"
         echo "REPAIR_END"
