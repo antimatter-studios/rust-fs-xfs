@@ -35,6 +35,8 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use cli_support::*;
+#[cfg(target_os = "linux")]
+use common::oracle;
 use common::{fixture, guest_quote, kernel_run, repair, scratch};
 use kill_window::KillWindow;
 
@@ -312,6 +314,39 @@ fn waits_to_read(pid: u32, path: &Path) -> bool {
     })
 }
 
+/// A folder that goes with its owner, however the test ends.
+#[cfg(target_os = "linux")]
+struct Folder(PathBuf);
+
+#[cfg(target_os = "linux")]
+impl Folder {
+    fn new(name: &str) -> Folder {
+        let name = format!("fs-xfs-kill-{}-{name}", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        std::fs::create_dir(&path).expect("a folder for the test");
+        Folder(path)
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A process that is killed and waited for, however the test ends.
+#[cfg(target_os = "linux")]
+struct Running(std::process::Child);
+
+#[cfg(target_os = "linux")]
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 /// Import `new` over `/victim.bin` of `volume`, and kill it between persist and publish.
 ///
 /// THE IMPORT STOPS BY ITSELF THERE. It opens its target by name three times: to stage,
@@ -324,14 +359,12 @@ fn kill_between_persist_and_publish(volume: &Path, new: Vec<u8>) {
     use std::os::unix::process::ExitStatusExt;
     const SIGKILL: i32 = 9;
     let deadline = std::time::Instant::now() + Duration::from_secs(600);
-    let names =
-        std::env::temp_dir().join(format!("fs-xfs-kill-{}-{}", std::process::id(), new.len()));
-    std::fs::create_dir(&names).expect("a folder for the target's name");
-    let (target, pipe) = (names.join("target.img"), names.join("pipe"));
+    let names = Folder::new(&new.len().to_string());
+    let (target, pipe) = (names.0.join("target.img"), names.0.join("pipe"));
     std::os::unix::fs::symlink(volume, &target).expect("name the volume");
     let made = std::process::Command::new("mkfifo").arg(&pipe).status();
     assert!(made.expect("mkfifo").success());
-    let mut child = tool("fs.xfs")
+    let child = tool("fs.xfs")
         .args([
             target.to_str().unwrap(),
             "import",
@@ -345,6 +378,8 @@ fn kill_between_persist_and_publish(volume: &Path, new: Vec<u8>) {
         .stderr(Stdio::piped())
         .spawn()
         .expect("spawn fs.xfs import");
+    let mut running = Running(child);
+    let child = &mut running.0;
 
     // Staging comes before the first read, and a pipe holds far less than `new`, so the
     // import has staged when all but the last byte is sent. It cannot persist before
@@ -392,7 +427,6 @@ fn kill_between_persist_and_publish(volume: &Path, new: Vec<u8>) {
     let status = child.wait().expect("wait for the import");
     let said = messages.join().expect("the thread that reads the messages");
     let input = sender.join().expect("the thread that sends the input");
-    std::fs::remove_dir_all(&names).expect("remove the target's name");
     assert!(
         stopped.is_empty() && status.signal() == Some(SIGKILL),
         "the import was not killed in its read-back; {stopped} ({status}): {said:?} (input: {input:?})"
@@ -406,7 +440,9 @@ fn kill_between_persist_and_publish(volume: &Path, new: Vec<u8>) {
 fn an_import_killed_between_persist_and_publish_leaves_the_old_file_and_a_clean_volume() {
     let base = copy(&fixture("xfscli-v5.img"), "kill-base");
     let old = pattern(70_000, 31);
-    let old_path = source("kill-old", &old);
+    let inputs = Folder::new("inputs");
+    let old_path = inputs.0.join("old");
+    std::fs::write(&old_path, &old).expect("write the old file");
     ok(tool("fs.xfs").args([
         base.path().to_str().unwrap(),
         "import",
@@ -421,6 +457,14 @@ fn an_import_killed_between_persist_and_publish_leaves_the_old_file_and_a_clean_
         assert!(
             persisted_not_published(image, len as u64),
             "{len}: at the read-back the volume must be clean and hold the whole staged file"
+        );
+        // The log as it was left, before a mount can replay it, and not in this crate's
+        // words: "CLEAN" only when it ends in an unmount record.
+        let log = oracle("xfs_logprint").args(["-t", image]).output();
+        assert!(
+            log.stdout.contains("state: <CLEAN>"),
+            "{len}: xfs_logprint does not call the log clean:\n{}",
+            log.stdout
         );
         let graded = grade(image, &["/victim.bin"]);
         assert_eq!(
