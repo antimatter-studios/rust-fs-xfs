@@ -25,6 +25,8 @@ DESCENDANT_PID_FILE="$TEST_BASE/descendant.pid"
 STANDIN="$TEST_BASE/standin"
 SLOW_BIN="$TEST_BASE/slow-mktemp"
 STARTING_MARK="$TEST_BASE/starting"
+STARTING_RELEASE="$TEST_BASE/starting-release"
+TERM_RECORD="$TEST_BASE/term-record"
 MOUNT_LOG="$TEST_BASE/mount.log"
 MOUNT_IMAGE="$TEST_BASE/cleanup.dmg"
 MOUNT_SOURCE="$TEST_BASE/mount-source"
@@ -54,7 +56,7 @@ cleanup() {
         remove_mount_scratch || return 1
     fi
     inside_sandbox "$MOUNT_SOURCE" || return 1
-    rm -f "$OUTPUT" "$DESCENDANT_PID_FILE" "$STARTING_MARK" "$MOUNT_LOG" "$SLOW_BIN/mktemp" \
+    rm -f "$OUTPUT" "$DESCENDANT_PID_FILE" "$STARTING_MARK" "$STARTING_RELEASE" "$TERM_RECORD" "$MOUNT_LOG" "$SLOW_BIN/mktemp" \
         "$STANDIN/repo/scripts/with-test-temp.sh" "$STANDIN/fs-linux-test-harness/scripts/vm.sh" \
         "$MOUNT_IMAGE" "$ATTACH_PLIST" "$MOUNT_SOURCE/must-survive-cleanup" \
         "$BUSY_BIN/hdiutil" "$DETACH_COUNT"
@@ -96,6 +98,37 @@ process_is_running() {
     local state
     state="$(ps -p "$1" -o stat=)" || return 1
     [[ -n "$state" && "$state" != *Z* ]]
+}
+
+# NO VERDICT HERE COMES FROM A CLOCK. A command that TERM has to stop runs until
+# this script is gone, so a lost signal cannot pass by waiting for the command's
+# own end. This limit only stops a hang; a loaded host cannot reach it by being slow.
+HANG_POLLS=2400
+export TEST_PID=$$
+ENDLESS='while kill -0 "$TEST_PID" 2>/dev/null; do sleep 1; done'
+export ENDLESS
+
+# Sets STATUS to the wrapper's exit status, or to "hung" when it never ended.
+wait_for_end() {
+    local pid="$1" attempts="$HANG_POLLS"
+    while process_is_running "$pid"; do
+        if [[ "$attempts" -le 0 ]]; then
+            kill -KILL "$pid" 2>/dev/null || true
+            wait "$pid" 2>/dev/null || true
+            STATUS=hung
+            return 0
+        fi
+        sleep 0.05
+        attempts=$((attempts - 1))
+    done
+    STATUS=0
+    wait "$pid" || STATUS=$?
+}
+
+# Stops a wrapper that failed to start, and never waits for its command's own end.
+abandon_wrapper() {
+    kill -TERM "$1" 2>/dev/null || true
+    wait_for_end "$1"
 }
 
 if ! python3 - "$(declare -f process_is_running)" <<'PY'
@@ -167,37 +200,48 @@ if [[ "$STATUS" -ne 23 || -e "$SELECTED" ]]; then
     exit 1
 fi
 
+# TERM REACHES THE COMMAND, AND CLEANUP COMES AFTER IT. The command records the
+# TERM it got and whether its scratch was still there, so a command that was
+# only killed leaves no record. The copy differs in its grace before KILL alone:
+# on a loaded host the command may need longer than that to write the record.
+mkdir -p "$STANDIN/repo/scripts" "$STANDIN/repo/tmp"
+sed 's/gone_within 5;/gone_within 100;/' "$REPO/scripts/with-test-temp.sh" \
+    > "$STANDIN/repo/scripts/with-test-temp.sh"
+chmod +x "$STANDIN/repo/scripts/with-test-temp.sh"
+if [[ "$(grep -c 'gone_within 100;' "$STANDIN/repo/scripts/with-test-temp.sh")" != 2 ]]; then
+    echo "FAIL  the copied wrapper did not get its longer grace before KILL" >&2
+    exit 1
+fi
 : > "$OUTPUT"
-FS_XFS_TEST_TMPDIR= FS_XFS_TEST_TMP_BASE="$TEST_BASE" \
-    "$REPO/scripts/with-test-temp.sh" sh -c 'printf "%s\n" "$TMPDIR"; sleep 30' \
-    > "$OUTPUT" &
+rm -f "$TERM_RECORD"
+# Expanded by the command, not here.
+# shellcheck disable=SC2016
+TERM_COMMAND='exec 2>/dev/null; trap '\''if [ -d "$TMPDIR" ]; then echo received; else echo scratch-gone; fi > "$TERM_RECORD"; exit 0'\'' TERM
+printf "%s\n" "$TMPDIR"
+eval "$ENDLESS"'
+TERM_RECORD="$TERM_RECORD" FS_XFS_TEST_TMPDIR='' FS_XFS_TEST_TMP_BASE="$STANDIN/repo/tmp" \
+    "$STANDIN/repo/scripts/with-test-temp.sh" sh -c "$TERM_COMMAND" > "$OUTPUT" &
 WRAPPER_PID=$!
 if ! wait_for_output "$WRAPPER_PID"; then
-    wait "$WRAPPER_PID" 2>/dev/null || true
+    abandon_wrapper "$WRAPPER_PID"
     echo "FAIL  wrapper exited or timed out before reporting its scratch directory" >&2
     exit 1
 fi
-# Measure signal forwarding after startup, which has its own bounded wait.
-# Harness startup time must not consume the two-second TERM deadline.
-# A lost signal cannot pass by waiting for the child's sleep to finish.
-STARTED="$(date +%s)"
 kill -TERM "$WRAPPER_PID"
-set +e
-wait "$WRAPPER_PID"
-STATUS=$?
-set -e
-ELAPSED=$(( $(date +%s) - STARTED ))
+wait_for_end "$WRAPPER_PID"
 SELECTED="$(cat "$OUTPUT")"
-if [[ "$STATUS" -ne 143 || "$ELAPSED" -ge 2 || -e "$SELECTED" ]]; then
-    echo "FAIL  TERM was not forwarded promptly with status 143 and cleanup: status=$STATUS elapsed=$ELAPSED path=$SELECTED" >&2
+RECORD="$(cat "$TERM_RECORD" 2>/dev/null || echo none)"
+if [[ "$STATUS" != 143 || "$RECORD" != received || -e "$SELECTED" ]]; then
+    echo "FAIL  TERM was not forwarded with status 143 and then cleanup: status=$STATUS command-recorded=$RECORD path=$SELECTED" >&2
     exit 1
 fi
+rm -f "$TERM_RECORD" "$STANDIN/repo/scripts/with-test-temp.sh"
+rmdir "$STANDIN/repo/scripts" "$STANDIN/repo/tmp" "$STANDIN/repo" "$STANDIN"
 
 # TERM has to reach what the command started, not only the command. Whichever
 # wrapper is named, the descendant is a real process with no handler of its
-# own, so if it outlives the bounded poll below TERM never reached it: a
-# sleeping process with a fatal signal pending is woken at once, and the
-# failure is reported rather than waited out.
+# own that never ends by itself, so if it outlives the bounded poll below
+# nothing stopped it, and the failure is reported rather than waited out.
 assert_term_stops_descendant() {
     local wrapper="$1" base="$2" label="$3"
     rm -f "$DESCENDANT_PID_FILE"
@@ -205,11 +249,11 @@ assert_term_stops_descendant() {
     FS_XFS_TEST_TMPDIR= FS_XFS_TEST_TMP_BASE="$base" \
         DESCENDANT_PID_FILE="$DESCENDANT_PID_FILE" \
         "$wrapper" sh -c \
-            'printf "%s\n" "$TMPDIR"; sleep 30 & echo "$!" > "$DESCENDANT_PID_FILE"; wait' \
+            'printf "%s\n" "$TMPDIR"; eval "$ENDLESS" & echo "$!" > "$DESCENDANT_PID_FILE"; wait' \
         > "$OUTPUT" &
     WRAPPER_PID=$!
     if ! wait_for_output "$WRAPPER_PID"; then
-        wait "$WRAPPER_PID" 2>/dev/null || true
+        abandon_wrapper "$WRAPPER_PID"
         echo "FAIL  $label: descendant test wrapper exited or timed out during startup" >&2
         exit 1
     fi
@@ -218,24 +262,20 @@ assert_term_stops_descendant() {
         sleep 0.05
     done
     if [[ ! -s "$DESCENDANT_PID_FILE" ]]; then
-        kill -TERM "$WRAPPER_PID" 2>/dev/null || true
-        wait "$WRAPPER_PID" 2>/dev/null || true
+        abandon_wrapper "$WRAPPER_PID"
         echo "FAIL  $label: descendant test did not report its pid" >&2
         exit 1
     fi
     DESCENDANT_PID="$(cat "$DESCENDANT_PID_FILE")"
     kill -TERM "$WRAPPER_PID"
-    set +e
-    wait "$WRAPPER_PID"
-    STATUS=$?
-    set -e
-    for _ in $(seq 1 100); do
+    wait_for_end "$WRAPPER_PID"
+    for _ in $(seq 1 "$STARTUP_POLLS"); do
         ! process_is_running "$DESCENDANT_PID" && break
         sleep 0.05
     done
     SELECTED="$(cat "$OUTPUT")"
     TERM_FAILED=0
-    if [[ "$STATUS" -ne 143 ]]; then
+    if [[ "$STATUS" != 143 ]]; then
         echo "FAIL  $label: process-group TERM returned status $STATUS, expected 143" >&2
         TERM_FAILED=1
     fi
@@ -293,23 +333,26 @@ rmdir "$STANDIN/repo/scripts" "$STANDIN/repo/tmp" "$STANDIN/repo" \
     "$STANDIN/fs-linux-test-harness/scripts" "$STANDIN/fs-linux-test-harness" "$STANDIN"
 
 # TERM BEFORE THE PROCESS GROUP EXISTS still stops the run. The scratch
-# directory's mktemp is held open for a second so the signal lands while the
-# wrapper is starting, ahead of the command it was asked to run; a signal lost
-# there leaves the wrapper waiting out the whole command, thirty seconds here.
+# directory's mktemp is held until the signal has been sent, so the signal
+# lands while the wrapper is starting, ahead of the command it was asked to run;
+# a signal lost there leaves the wrapper waiting for a command that never ends.
 REAL_MKTEMP="$(command -v mktemp)"
 mkdir -p "$SLOW_BIN"
 cat > "$SLOW_BIN/mktemp" <<SLOW
 #!/bin/sh
 case "\$*" in
-    *fs-xfs-tests*) : > "$STARTING_MARK"; sleep 1 ;;
+    *fs-xfs-tests*)
+        : > "$STARTING_MARK"
+        while [ ! -e "$STARTING_RELEASE" ] && kill -0 "$TEST_PID" 2>/dev/null; do sleep 0.05; done
+        ;;
 esac
 exec "$REAL_MKTEMP" "\$@"
 SLOW
 chmod +x "$SLOW_BIN/mktemp"
 : > "$OUTPUT"
-rm -f "$STARTING_MARK"
+rm -f "$STARTING_MARK" "$STARTING_RELEASE"
 PATH="$SLOW_BIN:$PATH" FS_XFS_TEST_TMPDIR= FS_XFS_TEST_TMP_BASE="$TEST_BASE" \
-    "$REPO/scripts/with-test-temp.sh" sh -c 'printf "%s\n" "$TMPDIR"; sleep 30' \
+    "$REPO/scripts/with-test-temp.sh" sh -c 'printf "%s\n" "$TMPDIR"; eval "$ENDLESS"' \
     > "$OUTPUT" &
 WRAPPER_PID=$!
 for _ in $(seq 1 "$STARTUP_POLLS"); do
@@ -317,24 +360,20 @@ for _ in $(seq 1 "$STARTUP_POLLS"); do
     sleep 0.05
 done
 if [[ ! -e "$STARTING_MARK" ]]; then
-    kill -TERM "$WRAPPER_PID" 2>/dev/null || true
-    wait "$WRAPPER_PID" 2>/dev/null || true
+    : > "$STARTING_RELEASE"
+    abandon_wrapper "$WRAPPER_PID"
     echo "FAIL  the wrapper never reached its scratch directory's mktemp" >&2
     exit 1
 fi
-STARTED="$(date +%s)"
 kill -TERM "$WRAPPER_PID"
-set +e
-wait "$WRAPPER_PID"
-STATUS=$?
-set -e
-ELAPSED=$(( $(date +%s) - STARTED ))
+: > "$STARTING_RELEASE"
+wait_for_end "$WRAPPER_PID"
 LEFT="$(compgen -G "$TEST_BASE/fs-xfs-tests.*" || true)"
-if [[ "$STATUS" -ne 143 || "$ELAPSED" -ge 20 || -n "$LEFT" ]]; then
-    echo "FAIL  TERM during startup did not stop the run: status=$STATUS elapsed=$ELAPSED left=$LEFT" >&2
+if [[ "$STATUS" != 143 || -n "$LEFT" ]]; then
+    echo "FAIL  TERM during startup did not stop the run: status=$STATUS left=$LEFT" >&2
     exit 1
 fi
-rm -f "$SLOW_BIN/mktemp" "$STARTING_MARK"
+rm -f "$SLOW_BIN/mktemp" "$STARTING_MARK" "$STARTING_RELEASE"
 rmdir "$SLOW_BIN"
 
 STARTUP_BLOCKER="$TEST_BASE/not-a-directory"
