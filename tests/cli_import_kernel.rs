@@ -138,28 +138,7 @@ impl Graded {
 }
 
 fn copy(base: &Path, tag: &str) -> scratch::Volume {
-    scratch::Volume::copy_of(SUITE, base, &format!("{}-{tag}.img", std::process::id()))
-}
-
-fn copy_for_kill_loop(base: &Path, tag: &str) -> scratch::Volume {
-    #[cfg(target_os = "linux")]
-    {
-        let name = format!("{}-{tag}.img", std::process::id());
-        // Each attempt still has its own writable image. On filesystems
-        // with reflinks, the copies share the fixture's untouched extents.
-        let volume = scratch::Volume::empty(SUITE, &name, 0);
-        let cloned = std::process::Command::new("cp")
-            .args(["--reflink=always", "--"])
-            .arg(base)
-            .arg(volume.path())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|status| status.success());
-        if cloned {
-            return volume;
-        }
-    }
-    copy(base, tag)
+    scratch::Volume::replay_copy(SUITE, base, &format!("{}-{tag}.img", std::process::id()))
 }
 
 /// `fs.xfs`, for a run that will be SIGKILLed or that times one, with its
@@ -458,7 +437,7 @@ fn start_candidate(
 fn uninterrupted(base: &Path, tag: &str, args: &[&str], input: Input<'_>) -> Duration {
     (0..3)
         .map(|run| {
-            let volume = copy_for_kill_loop(base, &format!("{tag}-timed-{run}"));
+            let volume = copy(base, &format!("{tag}-timed-{run}"));
             let (child, started) = start_candidate(volume.path(), args, input);
             let out = child.wait_with_output().expect("wait for fs.xfs");
             assert!(out.status.success(), "{tag} timing run: {}", stderr(&out));
@@ -504,7 +483,7 @@ fn kill_loop(
     let mut seed = u64::from(std::process::id()) ^ 0x581;
     let mut killed = 0;
     for attempt in 0..attempts {
-        let victim = copy_for_kill_loop(base, &format!("{tag}-{attempt}"));
+        let victim = copy(base, &format!("{tag}-{attempt}"));
         let (mut child, started) = start_candidate(victim.path(), args, input);
         seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
         std::thread::sleep(window.delay(seed));
@@ -573,7 +552,7 @@ fn kill_after_third_gather(base: &Path, data: &[u8], old_sum: &str, attempts: us
     let tag = "full-import-gather";
     let new_sum = sha256_hex(data);
     for attempt in 0..attempts {
-        let victim = copy_for_kill_loop(base, &format!("{tag}-{attempt}"));
+        let victim = copy(base, &format!("{tag}-{attempt}"));
         let mut child = unsynced_tool()
             .arg(victim.path())
             .args(["import", "--replace", "--verify", "-", "/victim.bin"])
@@ -694,7 +673,11 @@ fn arbitrary_kills_during_import_leave_a_replayable_volume() {
 fn arbitrary_kills_during_write_leave_a_replayable_volume() {
     const ATTEMPTS: usize = 100;
     const FULL_ATTEMPTS: usize = 6;
-    let base = fixture("xfscli-v5.img");
+    let fixture = fixture("xfscli-v5.img");
+    let local_base = scratch::guest_replay_root().map(|_| copy(&fixture, "arbitrary-write-base"));
+    let base = local_base
+        .as_ref()
+        .map_or(fixture, |image| image.path().to_path_buf());
     // The CLI reads all of stdin before writing the file in one operation.
     // 16 MiB still exercises that same data write and journal checkpoint.
     let data_path = source("arbitrary-write", &pattern(16 << 20, 43));
