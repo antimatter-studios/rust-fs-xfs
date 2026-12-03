@@ -897,6 +897,79 @@ mod tests {
         assert_eq!(got, recs);
     }
 
+    fn assert_read_rejects_bad_leaf_boundary(left: Extent, right: Extent) {
+        use crate::inode::{offsets as di, Inode, XFS_DINODE_MAGIC, XFS_DINODE_V3_SIZE};
+        use fs_core::BlockRead;
+        use std::sync::Arc;
+
+        struct Image(Vec<u8>);
+
+        impl BlockRead for Image {
+            fn size_bytes(&self) -> u64 {
+                self.0.len() as u64
+            }
+
+            fn read_at(&self, offset: u64, buf: &mut [u8]) -> fs_core::Result<()> {
+                let start = usize::try_from(offset).unwrap();
+                buf.copy_from_slice(&self.0[start..start + buf.len()]);
+                Ok(())
+            }
+        }
+
+        let sb = v5_superblock();
+        let ino = 128u64;
+        let mut raw = vec![0; usize::from(sb.inodesize)];
+        raw[di::MAGIC..di::MAGIC + 2].copy_from_slice(&XFS_DINODE_MAGIC.to_be_bytes());
+        raw[di::MODE..di::MODE + 2].copy_from_slice(&0o100644u16.to_be_bytes());
+        raw[di::VERSION] = 3;
+        raw[di::FORMAT] = 3; // Btree
+        raw[di::SIZE..di::SIZE + 8].copy_from_slice(&(2 * u64::from(sb.blocksize)).to_be_bytes());
+        raw[di::NEXTENTS..di::NEXTENTS + 4].copy_from_slice(&2u32.to_be_bytes());
+        raw[di::INO..di::INO + 8].copy_from_slice(&ino.to_be_bytes());
+        raw[di::UUID..di::UUID + 16].copy_from_slice(&sb.meta_uuid);
+        let fork_len = raw.len() - XFS_DINODE_V3_SIZE;
+        raw[XFS_DINODE_V3_SIZE..].copy_from_slice(&root(1, fork_len, &[(0, 42), (1, 43)]));
+        let crc = crc32c_with_zeroed_crc(&raw, di::CRC);
+        raw[di::CRC..di::CRC + 4].copy_from_slice(&crc.to_le_bytes());
+        let inode = Inode::parse(&raw, &sb, ino).unwrap();
+
+        let mut image = vec![0x5a; 128 * BLOCK_SIZE];
+        image[42 * BLOCK_SIZE..43 * BLOCK_SIZE].copy_from_slice(&leaf(&sb, ino, 42, &[left]));
+        image[43 * BLOCK_SIZE..44 * BLOCK_SIZE].copy_from_slice(&leaf(&sb, ino, 43, &[right]));
+        let fs = crate::Filesystem {
+            device: Arc::new(Image(image)),
+            sb,
+            replayed: false,
+            writable: None,
+            overlay: None,
+            oldest_record: Default::default(),
+            next_head: Default::default(),
+            wraps: Default::default(),
+            logged_anything: Default::default(),
+            write_failed: Default::default(),
+            realtime: None,
+        };
+
+        // This block is mapped even when the binary search would miss it.
+        let mut buf = [0xcc; 4];
+        let result = fs.read_at(&inode, &raw, BLOCK_SIZE as u64, &mut buf);
+        assert!(
+            matches!(result, Err(Error::BadSuperblock(_))),
+            "read returned {result:?} with bytes {buf:02x?}"
+        );
+        assert_eq!(buf, [0xcc; 4]);
+    }
+
+    #[test]
+    fn read_rejects_reversed_bmbt_leaves() {
+        assert_read_rejects_bad_leaf_boundary(ext(1, 100, 1), ext(0, 110, 1));
+    }
+
+    #[test]
+    fn read_rejects_overlapping_bmbt_leaves() {
+        assert_read_rejects_bad_leaf_boundary(ext(0, 100, 2), ext(1, 110, 1));
+    }
+
     /// The layout trap: pointers sit after room for `maxrecs` keys, not
     /// after the keys in use. A root with two children in a fork with
     /// space for many is the case that catches getting this wrong.
