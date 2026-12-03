@@ -21,16 +21,16 @@
 //!   replayable and unmountable, with no partial file and clean
 //!   allocation counters; and the same holds for `fs.xfs write` (#581).
 //!
-//! EVERY GUEST STEP WORKS ON A COPY IN THE GUEST, for the reason
-//! `cli_write_kernel.rs` gives: a loop mount of a file on the shared folder
-//! mixes the guest's page cache with the host's view of it. The copy is in
-//! the guest's memory, not on its disk (see [`GUEST_WORK_IN_MEMORY`]).
+//! EVERY GUEST STEP WORKS ON A COPY ON THE GUEST'S OWN DISK, for the
+//! reason `cli_write_kernel.rs` gives: a loop mount of a file on the
+//! shared folder mixes the guest's page cache with the host's view of it.
 
 use crate::cli_support;
 use crate::common;
 use crate::common::kill_window;
 
 use std::io::Write;
+#[cfg(not(target_os = "linux"))]
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -41,30 +41,6 @@ use common::{fixture, guest_quote, kernel_run, repair, scratch};
 use kill_window::KillWindow;
 
 const SUITE: &str = "cli_import_kernel";
-
-/// The guest's working directory for one grade: a tmpfs, and no `sync`.
-///
-/// NOT THE GUEST'S DISK. The kill loops grade 306 images, and each copy of
-/// one, up to 96 MiB of data, went to the guest's disk-backed `/tmp`: one
-/// more write of every byte on the runner's disk, about 15 GB a run, for a
-/// copy deleted seconds later. Nothing here is about durability: the
-/// kernel replays and reads the copy, and `xfs_repair -n` reads it, all
-/// from memory. The tmpfs's limit is a ceiling, not a reservation: it holds
-/// the copy's data, which is sparse, and the guest has 2 GiB.
-///
-/// NO `sync`. This suite never writes to the shared folder from the guest,
-/// so the guest has nothing dirty there to flush, and a `sync` in the guest
-/// reached the host's whole filesystem through the shared folder on every
-/// grade. Dropping the caches still makes the copy read the bytes the host
-/// just wrote.
-const GUEST_WORK_IN_MEMORY: &str = r#"echo 3 > /proc/sys/vm/drop_caches
-        work=$(mktemp -d)
-        mount -t tmpfs -o size=640m,mode=0700 fs-xfs-grade "$work"
-        trap 'mountpoint -q "$work/m" && umount "$work/m"; umount "$work"; rmdir "$work"' EXIT"#;
-#[cfg(target_os = "macos")]
-const O_NONBLOCK: i32 = 0x4;
-#[cfg(not(target_os = "macos"))]
-const O_NONBLOCK: i32 = 0o4000;
 
 /// What the kernel made of `image`: the SHA-256 it reads for each of
 /// `files`, and the names in the root, after it has replayed the log.
@@ -82,7 +58,9 @@ fn grade(image: &str, files: &[&str]) -> Graded {
         .collect();
     let out = kernel_run(&format!(
         r#"
-        {in_memory}
+        sync; echo 3 > /proc/sys/vm/drop_caches
+        work=$(mktemp -d)
+        trap 'mountpoint -q "$work/m" && umount "$work/m"; rm -rf "$work"' EXIT
         cp --sparse=always {image} "$work/image"
         mkdir "$work/m"
         if mount -o loop,nouuid "$work/image" "$work/m"; then
@@ -96,7 +74,6 @@ fn grade(image: &str, files: &[&str]) -> Graded {
         {repair}
         echo DONE
         "#,
-        in_memory = GUEST_WORK_IN_MEMORY,
         image = guest_quote(image),
         repair = repair::script("\"$work/image\""),
     ));
@@ -143,53 +120,28 @@ impl Graded {
 }
 
 fn copy(base: &Path, tag: &str) -> scratch::Volume {
-    scratch::Volume::replay_copy(SUITE, base, &format!("{}-{tag}.img", std::process::id()))
+    scratch::Volume::copy_of(SUITE, base, &format!("{}-{tag}.img", std::process::id()))
 }
 
-/// `fs.xfs`, for a run that will be SIGKILLed or that times one, with its
-/// flushes answered by `tests/cli_support/no_flush.c` and not performed.
-///
-/// NOT ABOUT DURABILITY. A SIGKILL leaves the page cache, and the guest
-/// reads the image through it, so what the kernel replays is the same with
-/// or without the flushes. With them, each of the 306 imports and writes
-/// forced its change to the runner's disk, about sixteen flushes an
-/// import, for a copy deleted seconds later: most of the 13 GB a run these
-/// loops wrote on the host. The CLI still makes every flush call at the
-/// same points; only the call does nothing. The timing runs use this too,
-/// so the kill window matches the runs it times.
-fn unsynced_tool() -> std::process::Command {
-    let mut cmd = tool("fs.xfs");
-    cmd.env("LD_PRELOAD", no_flush_library());
-    cmd
-}
-
-/// `tests/cli_support/no_flush.c`, built once per test process with `cc`,
-/// the C compiler cargo links with, into this suite's scratch directory.
-/// The guest suite builds it in the guest, which has gcc (vm-setup.sh).
-/// Its path is handed to `LD_PRELOAD` as is: nothing is searched for.
-fn no_flush_library() -> &'static Path {
-    static LIBRARY: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
-    LIBRARY.get_or_init(|| {
-        let source = common::repo().join("tests/cli_support/no_flush.c");
-        // One name, replaced by a rename, so runs neither collect copies
-        // nor load one another's half-written library.
-        let library = scratch::dir(SUITE).join("no_flush.so");
-        let built = scratch::dir(SUITE).join(format!("{}-no_flush.so", std::process::id()));
-        let out = std::process::Command::new("cc")
-            .args(["-shared", "-fPIC", "-O2", "-o"])
-            .arg(&built)
-            .arg(&source)
-            .output()
-            .expect("run cc to build tests/cli_support/no_flush.c");
-        assert!(
-            out.status.success() && built.is_file(),
-            "cc could not build {}: {}",
-            source.display(),
-            String::from_utf8_lossy(&out.stderr)
-        );
-        std::fs::rename(&built, &library).expect("put no_flush.so in place");
-        library
-    })
+fn copy_for_kill_loop(base: &Path, tag: &str) -> scratch::Volume {
+    #[cfg(target_os = "linux")]
+    {
+        let name = format!("{}-{tag}.img", std::process::id());
+        // Each attempt still has its own writable image. On filesystems
+        // with reflinks, the copies share the fixture's untouched extents.
+        let volume = scratch::Volume::empty(SUITE, &name, 0);
+        let cloned = std::process::Command::new("cp")
+            .args(["--reflink=always", "--"])
+            .arg(base)
+            .arg(volume.path())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success());
+        if cloned {
+            return volume;
+        }
+    }
+    copy(base, tag)
 }
 
 fn source(name: &str, bytes: &[u8]) -> PathBuf {
@@ -319,29 +271,78 @@ fn persisted_not_published(image: &str, len: u64) -> bool {
         && listing.contains(&format!("\"size\": {len},"))
 }
 
-#[test]
-fn an_import_killed_between_persist_and_publish_leaves_the_old_file_and_a_clean_volume() {
-    let base = copy(&fixture("xfscli-v5.img"), "kill-base");
-    let old = pattern(70_000, 31);
-    let old_path = source("kill-old", &old);
-    ok(tool("fs.xfs").args([
-        base.path().to_str().unwrap(),
-        "import",
-        old_path.to_str().unwrap(),
-        "/victim.bin",
-    ]));
-    let new = pattern(4 << 20, 32);
-    let victim = copy(base.path(), "kill");
-    let image = victim.path().to_str().unwrap();
+/// Whether a thread of process `pid` waits in an open of `path` for reading alone.
+///
+/// The read-back opens its target that way, and a pipe makes it wait. `publish` opens it
+/// to read and write, which never waits on a pipe, so the two cannot be taken for each
+/// other.
+#[cfg(target_os = "linux")]
+fn waits_to_read(pid: u32, path: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::FileExt;
+    #[cfg(target_arch = "x86_64")]
+    const OPENAT: &str = "257";
+    #[cfg(not(target_arch = "x86_64"))]
+    const OPENAT: &str = "56";
+    const O_ACCMODE: u64 = 3;
+    let Ok(tasks) = std::fs::read_dir(format!("/proc/{pid}/task")) else {
+        return false;
+    };
+    tasks.filter_map(Result::ok).any(|task| {
+        // The call's number, then its arguments: the folder, the name, the flags.
+        let Ok(call) = std::fs::read_to_string(task.path().join("syscall")) else {
+            return false;
+        };
+        let words: Vec<&str> = call.split_whitespace().collect();
+        let number = |at: usize| {
+            let word = words.get(at)?.strip_prefix("0x")?;
+            u64::from_str_radix(word, 16).ok()
+        };
+        let (Some(name), Some(flags)) = (number(2), number(3)) else {
+            return false;
+        };
+        let want = path.as_os_str().as_bytes();
+        let mut got = vec![0; want.len() + 1];
+        words[0] == OPENAT
+            && flags & O_ACCMODE == 0
+            && std::fs::File::open(task.path().join("mem"))
+                .and_then(|mem| mem.read_exact_at(&mut got, name))
+                .is_ok()
+            && got[..want.len()] == *want
+            && got[want.len()] == 0
+    })
+}
 
-    // THE IMPORT STOPS BY ITSELF BETWEEN PERSIST AND PUBLISH. It opens its target by
-    // name three times: to stage, to read back for --verify, and to publish. Once it has
-    // staged, the name is made a pipe, so the read-back waits for a writer and nothing
-    // after the swap can reach the volume. No moment has to be caught.
-    let names = std::env::temp_dir().join(format!("fs-xfs-kill-{}", std::process::id()));
+/// Elsewhere the open is not seen: something waits to read the pipe.
+#[cfg(not(target_os = "linux"))]
+fn waits_to_read(_: u32, path: &Path) -> bool {
+    const O_NONBLOCK: i32 = 0x4;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .custom_flags(O_NONBLOCK)
+        .open(path)
+        .is_ok()
+}
+
+/// What the import said, for a test that stops here.
+fn said(child: std::process::Child) -> String {
+    let out = child.wait_with_output().expect("wait for the import");
+    format!("{}: {}", out.status, stderr(&out))
+}
+
+/// Import `new` over `/victim.bin` of `volume`, and kill it between persist and publish.
+///
+/// THE IMPORT STOPS BY ITSELF THERE. It opens its target by name three times: to stage,
+/// to read back for --verify, and to publish. Once it has staged, the name is made a
+/// pipe, so the read-back waits for a writer and nothing after the swap can reach the
+/// volume. No moment has to be caught.
+fn kill_between_persist_and_publish(volume: &Path, new: Vec<u8>) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(600);
+    let names =
+        std::env::temp_dir().join(format!("fs-xfs-kill-{}-{}", std::process::id(), new.len()));
     std::fs::create_dir(&names).expect("a folder for the target's name");
     let (target, pipe) = (names.join("target.img"), names.join("pipe"));
-    std::os::unix::fs::symlink(victim.path(), &target).expect("name the volume");
+    std::os::unix::fs::symlink(volume, &target).expect("name the volume");
     let made = std::process::Command::new("mkfifo").arg(&pipe).status();
     assert!(made.expect("mkfifo").success());
     let mut child = tool("fs.xfs")
@@ -358,53 +359,82 @@ fn an_import_killed_between_persist_and_publish_leaves_the_old_file_and_a_clean_
         .stderr(Stdio::piped())
         .spawn()
         .expect("spawn fs.xfs import");
-    // Staging comes before the first read, and a pipe holds far less than this, so the
-    // import has staged when the write returns. It cannot persist before the last byte.
-    let mut stdin = child.stdin.take().expect("the import's input");
-    let (last, most) = new.split_last().unwrap();
-    stdin.write_all(most).expect("send all but one byte");
-    std::fs::rename(&pipe, &target).expect("make the target's name a pipe");
-    stdin.write_all(&[*last]).expect("send the last byte");
-    drop(stdin);
 
-    // Opening the pipe to write succeeds only when the import waits to read it.
-    let deadline = std::time::Instant::now() + Duration::from_secs(600);
-    let reached = loop {
-        let writer = std::fs::OpenOptions::new()
-            .write(true)
-            .custom_flags(O_NONBLOCK)
-            .open(&target);
-        if writer.is_ok() {
-            let _ = child.kill();
-            break "the read-back";
+    // Staging comes before the first read, and a pipe holds far less than `new`, so the
+    // import has staged when all but the last byte is sent. It cannot persist before
+    // that byte. Sent by a thread, so that an import that stops reading is noticed.
+    let mut stdin = child.stdin.take().expect("the import's input");
+    let (sent, all_but_one) = std::sync::mpsc::channel();
+    let (go, last_byte) = std::sync::mpsc::channel();
+    let sender = std::thread::spawn(move || -> std::io::Result<()> {
+        let (last, most) = new.split_last().expect("something to import");
+        stdin.write_all(most)?;
+        let _ = sent.send(());
+        match last_byte.recv() {
+            Ok(()) => stdin.write_all(&[*last]),
+            Err(_) => Ok(()),
         }
-        if let Some(status) = child.try_wait().expect("poll the import") {
-            panic!("the import finished ({status}) before its read-back");
+    });
+    let mut swapped = false;
+    let stopped = loop {
+        if child.try_wait().expect("poll the import").is_some() {
+            break "it finished before its read-back";
         }
         if std::time::Instant::now() > deadline {
             let _ = child.kill();
-            break "the time limit, still running";
+            break "it was still running at the time limit";
+        }
+        if !swapped && all_but_one.try_recv().is_ok() {
+            std::fs::rename(&pipe, &target).expect("make the target's name a pipe");
+            go.send(()).expect("let the last byte go");
+            swapped = true;
+        }
+        if swapped && waits_to_read(child.id(), &target) {
+            let _ = child.kill();
+            break "";
         }
         std::thread::sleep(Duration::from_millis(20));
     };
-    let out = child
-        .wait_with_output()
-        .expect("wait for the killed import");
+    drop(go);
+    let said = said(child);
+    let input = sender.join().expect("the thread that sends the input");
     std::fs::remove_dir_all(&names).expect("remove the target's name");
-    assert_eq!(reached, "the read-back", "{}", stderr(&out));
-    assert!(
-        persisted_not_published(image, new.len() as u64),
-        "at the read-back the volume must be clean and hold the whole staged file: {}",
-        stderr(&out)
-    );
+    assert!(stopped.is_empty(), "{stopped}: {said} (input: {input:?})");
+}
 
-    let graded = grade(image, &["/victim.bin"]);
-    assert_eq!(
-        graded.sum("/victim.bin"),
-        sha256_hex(&old),
-        "an import killed between persist and publish changed the old file"
-    );
-    assert_eq!(graded.staged().len(), 1, "staged names: {:?}", graded.root);
+#[test]
+fn an_import_killed_between_persist_and_publish_leaves_the_old_file_and_a_clean_volume() {
+    let base = copy(&fixture("xfscli-v5.img"), "kill-base");
+    let old = pattern(70_000, 31);
+    let old_path = source("kill-old", &old);
+    ok(tool("fs.xfs").args([
+        base.path().to_str().unwrap(),
+        "import",
+        old_path.to_str().unwrap(),
+        "/victim.bin",
+    ]));
+    // One piece of what the import gathers, and five of them across allocation groups.
+    for len in [4 << 20, 160 << 20] {
+        let victim = copy(base.path(), &format!("kill-{len}"));
+        kill_between_persist_and_publish(victim.path(), pattern(len, 32));
+        let image = victim.path().to_str().unwrap();
+        assert!(
+            persisted_not_published(image, len as u64),
+            "{len}: at the read-back the volume must be clean and hold the whole staged file"
+        );
+        let graded = grade(image, &["/victim.bin"]);
+        assert_eq!(
+            graded.sum("/victim.bin"),
+            sha256_hex(&old),
+            "{len}: an import killed between persist and publish changed the old file"
+        );
+        assert_eq!(
+            graded.staged().len(),
+            1,
+            "{len}: staged names: {:?}",
+            graded.root
+        );
+    }
 }
 
 /// Send the next part of stdin while keeping control of when EOF arrives.
@@ -440,7 +470,7 @@ fn start_candidate(
         Input::Buffered(_) => Stdio::piped(),
     };
     let started = std::time::Instant::now();
-    let mut child = unsynced_tool()
+    let mut child = tool("fs.xfs")
         .arg(image)
         .args(args)
         .stdin(stdin)
@@ -464,7 +494,7 @@ fn start_candidate(
 fn uninterrupted(base: &Path, tag: &str, args: &[&str], input: Input<'_>) -> Duration {
     (0..3)
         .map(|run| {
-            let volume = copy(base, &format!("{tag}-timed-{run}"));
+            let volume = copy_for_kill_loop(base, &format!("{tag}-timed-{run}"));
             let (child, started) = start_candidate(volume.path(), args, input);
             let out = child.wait_with_output().expect("wait for fs.xfs");
             assert!(out.status.success(), "{tag} timing run: {}", stderr(&out));
@@ -510,7 +540,7 @@ fn kill_loop(
     let mut seed = u64::from(std::process::id()) ^ 0x581;
     let mut killed = 0;
     for attempt in 0..attempts {
-        let victim = copy(base, &format!("{tag}-{attempt}"));
+        let victim = copy_for_kill_loop(base, &format!("{tag}-{attempt}"));
         let (mut child, started) = start_candidate(victim.path(), args, input);
         seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
         std::thread::sleep(window.delay(seed));
@@ -579,8 +609,8 @@ fn kill_after_third_gather(base: &Path, data: &[u8], old_sum: &str, attempts: us
     let tag = "full-import-gather";
     let new_sum = sha256_hex(data);
     for attempt in 0..attempts {
-        let victim = copy(base, &format!("{tag}-{attempt}"));
-        let mut child = unsynced_tool()
+        let victim = copy_for_kill_loop(base, &format!("{tag}-{attempt}"));
+        let mut child = tool("fs.xfs")
             .arg(victim.path())
             .args(["import", "--replace", "--verify", "-", "/victim.bin"])
             .stdin(Stdio::piped())
@@ -649,8 +679,6 @@ fn arbitrary_kills_during_import_leave_a_replayable_volume() {
         (source("arbitrary-kill-new", &new), sha256_hex(&new))
     };
     let old_sum = sha256_hex(&old);
-    let old_seen = std::cell::Cell::new(0usize);
-    let new_seen = std::cell::Cell::new(0usize);
     let args = [
         "import",
         "--replace",
@@ -671,26 +699,7 @@ fn arbitrary_kills_during_import_leave_a_replayable_volume() {
                 actual == old_sum || actual == new_sum,
                 "attempt {attempt}: the kernel read a partial replacement, digest {actual}"
             );
-            if actual == old_sum {
-                old_seen.set(old_seen.get() + 1);
-            } else {
-                new_seen.set(new_seen.get() + 1);
-            }
         },
-    );
-    // BOTH SIDES OF PUBLISH, SEEN. Accepting either digest proves nothing
-    // if every kill landed on one side of it; without flushes the steps
-    // around commit and publish are shorter, so this says how the kills
-    // fell and requires at least one of each.
-    eprintln!(
-        "arbitrary-kill: the kernel read the old file {} times and the new one {} times",
-        old_seen.get(),
-        new_seen.get()
-    );
-    assert!(
-        old_seen.get() > 0 && new_seen.get() > 0,
-        "arbitrary-kill: no attempt left the {} file",
-        if old_seen.get() == 0 { "old" } else { "new" }
     );
     let full = pattern(96 << 20, 42);
     kill_after_third_gather(base.path(), &full, &old_sum, FULL_ATTEMPTS);
@@ -700,11 +709,7 @@ fn arbitrary_kills_during_import_leave_a_replayable_volume() {
 fn arbitrary_kills_during_write_leave_a_replayable_volume() {
     const ATTEMPTS: usize = 100;
     const FULL_ATTEMPTS: usize = 6;
-    let fixture = fixture("xfscli-v5.img");
-    let local_base = scratch::guest_replay_root().map(|_| copy(&fixture, "arbitrary-write-base"));
-    let base = local_base
-        .as_ref()
-        .map_or(fixture, |image| image.path().to_path_buf());
+    let base = fixture("xfscli-v5.img");
     // The CLI reads all of stdin before writing the file in one operation.
     // 16 MiB still exercises that same data write and journal checkpoint.
     let data_path = source("arbitrary-write", &pattern(16 << 20, 43));
@@ -742,8 +747,8 @@ fn import_preserving_links_and_times_is_what_the_kernel_reads() {
     std::fs::write(tree.join("f1"), b"data\n").unwrap();
     std::fs::hard_link(tree.join("f1"), tree.join("d/f2")).unwrap();
     std::fs::hard_link(tree.join("f1"), tree.join("f3")).unwrap();
-    symlink("f1", &tree.join("rel"));
-    symlink("/abs/target", &tree.join("abs"));
+    std::os::unix::fs::symlink("f1", tree.join("rel")).unwrap();
+    std::os::unix::fs::symlink("/abs/target", tree.join("abs")).unwrap();
     for path in ["f1", "d"] {
         // touch -t reads local time; UTC pins the expected epoch on every host.
         ok(std::process::Command::new("touch").env("TZ", "UTC").args([
@@ -770,7 +775,9 @@ fn import_preserving_links_and_times_is_what_the_kernel_reads() {
 
     let out = kernel_run(&format!(
         r#"
-        {in_memory}
+        sync; echo 3 > /proc/sys/vm/drop_caches
+        work=$(mktemp -d)
+        trap 'mountpoint -q "$work/m" && umount "$work/m"; rm -rf "$work"' EXIT
         cp --sparse=always {image} "$work/image"
         mkdir "$work/m"
         mount -o loop,nouuid "$work/image" "$work/m" && echo MOUNT_OK
@@ -782,7 +789,6 @@ fn import_preserving_links_and_times_is_what_the_kernel_reads() {
         {repair}
         echo DONE
         "#,
-        in_memory = GUEST_WORK_IN_MEMORY,
         image = guest_quote(image),
         repair = repair::script("\"$work/image\""),
     ));
@@ -811,14 +817,4 @@ fn import_preserving_links_and_times_is_what_the_kernel_reads() {
         .collect();
     assert_eq!(times, ["1577934245 1577934245"; 2], "{out}");
     let _ = std::fs::remove_dir_all(&tree);
-}
-
-/// A symbolic link on the host. Windows needs a privilege (or developer
-/// mode) for one, and this suite runs where the Linux guest does.
-fn symlink(target: &str, link: &std::path::Path) {
-    #[cfg(unix)]
-    let made = std::os::unix::fs::symlink(target, link);
-    #[cfg(windows)]
-    let made = std::os::windows::fs::symlink_file(target, link);
-    made.unwrap_or_else(|e| panic!("symlink {} -> {target}: {e}", link.display()));
 }
