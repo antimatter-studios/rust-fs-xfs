@@ -7,4 +7,4 @@
   (for example 1 KiB blocks with 512-byte inodes and 262,152 blocks a group),
   every change to an inode in group 1 or later named a buffer straddling two
   clusters, and the kernel's log recovery read and wrote the wrong range. The
-  buffer is now counted as `xfs_imap` counts it (#670).
+  buffer is now counted as `xfs_imap` counts it (#670, #674).
