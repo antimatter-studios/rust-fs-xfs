@@ -958,7 +958,7 @@ impl WritableCopy {
     fn new(name: &str) -> Self {
         let src = common::fixture(IMAGE);
         let dst = src.with_file_name(name);
-        std::fs::copy(&src, &dst)
+        common::scratch::sparse_copy(&src, &dst)
             .unwrap_or_else(|e| panic!("copying .vm-share/{IMAGE} to {name}: {e}"));
         WritableCopy(dst)
     }
