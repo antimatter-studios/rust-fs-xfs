@@ -771,3 +771,70 @@ fn a_directory_is_not_removed_through_an_entry_that_is_not_its_own() {
     });
     refused(&disk, "a move", |fs| fs.rename(root, b"f", d, b"f"));
 }
+
+/// Operations that are one logged record, refused at each point space can
+/// run out: nothing but the record is written, and it is not.
+#[test]
+fn an_operation_of_one_record_that_finds_no_space_writes_nothing() {
+    let disk = formatted(4096);
+    let fs = disk.mount();
+    let root = fs.superblock().rootino;
+    let (f, _) = file(&fs, "f", 1);
+    // A directory about to leave its inode, one about to leave its block,
+    // and one about to outgrow its leaf.
+    let dirs: Vec<u64> = [4usize, 60, 900]
+        .into_iter()
+        .enumerate()
+        .map(|(d, names)| {
+            let name = format!("dir{d}");
+            let (dir, _) = fs
+                .create_directory(root, name.as_bytes(), 0o040755)
+                .unwrap();
+            for n in 0..names {
+                fs.link(f, dir, format!("{n:060}").as_bytes()).unwrap();
+            }
+            dir
+        })
+        .collect();
+    let mut n = 0;
+    while fs.read_agi(0).unwrap().freecount > 0 {
+        fs.create_file(root, format!("fill{n}").as_bytes(), 0o100644)
+            .unwrap();
+        n += 1;
+    }
+    fs.unmount().unwrap();
+    let fs = disk.mount();
+    // Every group is left one block it cannot spare.
+    for agno in 0..fs.superblock().agcount {
+        let last = *free(&fs, agno).last().unwrap();
+        set_free(&disk, &fs, agno, &[(last.0 + last.1 - 1, 1)]);
+    }
+    refused(&disk, "a file, with no inodes", |fs| {
+        fs.create_file(root, b"n", 0o100644)
+    });
+    refused(&disk, "a directory, with no inodes", |fs| {
+        fs.create_directory(root, b"n", 0o040755)
+    });
+    refused(&disk, "a symlink, with no inodes", |fs| {
+        fs.create_symlink(root, b"n", &[b'x'; 1000])
+    });
+    refused(&disk, "a write", |fs| fs.write(f, 0, &pattern(40 * 4096)));
+    refused(&disk, "an attribute", |fs| {
+        fs.set_xattr(f, b"user.a", &[7; 9000], fs_xfs::attr_write::XattrMode::Set)
+    });
+    for (d, dir) in dirs.into_iter().enumerate() {
+        // Names go in until one needs a block the group does not have.
+        let fs = disk.mount();
+        let mut n = 0;
+        let name = |n: usize| format!("more{n:060}");
+        while fs.link(f, dir, name(n).as_bytes()).is_ok() {
+            n += 1;
+            assert!(n < 2000, "directory {d} never ran out of space");
+        }
+        fs.unmount().unwrap();
+        refused(&disk, "a link", |fs| fs.link(f, dir, name(n).as_bytes()));
+        refused(&disk, "a move", |fs| {
+            fs.rename(root, b"f", dir, name(n).as_bytes())
+        });
+    }
+}
