@@ -36,7 +36,10 @@ assert set(jobs["ci-ok"]["needs"]) == set(jobs) - {"ci-ok"}
 scripts = jobs["scripts-darwin"]
 assert scripts["runs-on"] == "${{ needs.scripts-darwin-gate.outputs.runner }}"  # picked by the runner gate, as a macOS runner
 assert scripts["timeout-minutes"] <= 5
-assert not scripts.get("if") and scripts.get("needs") in ("scripts-darwin-gate", ["scripts-darwin-gate"]), "shell guards must run on every PR without fixtures"
+# The draft switch (rust-fs-ext4#723) is the one condition allowed: false
+# only on a draft pull request, which runs nothing until it is ready.
+READY_PR = "github.event_name != 'pull_request' || !github.event.pull_request.draft"
+assert scripts.get("if") in (None, READY_PR) and scripts.get("needs") in ("scripts-darwin-gate", ["scripts-darwin-gate"]), "shell guards must run on every PR without fixtures"
 scripts_step = next(step for step in scripts["steps"] if step.get("id") == "scripts")
 before_scripts = scripts["steps"][:scripts["steps"].index(scripts_step)]
 assert any("brew install --quiet ripgrep" in step.get("run", "")

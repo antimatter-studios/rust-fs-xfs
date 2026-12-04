@@ -79,6 +79,7 @@ on:
   # against main it ran, and found a real failure the stacked version
   # could never have found.
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   # Callable so the release workflow runs THIS gate rather than keeping
   # its own copy. The two previously duplicated ~150 lines of kernel
   # validation and drifted three separate times — the release gate lost
@@ -128,6 +129,7 @@ env:
 
 jobs:
   changes-gate:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: antimatter-vps-gate
     timeout-minutes: 1
     outputs:
@@ -146,6 +148,7 @@ jobs:
   # run only when the answer is true, and ci-ok accepts their skip when, and
   # only when, it is false.
   changes:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     needs: changes-gate
     name: changes (does this need the full pipeline?)
     runs-on: ${{ needs.changes-gate.outputs.runner }}
@@ -210,6 +213,7 @@ jobs:
           echo "code=$code" >> "$GITHUB_OUTPUT"
 
   unit-gate:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: antimatter-vps-gate
     timeout-minutes: 1
     outputs:
@@ -219,6 +223,7 @@ jobs:
         run: runner-gate pick linux-x64
 
   unit:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     needs: unit-gate
     name: unit (no tools, no fixtures)
     runs-on: ${{ needs.unit-gate.outputs.runner }}
@@ -292,6 +297,7 @@ jobs:
           if-no-files-found: error
 
   scripts-darwin-gate:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: antimatter-vps-gate
     timeout-minutes: 1
     outputs:
@@ -301,6 +307,7 @@ jobs:
         run: runner-gate pick macos-arm64
 
   scripts-darwin:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     needs: scripts-darwin-gate
     name: scripts-darwin (Bash 3.2)
     runs-on: ${{ needs.scripts-darwin-gate.outputs.runner }}
@@ -940,6 +947,7 @@ jobs:
           if-no-files-found: error
 
   semver-gate:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: antimatter-vps-gate
     timeout-minutes: 1
     outputs:
@@ -949,6 +957,7 @@ jobs:
         run: runner-gate pick linux-x64
 
   semver:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     needs: semver-gate
     # `chore check:semver`: this tree's public API against the newest
     # version on crates.io, refusing a break the version in Cargo.toml does
@@ -986,7 +995,7 @@ jobs:
         run: chore check:semver
 
   ci-ok-gate:
-    if: always()
+    if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && always()
     needs: [changes-gate, changes, unit-gate, unit, scripts-darwin-gate, scripts-darwin, fixtures-gate, fixtures, test-gate, test, test-kernel-new-gate, test-kernel-new, test-arm64-gate, test-arm64, test-darwin-gate, test-darwin, suite-in-vm-gate, suite-in-vm, cli-gate, cli, semver-gate, semver]
     runs-on: antimatter-vps-gate
     timeout-minutes: 1
@@ -1003,7 +1012,7 @@ jobs:
     # leaving a required check that never reports — which GitHub reads as
     # permanently pending, with nothing to point at. It is also the only
     # shape in which a job-level `if:` is safe.
-    if: always()
+    if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && always()
     needs: [changes-gate, changes, unit-gate, unit, scripts-darwin-gate, scripts-darwin, fixtures-gate, fixtures, test-gate, test, test-kernel-new-gate, test-kernel-new, test-arm64-gate, test-arm64, test-darwin-gate, test-darwin, suite-in-vm-gate, suite-in-vm, cli-gate, cli, semver-gate, semver, ci-ok-gate]
     runs-on: ${{ needs.ci-ok-gate.outputs.runner || 'ubuntu-latest' }}
     steps:
