@@ -8,11 +8,24 @@ for mode in write write-at; do
     if [ "$mode" = write-at ]; then args=(write --at 0 /file); fi
     case "$(uname -s)" in
         Linux)
-            head -c 100000000 /dev/zero |
-                /usr/bin/time -f '%M' -o "$SANDBOX/rss" fs.xfs "$SANDBOX/absent" "${args[@]}" \
-                    >"$SANDBOX/out" 2>"$SANDBOX/err"
-            pipeline=("${PIPESTATUS[@]}")
-            peak_kib="$(tail -n 1 "$SANDBOX/rss")"
+            # GNU time is not on every runner, and a process that has exited
+            # no longer has its peak in /proc. So standard input stays open
+            # after the payload: everything but the last pipe buffer has been
+            # read, the program is waiting for the rest, and VmHWM is its peak.
+            mkfifo "$SANDBOX/stdin-$mode"
+            fs.xfs "$SANDBOX/absent" "${args[@]}" \
+                <"$SANDBOX/stdin-$mode" >"$SANDBOX/out" 2>"$SANDBOX/err" &
+            writer=$!
+            exec 3>"$SANDBOX/stdin-$mode"
+            head -c 100000000 /dev/zero >&3 2>/dev/null
+            fed=$?
+            measured="$(readlink "/proc/$writer/exe")"
+            peak_kib="$(awk '/^VmHWM:/ { print $2 }' "/proc/$writer/status" 2>/dev/null)"
+            exec 3>&-
+            wait "$writer"
+            pipeline=("$fed" $?)
+            check "$mode is the process measured (${measured:-none})" \
+                test "$measured" = "$(readlink -f "$(command -v fs.xfs)")"
             ;;
         Darwin)
             head -c 100000000 /dev/zero |
