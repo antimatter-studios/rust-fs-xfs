@@ -564,6 +564,42 @@ where
     walk(sb, which, agi.seqno, root, levels, read_agblock).map(Some)
 }
 
+/// The chunk record `xfs_imap_lookup` finds for group-relative inode
+/// `agino`: one root-to-leaf descent of the group's inode tree for the
+/// record with the greatest start at or below it (`xfs_inobt_lookup` with
+/// `XFS_LOOKUP_LE`). Whether that chunk holds the inode is the caller's
+/// question; Linux refuses when it does not.
+///
+/// Reads only the blocks on the path, not the free-inode tree, and does not
+/// keep them: for a reader that needs one chunk, not a writer (#676).
+///
+/// # Errors
+///
+/// As [`crate::ag_btree::lookup_le`], and as [`record`] for the record found.
+pub(crate) fn lookup<F>(
+    sb: &Superblock,
+    agi: &Agi,
+    agino: u32,
+    read_agblock: F,
+) -> Result<Option<InodeChunk>>
+where
+    F: FnMut(u32) -> Result<Vec<u8>>,
+{
+    let sparse = sb.has_sparse_inodes();
+    crate::ag_btree::lookup_le(
+        sb,
+        shape(Which::All, sb.is_v5()),
+        agi.seqno,
+        agi.root,
+        agi.level,
+        u64::from(agino),
+        read_agblock,
+        |buf, at| u64::from(be32(buf, at)),
+        |buf, at| record(buf, at, sparse),
+    )?
+    .transpose()
+}
+
 // ---------------------------------------------------------------------
 // Editing a group's inode trees
 // ---------------------------------------------------------------------
@@ -628,7 +664,7 @@ pub(crate) fn chunk_start_aligned(sb: &Superblock, startino: u32) -> bool {
 /// # Errors
 ///
 /// [`Error::BadSuperblock`] naming the first chunk that fails.
-fn check_chunk_starts(
+pub(crate) fn check_chunk_starts(
     sb: &Superblock,
     agno: u32,
     length: u32,
