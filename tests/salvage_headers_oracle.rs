@@ -8,7 +8,7 @@
 //! `xfs_repair -n` calls the same copy unclean, so the finding is about
 //! real damage and not about this crate's reading.
 
-mod common;
+use crate::common;
 
 use common::{fixture, oracle, scratch};
 use fs_core::FileDevice;

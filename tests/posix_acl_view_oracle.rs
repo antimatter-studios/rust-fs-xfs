@@ -17,7 +17,7 @@
 //! v5 only, a leaf with the value in remote blocks. `xfs_repair -n` has to
 //! accept each volume first.
 
-mod common;
+use crate::common;
 
 use common::{kernel_run, repair, scratch, share};
 use fs_core::{BlockRead, FileDevice};

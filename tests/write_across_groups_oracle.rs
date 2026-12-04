@@ -9,7 +9,7 @@
 //! one group, and `xfs_repair -n` must call the volume clean, which is the
 //! check on every group's free-space trees and counters.
 
-mod common;
+use crate::common;
 
 use common::{kernel_run, repair, scratch};
 use fs_core::{BlockDevice, FileDevice};

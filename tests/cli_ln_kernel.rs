@@ -1,8 +1,8 @@
 //! The installed ln's metadata is judged by xfs_repair and Linux, before
 //! any replay can hide an unclean release. The format-limit fixture is
 //! made by xfs_db, and the real kernel independently refuses another link.
-mod cli_support;
-mod common;
+use crate::cli_support;
+use crate::common;
 
 use cli_support::*;
 use common::image::Snapshot;

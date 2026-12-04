@@ -1,7 +1,7 @@
 //! Quota checking against the kernel, xfs_quota and xfs_repair (#395).
 
-mod common;
-mod quota_support;
+use crate::common;
+use crate::quota_support;
 
 use common::{fixture, oracle, scratch};
 use fs_core::FileDevice;

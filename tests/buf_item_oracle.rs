@@ -34,7 +34,7 @@
 //! separately, since those build fsstress and fsx from source and take
 //! tens of minutes.
 
-mod common;
+use crate::common;
 
 use fs_core::{BlockRead, FileDevice};
 use fs_xfs::buf_write::BufferItem;

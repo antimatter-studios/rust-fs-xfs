@@ -1,7 +1,7 @@
 //! Directory repairs are judged by xfsprogs and the real kernel (#394).
 
-mod cli_support;
-mod common;
+use crate::cli_support;
+use crate::common;
 
 use cli_support::*;
 use common::{fixture, guest_quote, kernel_run, oracle, scratch};

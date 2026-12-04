@@ -23,7 +23,7 @@
 //! wrong. `xfs_repair -n` judges that each damage is corruption. The
 //! driver has to refuse both edits and ask the device for no write.
 
-mod common;
+use crate::common;
 
 use common::{oracle, repair, scratch};
 use fs_core::{BlockDevice, BlockRead, FileDevice};

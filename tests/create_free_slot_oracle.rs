@@ -22,7 +22,7 @@
 //! named field is wrong. `xfs_repair -n` is the judge that each damage is
 //! corruption. The driver has to refuse the create and write nothing.
 
-mod common;
+use crate::common;
 
 use common::{oracle, repair, scratch};
 use fs_core::{BlockDevice, BlockRead, FileDevice};

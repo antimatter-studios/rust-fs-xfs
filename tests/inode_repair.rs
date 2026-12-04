@@ -4,7 +4,7 @@
 //! contract; the independent kernel and xfsprogs verdicts live in
 //! inode_repair_oracle.rs.
 
-mod cli_support;
+use crate::cli_support;
 
 use cli_support::{scratch_dir, stderr, tool};
 use fs_core::{BlockDevice, BlockRead, FileDevice};

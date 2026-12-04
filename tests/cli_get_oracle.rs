@@ -9,8 +9,8 @@
 //! unit disagrees with them here rather than agreeing with a fixture of
 //! our own making.
 
-mod cli_support;
-mod common;
+use crate::cli_support;
+use crate::common;
 
 use cli_support::*;
 use common::{fixture, oracle};

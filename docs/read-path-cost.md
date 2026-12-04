@@ -124,7 +124,7 @@ the small wins are what make it look tuned rather than broken.
 ## How to take the measurement again
 
 ```sh
-cargo test --release --test read_path_cost -- --nocapture
+cargo test --release --test main -- suite::read_path_cost:: --nocapture
 ```
 
 It measures the largest tree it can find in `.vm-share/`, in order:

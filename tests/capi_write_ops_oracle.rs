@@ -14,7 +14,7 @@
 //! `tests/capi_write_ops.rs` pins the ABI's return values and errnos;
 //! this pins what lands on the disk.
 
-mod common;
+use crate::common;
 
 use common::{guest_quote, kernel_run, oracle, repair, scratch};
 use fs_core::ffi::FsCoreDevice;
@@ -243,9 +243,12 @@ fn a_volume_changed_through_the_c_abi_is_clean_and_reads_back_in_the_kernel() {
 
     let out = kernel_run(&format!(
         r#"
-        dmesg -C
+        {probe}
         m=$(mktemp -d)
-        mount -o loop,noatime {image} "$m" && echo MOUNT_OK
+        loop=$(losetup --find --show {image})
+        trap 'umount "$m" 2>/dev/null || true; losetup -d "$loop"' EXIT
+        mark_recovery_probe
+        mount -o noatime "$loop" "$m" && echo MOUNT_OK
         cmp "$m/dir/file" {expected_guest} && echo CONTENT_OK
         echo "FILE $(stat -c '%a %u %g %h %s %X %Y' "$m/dir/file")"
         echo "ATIME $(TZ=UTC stat -c '%x' "$m/dir/file")"
@@ -265,10 +268,14 @@ fn a_volume_changed_through_the_c_abi_is_clean_and_reads_back_in_the_kernel() {
         echo "ACLMODE $(stat -c %a "$m/acl")"
         getfacl -n -c "$m/acl" | sed 's/^/FACL /'
         umount "$m" || echo UMOUNT_FAILED
+        recovery=$(recovery_messages "$loop")
+        printf '%s\n' "${{recovery:-NO_RECOVERY}}"
+        losetup -d "$loop"
+        trap - EXIT
         rmdir "$m"
-        dmesg | grep -i "recovery" || echo NO_RECOVERY
         echo DONE
-        "#
+        "#,
+        probe = common::XFS_RECOVERY_PROBE,
     ));
     for want in [
         "MOUNT_OK",

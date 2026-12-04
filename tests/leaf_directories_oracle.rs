@@ -15,7 +15,7 @@
 //! call the volume clean, which is the check on every leaf's hash index,
 //! every data block's free space and every block given back.
 
-mod common;
+use crate::common;
 
 use common::{kernel_run, repair, scratch};
 use fs_core::{BlockDevice, FileDevice};

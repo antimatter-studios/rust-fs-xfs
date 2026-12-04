@@ -7,7 +7,7 @@
 //! its children as orphans the tree still holds, and `xfs_repair -n` has to
 //! call that copy damaged.
 
-mod common;
+use crate::common;
 
 use common::{fixture, oracle, scratch};
 use fs_core::FileDevice;

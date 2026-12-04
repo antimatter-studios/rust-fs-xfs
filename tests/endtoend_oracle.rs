@@ -24,7 +24,7 @@
 //! task rather than returning early, because a test that announced a
 //! skip read exactly like one that had compared every path.
 
-mod common;
+use crate::common;
 
 use fs_core::FileDevice;
 use fs_xfs::inode::FileType;

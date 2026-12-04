@@ -24,7 +24,7 @@
 //! no reachable-kernel question to skip on: a guest that cannot be
 //! reached fails the run.
 
-mod common;
+use crate::common;
 
 use common::{kernel_run, repair, share};
 use fs_core::{BlockDevice, FileDevice};

@@ -33,7 +33,7 @@
 //! capability is a test that can decide it has nothing to do, and this one
 //! covers a format the driver either reads or does not.
 
-mod common;
+use crate::common;
 
 use common::{parent_oracle, repair, Oracle};
 use fs_core::FileDevice;

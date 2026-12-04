@@ -26,7 +26,7 @@
 //! second truncated  free space gains  [24,25576]
 //! ```
 
-mod common;
+use crate::common;
 use common::{fixture, kernel_run, scratch};
 
 /// Where this suite's scratch volumes live, under

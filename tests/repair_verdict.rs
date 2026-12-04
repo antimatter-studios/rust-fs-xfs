@@ -22,7 +22,7 @@
 //! `common::assert_repair_agreed`, which refuses a blind report in
 //! either direction and says which of the two it is.
 
-mod common;
+use crate::common;
 
 use common::{kernel_run, repair, scratch, share};
 

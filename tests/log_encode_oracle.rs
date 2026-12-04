@@ -18,7 +18,7 @@ use fs_xfs::log::{record_checksum, BBSIZE, XLOG_HEADER_MAGIC};
 use fs_xfs::log_write::{encode_record, max_payload, Placement};
 use fs_xfs::superblock::Superblock;
 
-mod common;
+use crate::common;
 use common::fixtures_matching;
 
 /// Re-encode admitted records and require explicit refusals for unsupported headers.

@@ -7,7 +7,7 @@
 //! same file offsets. Damage made by `xfs_db -x` in the file's map has to
 //! be found by the walk, and called damage by `xfs_repair -n`.
 
-mod common;
+use crate::common;
 
 use common::{fixture, oracle, scratch};
 use fs_core::FileDevice;

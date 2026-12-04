@@ -21,8 +21,8 @@
 //! with a reverse-mapping btree is planned on (#442), since every rule
 //! keeps the reverse map.
 
-mod cli_support;
-mod common;
+use crate::cli_support;
+use crate::common;
 
 use cli_support::*;
 use common::{fixture, kernel_run, oracle, scratch, share};
