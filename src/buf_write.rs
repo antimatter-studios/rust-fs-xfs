@@ -107,6 +107,12 @@ impl BufferItem {
         self.buf_type
     }
 
+    /// Whether this is a cancel item ([`BufferItem::cancel`]): the block
+    /// was freed, and carries nothing to write.
+    pub fn is_cancel(&self) -> bool {
+        self.flags & crate::format::log_items::buf_log_format::flags::BLF_CANCEL != 0
+    }
+
     /// The buffer as it will read on disk once recovery has written it:
     /// the logged bytes, with the checksum recovery computes (#89).
     ///

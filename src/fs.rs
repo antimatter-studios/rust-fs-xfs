@@ -550,9 +550,16 @@ impl Filesystem {
 
     /// Put every buffer a record carried into the overlay, so the next
     /// operation reads them rather than the disk (#89).
+    ///
+    /// A cancel among them lets go of its block instead, as
+    /// [`Filesystem::cancelled_buffers`] does: it carries no image (#664).
     pub(crate) fn logged_buffers(&self, items: &[crate::buf_write::BufferItem]) {
         for item in items {
-            self.logged_buffer(item.blkno() * 512, &item.image_as_written());
+            if item.is_cancel() {
+                self.cancelled_buffers(std::slice::from_ref(item));
+            } else {
+                self.logged_buffer(item.blkno() * 512, &item.image_as_written());
+            }
         }
     }
 

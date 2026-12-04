@@ -286,15 +286,22 @@ struct FreeList<'x> {
     agfl: &'x mut crate::agfl::Agfl,
     sb: &'x Superblock,
     agno: u32,
+    /// The group's [`GroupAlloc::freed_tree_blocks`].
+    freed: &'x mut std::collections::BTreeSet<u32>,
 }
 
 impl crate::ag_btree::BlockSource for FreeList<'_> {
     fn take(&mut self) -> Result<u32> {
-        self.agfl.take(self.sb, self.agno)
+        let block = self.agfl.take(self.sb, self.agno)?;
+        // Logged again as a tree block in this record: not cancelled.
+        self.freed.remove(&block);
+        Ok(block)
     }
 
     fn put(&mut self, agblock: u32) -> Result<()> {
-        self.agfl.put(self.sb, self.agno, agblock)
+        self.agfl.put(self.sb, self.agno, agblock)?;
+        self.freed.insert(agblock);
+        Ok(())
     }
 }
 
@@ -345,6 +352,7 @@ impl crate::ag_btree::BlockSource for InodeTreeBlocks<'_, '_> {
             startblock: agblock,
             blockcount: 1,
         })?;
+        group.freed_tree_blocks.insert(agblock);
         Ok(())
     }
 }
@@ -425,6 +433,19 @@ pub(crate) struct GroupAlloc<'a> {
     /// The blocks that hold the volume's own structures, read when the
     /// first block is taken in a group with no reverse map to say so.
     structures: Option<crate::structures::Structures<'a>>,
+    /// Blocks a tree of this group gave back in this record, and that
+    /// nothing in it has taken again (#664). Each is cancelled in the
+    /// record, as the kernel's `xfs_btree_free_block` invalidates a freed
+    /// tree block (`xfs_trans_binval`, which logs `XFS_BLF_CANCEL`):
+    /// without it, a file given the block later and written in place has
+    /// the tree node an earlier record logged there replayed over its data
+    /// by a recovery that starts before that record.
+    ///
+    /// A block taken again in the same record is logged as what it now
+    /// holds, and is not cancelled: recovery would skip that item too.
+    /// The kernel likewise clears the flag when a buffer it invalidated is
+    /// logged again in the same transaction (`xfs_trans_dirty_buf`).
+    freed_tree_blocks: std::collections::BTreeSet<u32>,
 }
 
 impl<'a> GroupAlloc<'a> {
@@ -580,6 +601,7 @@ impl<'a> GroupAlloc<'a> {
             agfl_raw,
             took: false,
             structures: None,
+            freed_tree_blocks: std::collections::BTreeSet::new(),
         })
     }
 
@@ -742,6 +764,16 @@ impl<'a> GroupAlloc<'a> {
         };
         self.refuse_structures("free space lists", taking)?;
         crate::alloc_btree::alloc_extent(&mut self.by_block, taking)?;
+        // A tree block given back earlier in this record and taken again
+        // is logged as what it now holds, so it is not cancelled (#664).
+        let freed: Vec<u32> = self
+            .freed_tree_blocks
+            .range(start..start.saturating_add(want))
+            .copied()
+            .collect();
+        for block in freed {
+            self.freed_tree_blocks.remove(&block);
+        }
 
         // The reverse map, where the filesystem has one. Blocks that
         // have just left free space belong to `owner` from here on, and
@@ -933,6 +965,7 @@ impl<'a> GroupAlloc<'a> {
                 agfl: &mut self.agfl,
                 sb: self.sb,
                 agno: self.agno,
+                freed: &mut self.freed_tree_blocks,
             },
             encode_record,
             write_keys,
@@ -1024,6 +1057,16 @@ impl<'a> GroupAlloc<'a> {
                 (blocks, count)
             }
         };
+
+        // A CANCEL FOR EVERY TREE BLOCK GIVEN BACK and not taken again
+        // (#664), so recovery replays no earlier record's node over what
+        // the block holds next.
+        for &block in &self.freed_tree_blocks {
+            items.push(BufferItem::cancel(
+                crate::alloc_btree::expected_blkno(self.sb, agno, block),
+                self.sb.blocksize / BBSIZE as u32,
+            ));
+        }
 
         // THE HEADER LAST, because it describes what the trees came out
         // as rather than what they were asked for.
@@ -1637,6 +1680,72 @@ mod tests {
             assert_eq!(first_common_run(&b, &a, 8), Some(52));
             assert_eq!(first_common_run(&a, &b, 9), None);
             assert_eq!(first_common_run(&a, &[], 1), None);
+        }
+
+        /// The cancel items among `items`, by the block they name.
+        fn cancelled(items: &[BufferItem]) -> Vec<u64> {
+            items
+                .iter()
+                .filter(|i| i.is_cancel())
+                .map(|i| i.blkno())
+                .collect()
+        }
+
+        /// A block an inode tree gives back is cancelled in the record that
+        /// gives it back (#664), as `xfs_btree_free_block` invalidates it:
+        /// a file given it later is written in place, and recovery must not
+        /// replay an earlier record's tree node over that.
+        #[test]
+        fn a_tree_block_given_back_is_cancelled_in_its_record() {
+            use crate::ag_btree::BlockSource;
+            let sb = superblock();
+            let dev = image(&sb);
+            let mut allocations = Allocations::new();
+            let block = {
+                let mut trees = InodeTreeBlocks {
+                    allocations: &mut allocations,
+                    sb: &sb,
+                    device: &dev,
+                    agno: 0,
+                };
+                let block = trees.take().expect("a block for the tree");
+                trees.put(block).expect("the tree gives it back");
+                block
+            };
+            let items = allocations.into_items().expect("items");
+            let blkno = crate::alloc_btree::expected_blkno(&sb, 0, block);
+            assert_eq!(cancelled(&items), vec![blkno]);
+            let cancel = items.iter().find(|i| i.is_cancel()).expect("the cancel");
+            assert_eq!(
+                cancel.image().len(),
+                BLOCKSIZE as usize,
+                "a cancel names the whole block, as the node item it cancels does"
+            );
+        }
+
+        /// A block given back and taken again in the same record is logged
+        /// as what it now holds, and is not cancelled: recovery would skip
+        /// that item too. The kernel clears `XFS_BLF_CANCEL` on a buffer it
+        /// invalidated and logs again in one transaction.
+        #[test]
+        fn a_tree_block_taken_again_in_its_record_is_not_cancelled() {
+            use crate::ag_btree::BlockSource;
+            let sb = superblock();
+            let dev = image(&sb);
+            let mut allocations = Allocations::new();
+            {
+                let mut trees = InodeTreeBlocks {
+                    allocations: &mut allocations,
+                    sb: &sb,
+                    device: &dev,
+                    agno: 0,
+                };
+                let block = trees.take().expect("a block for the tree");
+                trees.put(block).expect("the tree gives it back");
+                assert_eq!(trees.take().expect("taken again"), block);
+            }
+            let items = allocations.into_items().expect("items");
+            assert_eq!(cancelled(&items), Vec::<u64>::new());
         }
 
         /// Taking nothing logs nothing, rather than three items whose

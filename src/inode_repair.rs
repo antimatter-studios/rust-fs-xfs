@@ -307,7 +307,8 @@ fn plan_changes(fs: &Filesystem) -> Result<Vec<(u64, Patch, Code)>> {
             let mut trees = Trees::open(sb, view.device(), ag)?;
             *trees.chunks_mut() = chunks;
             trees.set_counts(count, free, None);
-            for item in trees.into_items()? {
+            // A cancel names a block a tree gave back; it has no image.
+            for item in trees.into_items()?.into_iter().filter(|i| !i.is_cancel()) {
                 plan.put(item.blkno() * 512, item.image_as_written())?;
             }
         } else {
