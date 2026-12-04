@@ -21,9 +21,10 @@
 //!   replayable and unmountable, with no partial file and clean
 //!   allocation counters; and the same holds for `fs.xfs write` (#581).
 //!
-//! EVERY GUEST STEP WORKS ON A COPY ON THE GUEST'S OWN DISK, for the
-//! reason `cli_write_kernel.rs` gives: a loop mount of a file on the
-//! shared folder mixes the guest's page cache with the host's view of it.
+//! EVERY GUEST STEP WORKS ON A COPY IN THE GUEST, for the reason
+//! `cli_write_kernel.rs` gives: a loop mount of a file on the shared folder
+//! mixes the guest's page cache with the host's view of it. The copy is in
+//! the guest's memory, not on its disk (see [`GUEST_WORK_IN_MEMORY`]).
 
 mod cli_support;
 mod common;
@@ -39,6 +40,26 @@ use common::{fixture, guest_quote, kernel_run, repair, scratch};
 use kill_window::KillWindow;
 
 const SUITE: &str = "cli_import_kernel";
+
+/// The guest's working directory for one grade: a tmpfs, and no `sync`.
+///
+/// NOT THE GUEST'S DISK. The kill loops grade 306 images, and each copy of
+/// one, up to 96 MiB of data, went to the guest's disk-backed `/tmp`: one
+/// more write of every byte on the runner's disk, about 15 GB a run, for a
+/// copy deleted seconds later. Nothing here is about durability: the
+/// kernel replays and reads the copy, and `xfs_repair -n` reads it, all
+/// from memory. The tmpfs's limit is a ceiling, not a reservation: it holds
+/// the copy's data, which is sparse, and the guest has 2 GiB.
+///
+/// NO `sync`. This suite never writes to the shared folder from the guest,
+/// so the guest has nothing dirty there to flush, and a `sync` in the guest
+/// reached the host's whole filesystem through the shared folder on every
+/// grade. Dropping the caches still makes the copy read the bytes the host
+/// just wrote.
+const GUEST_WORK_IN_MEMORY: &str = r#"echo 3 > /proc/sys/vm/drop_caches
+        work=$(mktemp -d)
+        mount -t tmpfs -o size=640m,mode=0700 fs-xfs-grade "$work"
+        trap 'mountpoint -q "$work/m" && umount "$work/m"; umount "$work"; rmdir "$work"' EXIT"#;
 
 /// What the kernel made of `image`: the SHA-256 it reads for each of
 /// `files`, and the names in the root, after it has replayed the log.
@@ -56,9 +77,7 @@ fn grade(image: &str, files: &[&str]) -> Graded {
         .collect();
     let out = kernel_run(&format!(
         r#"
-        sync; echo 3 > /proc/sys/vm/drop_caches
-        work=$(mktemp -d)
-        trap 'mountpoint -q "$work/m" && umount "$work/m"; rm -rf "$work"' EXIT
+        {in_memory}
         cp --sparse=always {image} "$work/image"
         mkdir "$work/m"
         if mount -o loop,nouuid "$work/image" "$work/m"; then
@@ -72,6 +91,7 @@ fn grade(image: &str, files: &[&str]) -> Graded {
         {repair}
         echo DONE
         "#,
+        in_memory = GUEST_WORK_IN_MEMORY,
         image = guest_quote(image),
         repair = repair::script("\"$work/image\""),
     ));
@@ -740,9 +760,7 @@ fn import_preserving_links_and_times_is_what_the_kernel_reads() {
 
     let out = kernel_run(&format!(
         r#"
-        sync; echo 3 > /proc/sys/vm/drop_caches
-        work=$(mktemp -d)
-        trap 'mountpoint -q "$work/m" && umount "$work/m"; rm -rf "$work"' EXIT
+        {in_memory}
         cp --sparse=always {image} "$work/image"
         mkdir "$work/m"
         mount -o loop,nouuid "$work/image" "$work/m" && echo MOUNT_OK
@@ -754,6 +772,7 @@ fn import_preserving_links_and_times_is_what_the_kernel_reads() {
         {repair}
         echo DONE
         "#,
+        in_memory = GUEST_WORK_IN_MEMORY,
         image = guest_quote(image),
         repair = repair::script("\"$work/image\""),
     ));
