@@ -129,3 +129,6 @@ jobs:
       # does not.
       - name: Reproduce every logged inode core from the corpus
         run: ./scripts/ci-test.sh --test log_dinode_oracle
+      - name: Report peak memory
+        if: ${{ !cancelled() }}
+        run: bash scripts/report-peak-memory.sh

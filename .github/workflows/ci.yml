@@ -435,6 +435,9 @@ jobs:
             ${{ runner.temp }}/fixtures.sha256
           if-no-files-found: error
           retention-days: 7
+      - name: Report peak memory
+        if: ${{ !cancelled() }}
+        run: bash scripts/report-peak-memory.sh
 
   test-gate:
     if: needs.changes.outputs.code == 'true'
@@ -568,6 +571,9 @@ jobs:
           path: ${{ runner.temp }}/failed-run.tar.gz
           if-no-files-found: ignore
           retention-days: 7
+      - name: Report peak memory
+        if: ${{ !cancelled() }}
+        run: bash scripts/report-peak-memory.sh
 
   # THE DEBIAN 13 GUEST (#374): kernel 6.12 and xfsprogs 6.13, for the
   # suites Debian 12's 6.1 cannot mount, parent pointers and exchange-range.
@@ -657,6 +663,9 @@ jobs:
           name: tier-logs-kernel-new
           path: tmp/logs/*.log
           if-no-files-found: error
+      - name: Report peak memory
+        if: ${{ !cancelled() }}
+        run: bash scripts/report-peak-memory.sh
 
   test-arm64-gate:
     if: needs.changes.outputs.code == 'true'
