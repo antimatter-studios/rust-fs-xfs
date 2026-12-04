@@ -773,6 +773,7 @@ impl<'a> GroupAlloc<'a> {
     /// that grows in the same record -- has to see one free list, not
     /// two readings of the same one.
     pub(crate) fn give_back(&mut self, extent: FreeExtent) -> Result<crate::alloc_btree::Freed> {
+        self.refuse_structures("the blocks to free are", extent)?;
         let freed = crate::alloc_btree::free_extent(&mut self.by_block, extent)?;
         self.took = true;
         Ok(freed)
