@@ -182,6 +182,41 @@ impl Filesystem {
         result
     }
 
+    /// Refuse to change the contents of an inode the volume keeps for
+    /// itself: the realtime bitmap and summary, and the quotas. They look
+    /// like regular files, and only a damaged entry names one.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::BadSuperblock`] naming which it is.
+    pub(crate) fn refuse_internal_inode(&self, ino: u64) -> Result<()> {
+        let sb = &self.sb;
+        let kept = [
+            (sb.rbmino, "the realtime bitmap"),
+            (sb.rsumino, "the realtime summary"),
+            (sb.uquotino, "the user quota"),
+            (sb.gquotino, "the group quota"),
+            (sb.pquotino, "the project quota"),
+        ];
+        match kept.iter().find(|(n, _)| *n == ino && *n != 0) {
+            Some((_, what)) => Err(Error::BadSuperblock(format!(
+                "inode {ino} is {what}, which the volume keeps for itself"
+            ))),
+            None => Ok(()),
+        }
+    }
+
+    /// The same for an inode whose name is about to be removed, replaced,
+    /// moved or added to: the root has no name either.
+    pub(crate) fn refuse_unnameable(&self, ino: u64) -> Result<()> {
+        if ino == self.sb.rootino {
+            return Err(Error::BadSuperblock(format!(
+                "an entry names inode {ino}, the root directory"
+            )));
+        }
+        self.refuse_internal_inode(ino)
+    }
+
     pub(crate) fn refuse_after_checkpoint(&self) -> Result<()> {
         if self
             .logged_anything

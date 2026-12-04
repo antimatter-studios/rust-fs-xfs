@@ -285,6 +285,7 @@ impl Filesystem {
             None => self.lookup(&dir_inode, &dir_raw, name)?.ino,
         };
 
+        self.refuse_unnameable(ino)?;
         let (victim, victim_raw) = self.read_inode_raw(ino)?;
         match target {
             Target::File => {

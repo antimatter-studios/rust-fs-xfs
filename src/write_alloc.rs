@@ -230,6 +230,7 @@ impl Filesystem {
             )));
         }
 
+        self.refuse_internal_inode(ino)?;
         let (file, raw) = self.read_inode_raw(ino)?;
         if !file.is_regular_file() {
             return Err(Error::NotAFile);

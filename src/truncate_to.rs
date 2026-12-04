@@ -88,6 +88,7 @@ impl Filesystem {
                 "truncating writes v5 metadata; a v4 filesystem is not supported".into(),
             ));
         }
+        self.refuse_internal_inode(ino)?;
         let (file, raw) = self.read_inode_raw(ino)?;
         if !file.is_regular_file() {
             return Err(Error::NotAFile);

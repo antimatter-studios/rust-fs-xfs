@@ -192,6 +192,8 @@ impl Filesystem {
         }
         let (fa, fb, n) = (a_offset / bs, b_offset / bs, length / bs);
 
+        self.refuse_internal_inode(a)?;
+        self.refuse_internal_inode(b)?;
         let (ia, raw_a) = self.read_inode_raw(a)?;
         let (ib, raw_b) = self.read_inode_raw(b)?;
         for (inode, first) in [(&ia, fa), (&ib, fb)] {
