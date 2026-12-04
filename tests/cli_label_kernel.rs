@@ -11,8 +11,8 @@
 //! A label too long for its field, and a volume whose log still holds
 //! records, are refused and the image is left as it was.
 
-mod cli_support;
-mod common;
+use crate::cli_support;
+use crate::common;
 
 use cli_support::*;
 use common::image::Snapshot;

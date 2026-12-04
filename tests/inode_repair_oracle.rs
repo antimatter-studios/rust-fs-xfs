@@ -2,8 +2,8 @@
 //! Idempotence is byte-for-byte, and the kernel namespace, link counts,
 //! file contents and xfs_repair -n must all agree after repair (#393).
 
-mod cli_support;
-mod common;
+use crate::cli_support;
+use crate::common;
 
 use cli_support::{stderr, stdout, tool};
 use common::{kernel_run, oracle, repair, scratch};

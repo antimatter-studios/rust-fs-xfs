@@ -26,10 +26,9 @@
 //! mixes the guest's page cache with the host's view of it. The copy is in
 //! the guest's memory, not on its disk (see [`GUEST_WORK_IN_MEMORY`]).
 
-mod cli_support;
-mod common;
-#[path = "common/kill_window.rs"]
-mod kill_window;
+use crate::cli_support;
+use crate::common;
+use crate::common::kill_window;
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;

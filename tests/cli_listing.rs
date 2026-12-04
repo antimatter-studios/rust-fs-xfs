@@ -1,4 +1,4 @@
-mod cli_support;
+use crate::cli_support;
 
 use cli_support::*;
 use std::process::Output;

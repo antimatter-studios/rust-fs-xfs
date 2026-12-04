@@ -10,8 +10,8 @@
 //! sound, or on a log that needs replay, refuses the repair and writes
 //! nothing.
 
-mod cli_support;
-mod common;
+use crate::cli_support;
+use crate::common;
 
 use cli_support::*;
 use common::{fixture, guest_quote, kernel_run, oracle, repair, scratch};

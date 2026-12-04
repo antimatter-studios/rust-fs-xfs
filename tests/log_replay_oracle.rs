@@ -43,7 +43,7 @@ use fs_xfs::Filesystem;
 use std::path::Path;
 use std::sync::Arc;
 
-mod common;
+use crate::common;
 use common::{fixture, kernel_run, repair, scratch};
 
 /// Where this suite's scratch volumes live: under
@@ -153,8 +153,7 @@ fn the_kernel_replays_a_record_this_driver_wrote() {
     let script = format!(
         r#"
         img=$(mktemp -u /tmp/oracle-XXXXXX.img)
-        cp --reflink=auto --sparse=always -- {source} "$img"
-        dmesg -C >/dev/null 2>&1
+        cp {source} "$img"
         mnt=$(mktemp -d)
         if mount -o loop,nouuid "$img" "$mnt"; then
             echo "MODE $(stat -c %a "$mnt")"

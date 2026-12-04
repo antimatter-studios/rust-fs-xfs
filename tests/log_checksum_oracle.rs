@@ -26,7 +26,7 @@ use fs_core::{BlockRead, FileDevice};
 use fs_xfs::log::{record_checksum, BBSIZE, XLOG_HEADER_MAGIC};
 use fs_xfs::superblock::Superblock;
 
-mod common;
+use crate::common;
 use common::fixtures_matching;
 use common::image::Region;
 

@@ -2,6 +2,7 @@
 name = "rust-fs-xfs"
 version = "0.14.2"
 edition = "2021"
+autotests = false
 license = "MIT"
 description = "Pure-Rust XFS filesystem driver. Exposes a C ABI (fs_xfs_*) suitable for FFI from C/C++/Swift/Go."
 repository = "https://github.com/antimatter-studios/rust-fs-xfs"
@@ -28,6 +29,20 @@ former-name = "am-fs-xfs"
 [lib]
 name = "fs_xfs"
 crate-type = ["staticlib", "rlib"]
+
+[[test]]
+name = "main"
+path = "tests/main.rs"
+
+# The decoder fuzz suite replaces the process-wide panic hook.
+[[test]]
+name = "fuzz_decoders"
+path = "tests/fuzz_decoders.rs"
+
+# Its process-wide allocator measures the largest allocation made by a test.
+[[test]]
+name = "realtime_bounds"
+path = "tests/realtime_bounds.rs"
 
 # The command-line tools: one multi-call binary, named for the repository,
 # which answers to each dotted name (`fs.xfs`) it is linked as. Cargo
@@ -114,6 +129,9 @@ lto = true
 codegen-units = 1
 opt-level = 3
 panic = "unwind"  # required for catch_unwind at the FFI boundary
+
+[profile.test]
+debug = "line-tables-only"
 
 [profile.test-opt]
 inherits = "release"

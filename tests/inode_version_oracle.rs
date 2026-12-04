@@ -19,7 +19,7 @@
 //! is corruption. The driver has to refuse to read the inode, and refuse
 //! the in-place overwrite the C ABI makes from that read, writing nothing.
 
-mod common;
+use crate::common;
 
 use common::{oracle, repair, scratch};
 use fs_core::{BlockDevice, BlockRead, FileDevice};

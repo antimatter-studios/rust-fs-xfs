@@ -69,17 +69,32 @@ fn tier_members(tier: &str) -> BTreeSet<String> {
         out.status.code(),
         String::from_utf8_lossy(&out.stderr)
     );
-    // `--test NAME` pairs, plus the bare `--lib` / `--bins` the unit
-    // tier adds.
-    let text = String::from_utf8_lossy(&out.stdout).into_owned();
-    let mut words = text.split_whitespace();
-    let mut names = BTreeSet::new();
-    while let Some(word) = words.next() {
-        if word == "--test" {
-            names.insert(words.next().expect("--test with no name").to_string());
+    let text = String::from_utf8_lossy(&out.stdout);
+    let (targets, filters) = text.split_once("\n--\n").expect("libtest separator");
+    let module_name = |filter: &str| {
+        filter
+            .strip_prefix("suite::")
+            .and_then(|name| name.strip_suffix("::"))
+            .expect("tier filter must name a suite module")
+            .to_string()
+    };
+    let mut members = BTreeSet::new();
+    if targets.lines().any(|arg| arg == "--lib") {
+        members = all_suites();
+        for name in ["fuzz_decoders", "realtime_bounds"] {
+            if !targets.lines().any(|arg| arg == name) {
+                members.remove(name);
+            }
         }
+        let filters: Vec<_> = filters.split_whitespace().collect();
+        for pair in filters.chunks(2) {
+            assert_eq!(pair[0], "--skip");
+            assert!(members.remove(&module_name(pair[1])));
+        }
+    } else {
+        members.extend(filters.split_whitespace().map(module_name));
     }
-    names
+    members
 }
 
 /// The suites the release pass of `test:native` selects: `rest` with
@@ -118,6 +133,7 @@ fn all_suites() -> BTreeSet<String> {
         .map(|entry| entry.expect("entry").path())
         .filter(|path| path.extension().is_some_and(|e| e == "rs"))
         .map(|path| path.file_stem().unwrap().to_string_lossy().into_owned())
+        .filter(|name| name != "main")
         .collect()
 }
 
@@ -165,7 +181,7 @@ fn suites_that_need_the_guest_or_a_fixture(tests: &Path) -> BTreeSet<String> {
         .map(|path| path.file_stem().unwrap().to_string_lossy().into_owned())
         // This file names those patterns in a constant without calling
         // any of them.
-        .filter(|name| name != env!("CARGO_CRATE_NAME"))
+        .filter(|name| name != "every_fixture_suite_is_run_gated")
         .collect()
 }
 
@@ -174,6 +190,16 @@ fn every_suite_is_in_exactly_one_tier() {
     let members: BTreeMap<&str, BTreeSet<String>> =
         TIERS.iter().map(|t| (*t, tier_members(t))).collect();
     let suites = all_suites();
+    let registered: BTreeSet<_> = include_str!("main.rs")
+        .lines()
+        .filter_map(|line| line.strip_prefix("    mod ")?.strip_suffix(';'))
+        .map(str::to_string)
+        .chain(["fuzz_decoders".to_string(), "realtime_bounds".to_string()])
+        .collect();
+    assert_eq!(
+        registered, suites,
+        "every suite must be registered in Cargo"
+    );
     assert!(
         suites.len() > 40,
         "the scan found {} suites; it is reading the wrong place",

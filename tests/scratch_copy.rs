@@ -11,7 +11,7 @@
 //! What the copy is asked to write is counted, so the answer does not
 //! depend on what the filesystem underneath does with zeros.
 
-mod common;
+use crate::common;
 
 use crate::common::volume::FileVolume;
 use common::scratch::{copy_sparsely, WriteAt};

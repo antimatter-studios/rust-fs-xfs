@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # test-targets.sh unit|images|oracle|kernel — print the `cargo test`
-# target arguments for one tier of the suite.
+# target and libtest filter arguments for one tier of the suite.
 #
 #   unit    the library, the binaries, and every tests/*.rs that reaches
 #           neither a fixture nor the guest: no tool, no kernel, no VM
@@ -101,7 +101,9 @@ STRESS_SUITES="stress_oracle"
 NEW_KERNEL_SUITES="exchange_range_kernel parent_pointer_replay_kernel"
 
 tier="${1:-}"
-args=()
+members=()
+excluded=()
+standalone=()
 # The file as the classifier reads it: comment lines dropped, and
 # double-quoted string literals emptied. A raw string (r#"..."#) is left
 # alone, which is right — that is how the guest scripts are written, and
@@ -130,6 +132,8 @@ is_stress() {
 # writer to kill. tests/scripts/test-targets-large-suite.sh pins it.
 for f in "$REPO"/tests/*.rs; do
     name="$(basename "$f" .rs)"
+    [ "$name" = main ] && continue
+    selected=0
     text="$(uncommented "$f")"
     calls="$(sed 's/"[^"]*"//g' <<<"$text")"
     case "$tier" in
@@ -137,17 +141,17 @@ for f in "$REPO"/tests/*.rs; do
             if ! is_stress "$name" &&
                ! grep -qE "$FIXTURE" <<<"$text" &&
                ! grep -qE "$TOOL|$KERNEL" <<<"$calls"; then
-                args+=(--test "$name")
+                selected=1
             fi
             ;;
         images)
             if grep -qE "$FIXTURE" <<<"$text" &&
                ! is_stress "$name" &&
                ! grep -qE "$TOOL|$KERNEL" <<<"$calls"; then
-                args+=(--test "$name")
+                selected=1
             fi
             ;;
-        stress) is_stress "$name" && args+=(--test "$name") ;;
+        stress) is_stress "$name" && selected=1 ;;
         # "EVERYTHING" IS NOT `cargo test` WITH NO ARGUMENTS, and that is
         # the whole of what this selection exists to say. A bare run also
         # selects tests/stress_oracle.rs, whose corpus `chore fixtures`
@@ -155,61 +159,70 @@ for f in "$REPO"/tests/*.rs; do
         # be everything failed on three missing images instead:
         # `chore test:native`'s release pass, and the in-guest suite,
         # which is how a Mac reaches these tests at all.
-        all) is_stress "$name" || is_new_kernel "$name" || args+=(--test "$name") ;;
-        # WHAT THE TIERS BEFORE IT DID NOT RUN (#437, #723). test:native runs
-        # the unit tier, then the oracle and kernel tiers, and then a release
-        # pass of its own. Given `all`, that pass ran every oracle and
-        # kernel suite a second time, most of an hour's job (#437), and every
-        # unit suite a third time in the x86_64 job, which runs
-        # `chore test:unit` itself.
-        #
-        # TEST_REST_AFTER_TIERS=1 makes `rest` mean what its name says: the
-        # suites the tiers before it did not run, which is the fixture readers
-        # and nothing else. It is named for WHEN the pass runs rather than for
-        # the suites it leaves out (ext4's `FS_EXT4_TEST_SKIP_DISK_WAIT` names
-        # the wait it skips), so the selection is still derived from the tiers
-        # by the same patterns and cannot drift from them. A list of suites to
-        # skip would be a second list to keep in step, and it would go on
-        # skipping a suite whose tier had stopped running.
-        #
-        # Unset, `rest` is everything the oracle and kernel tiers did not run:
-        # the unit suites again in release and the fixture readers, which is
-        # what a caller with no earlier tiers in its run wants.
+        all) is_stress "$name" || is_new_kernel "$name" || selected=1 ;;
+        # WHAT THE ORACLE AND KERNEL TIERS DID NOT RUN (#437). test:native
+        # runs those two tiers in release and then a release pass of its
+        # own; given `all`, that pass ran every oracle and kernel suite a
+        # second time, most of an hour's job. `rest` is everything else:
+        # the unit suites again in release, and the fixture readers, which
+        # no other tier in test:native runs.
         rest)
+            # TEST_REST_AFTER_TIERS=1 makes `rest` mean what its name says:
+            # the suites the tiers before it did not run, which is the fixture
+            # readers and nothing else (#437, #723). Unset, it is everything
+            # the oracle and kernel tiers did not run.
             if ! is_stress "$name" &&
                ! grep -qE "$TOOL|$KERNEL" <<<"$calls" &&
                { [ -z "${TEST_REST_AFTER_TIERS:-}" ] || grep -qE "$FIXTURE" <<<"$text"; }; then
-                args+=(--test "$name")
+                selected=1
             fi
             ;;
         oracle)
             if grep -qE "$TOOL" <<<"$calls" &&
                ! grep -qE "$KERNEL" <<<"$calls"; then
-                args+=(--test "$name")
+                selected=1
             fi
             ;;
         kernel)
             if grep -qE "$KERNEL" <<<"$calls" && ! is_new_kernel "$name"; then
-                args+=(--test "$name")
+                selected=1
             fi
             ;;
-        kernel-new) is_new_kernel "$name" && args+=(--test "$name") ;;
+        kernel-new) is_new_kernel "$name" && selected=1 ;;
         *) echo "usage: test-targets.sh unit|images|stress|oracle|kernel|kernel-new|rest|all" >&2; exit 2 ;;
     esac
+    if [ "$selected" -eq 1 ]; then
+        if [ "$name" = realtime_bounds ] || [ "$name" = fuzz_decoders ]; then
+            standalone+=(--test "$name")
+        else
+            members+=("suite::$name::")
+        fi
+    else
+        excluded+=(--skip "suite::$name::")
+    fi
 done
-# THE `+` FORM BECAUSE A TIER CAN BE EMPTY. Bash before 4.4 calls an empty
-# array unset, and under `set -u` it refuses "${args[@]}" outright, which
-# is what /bin/bash on a Mac is (#588). This expands to no words on either.
+
+# Libtest shares its filters across the selected Cargo targets. The tiers
+# that include library and binary tests use exclusion filters so their
+# unprefixed tests and the isolated allocator tests still run.
 case "$tier" in
-    unit|all) printf '%s\n' --lib --bins ${args[@]+"${args[@]}"} ;;
-    # --lib AND --bins ARE THE UNIT TIER'S (#723). The rest pass runs after
-    # the unit tier, so with TEST_REST_AFTER_TIERS=1 it names suites only.
+    unit|all)
+        printf '%s\n' --lib --bins --test main ${standalone[@]+"${standalone[@]}"} -- ${excluded[@]+"${excluded[@]}"}
+        ;;
+    # THE REST PASS RUNS AFTER the unit, oracle and kernel tiers in
+    # test:native, so with TEST_REST_AFTER_TIERS=1 it names suites only
+    # (#437, #723); without it, --lib and --bins are the unit tier's, which
+    # no earlier tier in that run has.
     rest)
         if [ -n "${TEST_REST_AFTER_TIERS:-}" ]; then
-            printf '%s\n' ${args[@]+"${args[@]}"}
+            printf '%s\n' --test main -- "${members[@]:-__empty_tier__}"
         else
-            printf '%s\n' --lib --bins ${args[@]+"${args[@]}"}
+            printf '%s\n' --lib --bins --test main ${standalone[@]+"${standalone[@]}"} -- ${excluded[@]+"${excluded[@]}"}
         fi
         ;;
-    *) printf '%s\n' ${args[@]+"${args[@]}"} ;;
+    *)
+        # With no filter libtest would run the entire harness. An empty
+        # tier must execute zero tests so the existing CI floor catches it.
+        printf '%s\n' --test main -- "${members[@]:-__empty_tier__}"
+        ;;
 esac

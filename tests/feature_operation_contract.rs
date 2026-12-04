@@ -1,5 +1,4 @@
-#[path = "common/feature_expectations.rs"]
-mod contract;
+use crate::common::feature_expectations as contract;
 
 #[test]
 #[should_panic(expected = "expected Write")]

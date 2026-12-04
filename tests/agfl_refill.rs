@@ -42,7 +42,7 @@
 //! ring buffer, and the volume itself, which is kept for the job to
 //! upload instead of being deleted on the way out.
 
-mod common;
+use crate::common;
 
 use common::{kernel_run, repair, scratch, share, unsynced::UnsyncedFile};
 

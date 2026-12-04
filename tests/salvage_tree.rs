@@ -7,7 +7,7 @@
 //! path it reaches from the root has to be one Linux listed, and every
 //! path Linux listed has to be reached.
 
-mod common;
+use crate::common;
 
 use common::{fixture, fixtures_matching, scratch};
 use fs_core::{BlockRead, FileDevice};

@@ -1,7 +1,6 @@
 //! The kill loops' window follows how long the work takes (#628).
 
-#[path = "common/kill_window.rs"]
-mod kill_window;
+use crate::common::kill_window;
 
 use std::time::Duration;
 

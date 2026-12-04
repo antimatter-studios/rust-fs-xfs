@@ -27,8 +27,8 @@
 //! scan with no findings; a group whose header cannot be read reports a
 //! partial one; a volume that cannot be mounted reports no scan at all.
 
-mod cli_support;
-mod common;
+use crate::cli_support;
+use crate::common;
 
 use cli_support::*;
 use common::image::Snapshot;

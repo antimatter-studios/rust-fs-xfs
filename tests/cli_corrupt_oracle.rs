@@ -17,8 +17,8 @@
 //! copied into the guest's /tmp first, as the write oracles do, and a
 //! report without the tool's own phase lines is a failure, not a verdict.
 
-mod cli_support;
-mod common;
+use crate::cli_support;
+use crate::common;
 
 use cli_support::*;
 use common::{fixture, guest_quote, guest_script, repair, scratch};

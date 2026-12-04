@@ -29,9 +29,8 @@
 //! this test is what decides which those are — by asking, not by
 //! reasoning about the format.
 
-mod common;
-#[path = "common/feature_expectations.rs"]
-mod contract;
+use crate::common;
+use crate::common::feature_expectations as contract;
 use common::{fixture, kernel_run, scratch};
 
 /// Where this suite'''s scratch volumes live, under

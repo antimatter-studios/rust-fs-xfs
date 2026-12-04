@@ -9,7 +9,7 @@
 //! superblock copies and group headers past the cut are reported unreadable,
 //! and the geometry still comes from the primary.
 
-mod common;
+use crate::common;
 
 use common::{fixture, scratch};
 use fs_core::FileDevice;

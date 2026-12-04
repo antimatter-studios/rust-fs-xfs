@@ -35,7 +35,7 @@ use fs_core::FileDevice;
 use fs_xfs::Filesystem;
 use std::sync::Arc;
 
-mod common;
+use crate::common;
 use common::{fixture, kernel_run, repair, scratch, times};
 
 /// Where this suite's scratch volumes live: under
@@ -85,8 +85,7 @@ fn unlink_and_replay(case: &str) {
     let script = format!(
         r#"
         img=$(mktemp -u /tmp/oracle-XXXXXX.img)
-        cp --reflink=auto --sparse=always -- {image} "$img"
-        dmesg -C >/dev/null 2>&1
+        cp {image} "$img"
         m=$(mktemp -d)
         if mount -o loop,nouuid "$img" "$m"; then
             # Before the create below, which would move them itself (#279).

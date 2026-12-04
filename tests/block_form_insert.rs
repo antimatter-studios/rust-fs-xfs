@@ -14,7 +14,7 @@
 //! Skips when no kernel is reachable (see `common::transport`); ci-test.sh
 //! turns that skip into a failure in CI.
 
-mod common;
+use crate::common;
 
 use common::unsynced::UnsyncedFile;
 use common::{kernel_run, repair, scratch, share};

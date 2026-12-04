@@ -15,7 +15,7 @@
 //! `xfs_repair` runs on a copy in the guest's own `/tmp`, as
 //! `create_replay_oracle` does, not on the shared file itself.
 
-mod common;
+use crate::common;
 
 use common::{kernel_run, repair, scratch, share};
 use fs_core::FileDevice;

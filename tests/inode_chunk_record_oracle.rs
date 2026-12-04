@@ -24,7 +24,7 @@
 //! corruption. A create has to be refused before it asks the device for
 //! anything, and must not panic.
 
-mod common;
+use crate::common;
 
 use common::{oracle, repair, scratch};
 use fs_core::{BlockDevice, BlockRead, FileDevice};

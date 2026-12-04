@@ -4,14 +4,12 @@
 //! contract; the independent kernel and xfsprogs verdicts live in
 //! inode_repair_oracle.rs.
 
-mod cli_support;
-mod common;
+use crate::cli_support;
 
 use cli_support::{scratch_dir, stderr, tool};
-use common::scratch::Seed;
 use fs_core::{BlockDevice, BlockRead, FileDevice};
 use fs_xfs::{inode::offsets, Filesystem};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 /// Plan a repair of `dev` and apply it: how many changes, or why not.
 fn repair(dev: &Arc<FileDevice>) -> Result<usize, String> {
@@ -30,25 +28,17 @@ fn repair(dev: &Arc<FileDevice>) -> Result<usize, String> {
     fs_xfs::repair::apply(&plan, dev.as_ref(), 0, &access).map_err(|e| e.to_string())
 }
 
-/// A private copy of the formatter-built seed, removed with its scratch guard.
+/// A fresh volume in a scratch directory, removed when the returned guard
+/// drops: the caller keeps it for as long as it uses the volume.
 fn volume(tag: &str) -> (cli_support::Scratch, std::path::PathBuf, Arc<FileDevice>) {
-    static SEED: OnceLock<Seed> = OnceLock::new();
-    let seed = SEED.get_or_init(|| {
-        let scratch = scratch_dir("inode-repair-seed");
-        let path = scratch.path().join("seed.img");
-        std::fs::File::create(&path)
-            .unwrap()
-            .set_len(400 << 20)
-            .unwrap();
-        let dev = FileDevice::open_rw(&path).unwrap();
-        fs_xfs::mkfs::format(&dev, &Default::default()).unwrap();
-        drop(dev);
-        Seed::open(&path).expect("keep the sealed seed")
-    });
     let scratch = scratch_dir(&format!("inode-repair-{tag}"));
     let path = scratch.path().join("volume.img");
-    seed.copy_to(&path).expect("copy the seed");
+    std::fs::File::create(&path)
+        .unwrap()
+        .set_len(400 << 20)
+        .unwrap();
     let dev = Arc::new(FileDevice::open_rw(&path).unwrap());
+    fs_xfs::mkfs::format(dev.as_ref(), &Default::default()).unwrap();
     (scratch, path, dev)
 }
 

@@ -27,7 +27,7 @@
 //! - a realtime device smaller than the section the superblock describes
 //!   must be refused at mount.
 
-mod common;
+use crate::common;
 
 use common::{image::Snapshot, kernel_run, scratch, share};
 

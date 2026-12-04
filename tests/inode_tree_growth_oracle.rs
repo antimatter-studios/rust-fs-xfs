@@ -15,7 +15,7 @@
 //! the reverse-mapping tree, where every block of the inode trees must
 //! be owned by `OWN_INOBT`, as the kernel's own allocations are.
 
-mod common;
+use crate::common;
 
 use common::unsynced::UnsyncedFile;
 use common::{kernel_run, repair, scratch};

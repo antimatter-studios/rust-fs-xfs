@@ -355,7 +355,7 @@ A tier prints a verdict and writes everything it saw to `tmp/logs/<tier>.log`; a
 `-- --verbose` to stream the run instead. Running one suite by hand still works:
 
 ```sh
-./scripts/test.sh --test oracle_vm_fixtures -- --nocapture
+./scripts/test.sh --test main -- suite::oracle_vm_fixtures:: --nocapture
 ```
 
 **The release pass runs the rest, not the whole suite.** `chore test` runs each tier

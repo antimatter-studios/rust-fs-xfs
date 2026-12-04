@@ -1,7 +1,7 @@
 //! CLI attributes against Linux setxattr/getfattr in the harness guest.
 //! xfs_db independently identifies local, leaf, node and remote forks.
-mod cli_support;
-mod common;
+use crate::cli_support;
+use crate::common;
 
 use cli_support::*;
 use common::image::{sha256_file, small_file};

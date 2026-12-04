@@ -35,7 +35,7 @@ use fs_xfs::Filesystem;
 
 use std::sync::Arc;
 
-mod common;
+use crate::common;
 use common::{kernel_run, repair, scratch, share};
 
 /// Where this suite's scratch volumes live, under `.vm-share/scratch/`
@@ -118,8 +118,7 @@ fn write_and_replay(case: &str, bytes: usize) -> Option<()> {
     let script = format!(
         r#"
         img=$(mktemp -u /tmp/oracle-XXXXXX.img)
-        cp --reflink=auto --sparse=always -- {source} "$img"
-        dmesg -C >/dev/null 2>&1
+        cp {source} "$img"
         m=$(mktemp -d)
         if mount -o loop,nouuid "$img" "$m"; then
             echo "SIZE $(stat -c %s "$m/victim")"

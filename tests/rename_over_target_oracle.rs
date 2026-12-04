@@ -16,7 +16,7 @@
 //! the volume clean. A second volume is asked for the three renames POSIX
 //! forbids, each refused, and its hash must not change.
 
-mod common;
+use crate::common;
 
 use common::{kernel_run, repair, scratch};
 use fs_core::{BlockDevice, FileDevice};

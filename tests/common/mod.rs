@@ -75,8 +75,10 @@ use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
 
+pub mod feature_expectations;
 pub mod freed_tree_block;
 pub mod image;
+pub mod kill_window;
 pub mod sparse;
 pub mod unsynced;
 pub mod volume;
@@ -339,6 +341,30 @@ pub fn guest_script(script: &str) -> GuestOutput {
         stderr,
     }
 }
+
+/// Guest functions for probing recovery on one loop device. Keep the loop
+/// attached from before the marker until after the read so its name cannot
+/// be reused by a concurrent oracle. A lost marker invalidates the probe.
+pub const XFS_RECOVERY_PROBE: &str = r#"
+    mark_recovery_probe() {
+        recovery_marker="rust-fs-xfs recovery probe $(cat /proc/sys/kernel/random/uuid)"
+        printf '<6>%s\n' "$recovery_marker" > /dev/kmsg
+    }
+
+    recovery_messages() {
+        dmesg --notime --color=never |
+            awk -v marker="$recovery_marker" -v device="XFS (${1##*/}): " '
+                $0 == marker { marked = 1; next }
+                marked && index($0, device) == 1 && tolower($0) ~ /recovery/ { print }
+                END {
+                    if (!marked) {
+                        print "XFS recovery probe marker missing from the kernel log" > "/dev/stderr"
+                        exit 1
+                    }
+                }
+            '
+    }
+"#;
 
 /// Run `script` against the kernel in the guest and return its stdout.
 ///

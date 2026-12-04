@@ -35,7 +35,7 @@ use fs_core::FileDevice;
 use fs_xfs::Filesystem;
 use std::sync::Arc;
 
-mod common;
+use crate::common;
 use common::{kernel_run, scratch, share, times};
 
 /// Where this suite's scratch volumes live: under
@@ -144,8 +144,7 @@ fn create_and_replay(case: &str, names: &[&str]) {
     let script = format!(
         r#"
         img=$(mktemp -u /tmp/oracle-XXXXXX.img)
-        cp --reflink=auto --sparse=always -- {image} "$img"
-        dmesg -C >/dev/null 2>&1
+        cp {image} "$img"
         m=$(mktemp -d)
         if mount -o loop,nouuid "$img" "$m"; then
             # Before anything below writes into it (#279).
@@ -388,7 +387,7 @@ fn chunk_case(case: &str) {
         # The checker runs on a copy on local storage: it wants the host
         # filesystem's geometry and gets ENOTDIR from the share.
         img=$(mktemp -u /tmp/oracle-XXXXXX.img)
-        cp --reflink=auto --sparse=always -- {image} "$img"
+        cp {image} "$img"
         # RETRY IF THE LOG DID NOT GO IN. Mounting replays it; when that
         # does not happen, xfs_repair describes an unreplayed log instead
         # and warns that what follows is spurious --
@@ -520,8 +519,7 @@ fn the_kernel_uses_a_directory_this_driver_made() {
     let script = format!(
         r#"
         img=$(mktemp -u /tmp/oracle-XXXXXX.img)
-        cp --reflink=auto --sparse=always -- {image} "$img"
-        dmesg -C >/dev/null 2>&1
+        cp {image} "$img"
         m=$(mktemp -d)
         if mount -o loop,nouuid "$img" "$m"; then
             # Before anything below writes into it (#279).
@@ -767,8 +765,7 @@ fn the_kernel_uses_a_directory_this_driver_converted() {
     let script = format!(
         r#"
         img=$(mktemp -u /tmp/oracle-XXXXXX.img)
-        cp --reflink=auto --sparse=always -- {image} "$img"
-        dmesg -C >/dev/null 2>&1
+        cp {image} "$img"
         m=$(mktemp -d)
         if mount -o loop,nouuid "$img" "$m"; then
             echo "COUNT $(ls -A "$m/d" | wc -l)"

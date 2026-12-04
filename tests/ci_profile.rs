@@ -59,21 +59,9 @@
 //! that runs the suite; `ci-ok` still aggregates every job and still
 //! fails on a skip; and `.github-guard` still requires it.
 //!
-//! # Why this is an integration test and not a module under `src/`
-//!
-//! Cargo discovers `tests/*.rs` on its own, so there is no declaration
-//! anywhere that can be deleted to switch this off. The first draft was
-//! `src/ci_profile.rs` behind a `#[cfg(test)] mod ci_profile;` in
-//! `lib.rs`, and while writing it a stray `git reset --hard` removed that
-//! one line: the file stayed, `cargo test` went green, and seven
-//! assertions had quietly ceased to exist. Nothing warns about an
-//! unreferenced file under `src/` — it is not compiled, so there is no
-//! dead-code lint to fire, and `cargo fmt --check` does not look at it
-//! either.
-//!
-//! That is the same defect as the one this file exists to prevent, one
-//! level up: a check that is present, that nothing runs. Being here
-//! makes it structural rather than remembered.
+//! This check lives alongside the other integration suites in `tests/`.
+//! The tier coverage guard checks that every suite file is registered in
+//! the harness, so removing its module declaration would fail that guard.
 //!
 //! It therefore runs in whichever tier selects it — including the
 //! release one — rather than only in the debug run it protects. That is
@@ -2708,8 +2696,8 @@ jobs:
 jobs:
   oracle:
     steps:
-      - run: ./scripts/ci-test.sh --test dir_block_oracle
-      - run: ./scripts/ci-test.sh --test \"$suite\"
+      - run: ./scripts/ci-test.sh --test main -- suite::dir_block_oracle::
+      - run: ./scripts/ci-test.sh --test main -- \"suite::${suite}::\"
 ";
         assert_eq!(
             runs_with_overflow_checks(via_the_script),

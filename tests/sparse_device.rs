@@ -2,8 +2,7 @@
 //! differ from what an unwritten block reads as, so a device and a snapshot of
 //! it cost what the volume's bytes cost (#606).
 
-#[path = "common/sparse.rs"]
-mod sparse;
+use crate::common::sparse;
 
 use std::collections::BTreeMap;
 

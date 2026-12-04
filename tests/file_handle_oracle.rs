@@ -19,7 +19,7 @@
 //! fails naming that task: an image is never a reason to return early
 //! and report ok.
 
-mod common;
+use crate::common;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};

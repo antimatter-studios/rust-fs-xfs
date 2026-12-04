@@ -36,8 +36,8 @@
 # job. Checking each suite as it runs is one execution and one place.
 #
 # Usage:  scripts/ci-test.sh [cargo test args...]
-#         scripts/ci-test.sh --test truncate_oracle [more cargo args]
-#         CI_TEST_FLOOR=5 scripts/ci-test.sh --test oracle_vm_fixtures
+#         scripts/ci-test.sh --test main -- suite::truncate_oracle::
+#         CI_TEST_FLOOR=5 scripts/ci-test.sh --test main -- suite::oracle_vm_fixtures::
 #         scripts/ci-test.sh --gate <floor> <logfile> <label>
 #         scripts/ci-test.sh --floor-check <floor> <logfile> <label>
 #         scripts/ci-test.sh --self-test
@@ -46,14 +46,6 @@
 # for the one tier that cannot use the run mode: `chore test:unit` builds
 # in the DEBUG profile, where an arithmetic overflow traps, and the run
 # mode pins `--profile test-opt`.
-#
-# THE FLOOR IS PASSED IN THE ENVIRONMENT, NOT AS AN ARGUMENT, and that is
-# not a style choice. An option between the script and `--test` makes the
-# invocation read differently to anything scanning for the shape
-# `ci-test.sh --test <suite>` — which is how the fixture-gated suites
-# were tracked before the tiers replaced the list, and is still how a
-# reader finds every single-suite run in a workflow. An environment
-# prefix leaves the shape intact.
 #
 # `--self-test` holds the pattern and the counter to the outputs they
 # have to read. It never ran: no workflow and no task invoked it from the
@@ -233,7 +225,18 @@ fi
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 kept=$(mktemp)
 trap 'rm -f "$kept"' EXIT
-"$REPO/scripts/with-test-temp.sh" cargo test --locked --profile test-opt --features cli "$@" -- --nocapture 2>&1 |
+# Tier selections already include the separator for their libtest filters.
+has_separator=0
+for arg in "$@"; do
+    if [ "$arg" = -- ]; then
+        has_separator=1
+        break
+    fi
+done
+if [ "$has_separator" -eq 0 ]; then
+    set -- "$@" --
+fi
+"$REPO/scripts/with-test-temp.sh" cargo test --locked --profile test-opt --features cli "$@" --nocapture 2>&1 |
     tee "$kept" && status=0 || status=${PIPESTATUS[0]}
 out=$(cat "$kept")
 
