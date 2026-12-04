@@ -492,10 +492,8 @@ impl Filesystem {
 
         // A remote value in a rebuilt attribute fork is on the device
         // before the record that maps it (#501).
-        for fork in &forks {
-            fork.write_remote(self)?;
-        }
-        let lsn = self.commit_record(|tid| {
+        let remote = || forks.iter().try_for_each(|fork| fork.write_remote(self));
+        let lsn = self.commit_record_after(remote, |tid| {
             let mut ops = vec![
                 Op {
                     flags: XLOG_START_TRANS,
@@ -682,10 +680,8 @@ impl Filesystem {
             + inode_ops.len();
         // A remote value in a rebuilt attribute fork is on the device
         // before the record that maps it (#501).
-        if let Some(p) = &parents {
-            p.write_remote(self)?;
-        }
-        let lsn = self.commit_record(|tid| {
+        let remote = || parents.as_ref().map_or(Ok(()), |p| p.write_remote(self));
+        let lsn = self.commit_record_after(remote, |tid| {
             let mut ops = vec![
                 Op {
                     flags: XLOG_START_TRANS,
