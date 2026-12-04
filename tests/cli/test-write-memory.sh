@@ -3,29 +3,37 @@
 # of the fixture and excludes filesystem allocation from the measurement.
 source "$(dirname "$0")/lib.sh"
 
+if ! python3 -I -c 'import resource'; then
+    fail "peak RSS measurement requires python3 with the resource module"
+    finish
+fi
+
 for mode in write write-at; do
     args=(write /file)
     if [ "$mode" = write-at ]; then args=(write --at 0 /file); fi
-    case "$(uname -s)" in
-        Linux)
-            head -c 100000000 /dev/zero |
-                /usr/bin/time -f '%M' -o "$SANDBOX/rss" fs.xfs "$SANDBOX/absent" "${args[@]}" \
-                    >"$SANDBOX/out" 2>"$SANDBOX/err"
-            pipeline=("${PIPESTATUS[@]}")
-            peak_kib="$(tail -n 1 "$SANDBOX/rss")"
-            ;;
-        Darwin)
-            head -c 100000000 /dev/zero |
-                /usr/bin/time -l fs.xfs "$SANDBOX/absent" "${args[@]}" \
-                    >"$SANDBOX/out" 2>"$SANDBOX/err"
-            pipeline=("${PIPESTATUS[@]}")
-            peak_kib="$(awk '/maximum resident set size/ { print int($1 / 1024) }' "$SANDBOX/err")"
-            ;;
-        *)
-            fail "no peak RSS measurement for $(uname -s)"
-            finish
-            ;;
-    esac
+    : >"$SANDBOX/rss"
+    # Run one child per measurement. Its stdin and output streams stay
+    # connected to the surrounding pipeline and redirects.
+    head -c 100000000 /dev/zero |
+        python3 -I -c '
+import resource
+import subprocess
+import sys
+
+if sys.platform not in ("linux", "darwin"):
+    sys.exit(f"no peak RSS measurement for {sys.platform}")
+
+result = subprocess.run(sys.argv[2:])
+peak_kib = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
+if sys.platform == "darwin":
+    peak_kib //= 1024  # macOS reports bytes, Linux reports KiB.
+with open(sys.argv[1], "w") as rss:
+    print(peak_kib, file=rss)
+status = result.returncode
+sys.exit(status if status >= 0 else 128 - status)
+' "$SANDBOX/rss" fs.xfs "$SANDBOX/absent" "${args[@]}" >"$SANDBOX/out" 2>"$SANDBOX/err"
+    pipeline=("${PIPESTATUS[@]}")
+    peak_kib="$(<"$SANDBOX/rss")"
     check "$mode consumes the full input" test "${pipeline[0]}" -eq 0
     check "$mode refuses the absent image" test "${pipeline[1]}" -eq 1
     check "$mode names the absent image" grep -qi 'no such file' "$SANDBOX/err"
