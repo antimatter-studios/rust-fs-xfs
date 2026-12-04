@@ -142,6 +142,52 @@ fn copy_for_kill_loop(base: &Path, tag: &str) -> scratch::Volume {
     copy(base, tag)
 }
 
+/// `fs.xfs`, for a run that will be SIGKILLed or that times one, with its
+/// flushes answered by `tests/cli_support/no_flush.c` and not performed.
+///
+/// NOT ABOUT DURABILITY. A SIGKILL leaves the page cache, and the guest
+/// reads the image through it, so what the kernel replays is the same with
+/// or without the flushes. With them, each of the 306 imports and writes
+/// forced its change to the runner's disk, about sixteen flushes an
+/// import, for a copy deleted seconds later: most of the 13 GB a run these
+/// loops wrote on the host. The CLI still makes every flush call at the
+/// same points; only the call does nothing. The timing runs use this too,
+/// so the kill window matches the runs it times.
+fn unsynced_tool() -> std::process::Command {
+    let mut cmd = tool("fs.xfs");
+    cmd.env("LD_PRELOAD", no_flush_library());
+    cmd
+}
+
+/// `tests/cli_support/no_flush.c`, built once per test process with `cc`,
+/// the C compiler cargo links with, into this suite's scratch directory.
+/// The guest suite builds it in the guest, which has gcc (vm-setup.sh).
+/// Its path is handed to `LD_PRELOAD` as is: nothing is searched for.
+fn no_flush_library() -> &'static Path {
+    static LIBRARY: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    LIBRARY.get_or_init(|| {
+        let source = common::repo().join("tests/cli_support/no_flush.c");
+        // One name, replaced by a rename, so runs neither collect copies
+        // nor load one another's half-written library.
+        let library = scratch::dir(SUITE).join("no_flush.so");
+        let built = scratch::dir(SUITE).join(format!("{}-no_flush.so", std::process::id()));
+        let out = std::process::Command::new("cc")
+            .args(["-shared", "-fPIC", "-O2", "-o"])
+            .arg(&built)
+            .arg(&source)
+            .output()
+            .expect("run cc to build tests/cli_support/no_flush.c");
+        assert!(
+            out.status.success() && built.is_file(),
+            "cc could not build {}: {}",
+            source.display(),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        std::fs::rename(&built, &library).expect("put no_flush.so in place");
+        library
+    })
+}
+
 fn source(name: &str, bytes: &[u8]) -> PathBuf {
     let path = scratch::dir(SUITE).join(format!("{}-{name}", std::process::id()));
     std::fs::write(&path, bytes).expect("write a source file");
@@ -368,7 +414,7 @@ fn start_candidate(
         Input::Buffered(_) => Stdio::piped(),
     };
     let started = std::time::Instant::now();
-    let mut child = tool("fs.xfs")
+    let mut child = unsynced_tool()
         .arg(image)
         .args(args)
         .stdin(stdin)
@@ -508,7 +554,7 @@ fn kill_after_third_gather(base: &Path, data: &[u8], old_sum: &str, attempts: us
     let new_sum = sha256_hex(data);
     for attempt in 0..attempts {
         let victim = copy_for_kill_loop(base, &format!("{tag}-{attempt}"));
-        let mut child = tool("fs.xfs")
+        let mut child = unsynced_tool()
             .arg(victim.path())
             .args(["import", "--replace", "--verify", "-", "/victim.bin"])
             .stdin(Stdio::piped())
@@ -577,6 +623,8 @@ fn arbitrary_kills_during_import_leave_a_replayable_volume() {
         (source("arbitrary-kill-new", &new), sha256_hex(&new))
     };
     let old_sum = sha256_hex(&old);
+    let old_seen = std::cell::Cell::new(0usize);
+    let new_seen = std::cell::Cell::new(0usize);
     let args = [
         "import",
         "--replace",
@@ -597,7 +645,26 @@ fn arbitrary_kills_during_import_leave_a_replayable_volume() {
                 actual == old_sum || actual == new_sum,
                 "attempt {attempt}: the kernel read a partial replacement, digest {actual}"
             );
+            if actual == old_sum {
+                old_seen.set(old_seen.get() + 1);
+            } else {
+                new_seen.set(new_seen.get() + 1);
+            }
         },
+    );
+    // BOTH SIDES OF PUBLISH, SEEN. Accepting either digest proves nothing
+    // if every kill landed on one side of it; without flushes the steps
+    // around commit and publish are shorter, so this says how the kills
+    // fell and requires at least one of each.
+    eprintln!(
+        "arbitrary-kill: the kernel read the old file {} times and the new one {} times",
+        old_seen.get(),
+        new_seen.get()
+    );
+    assert!(
+        old_seen.get() > 0 && new_seen.get() > 0,
+        "arbitrary-kill: no attempt left the {} file",
+        if old_seen.get() == 0 { "old" } else { "new" }
     );
     let full = pattern(96 << 20, 42);
     kill_after_third_gather(base.path(), &full, &old_sum, FULL_ATTEMPTS);
