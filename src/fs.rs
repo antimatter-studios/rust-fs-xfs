@@ -239,6 +239,21 @@ impl Filesystem {
     where
         F: FnOnce(u32) -> Vec<crate::log_write::Op>,
     {
+        self.commit_record_after(|| Ok(()), build)
+    }
+
+    /// [`Filesystem::commit_record`], with `data` written first: what an
+    /// operation puts on the device ahead of its record, a file's bytes or
+    /// an attribute's value. It runs once everything that can refuse the
+    /// record has been asked, so a refused change writes none of it.
+    pub(crate) fn commit_record_after<F>(
+        &self,
+        data: impl FnOnce() -> Result<()>,
+        build: F,
+    ) -> Result<u64>
+    where
+        F: FnOnce(u32) -> Vec<crate::log_write::Op>,
+    {
         let device = self.writable_device()?.clone();
         let mut head = match *self.next_head.lock().expect("next head poisoned") {
             Some(known) => known,
@@ -283,14 +298,41 @@ impl Filesystem {
         // records — leaving recovery to find a transaction that starts
         // after its own beginning, which it discards. So the space for
         // every record is found before any of them is written.
-        if crate::log_write::wraps_first(needed, head.free_blocks, tid) {
+        let wraps = crate::log_write::wraps_first(needed, head.free_blocks, tid);
+        // What can refuse the record, before anything is written: the data,
+        // or the pad a wrap leaves behind.
+        let total = head.block + head.free_blocks;
+        if wraps {
+            if needed > total {
+                return Err(Error::UnsupportedFeature(format!(
+                    "this checkpoint needs {needed} basic blocks and the whole log holds \
+                     {total}; a checkpoint larger than the log cannot be written"
+                )));
+            }
+            if head.cycle == u32::MAX {
+                return Err(Error::UnsupportedFeature(format!(
+                    "the log is in cycle {}, and wrapping would need one this log cannot \
+                     express",
+                    head.cycle
+                )));
+            }
+        }
+        // Where the first record goes: the head, or the start of the ring
+        // once the pad has filled the rest.
+        crate::log_write::check_placement(
+            &self.sb,
+            if wraps { 0 } else { head.block },
+            if wraps { head.free_blocks } else { 0 },
+            tid,
+        )?;
+        data()?;
+        if wraps {
             self.sync()?;
             // THE GAP AT THE END IS FILLED, NOT LEFT. A reader walks the
             // cycle number stamped in every block and expects one place
             // where it changes; blocks nothing ever wrote carry cycle zero,
             // and a reader that meets them gives up with "failed to locate
             // log tail". One empty record covers the remainder.
-            let total = head.block + head.free_blocks;
             let mut previous = head.prev_block;
             if head.free_blocks > 0 {
                 let pad_lsn = crate::log_write::lsn_of(&head);
@@ -308,26 +350,12 @@ impl Filesystem {
             }
             head = crate::log::Head {
                 block: 0,
-                cycle: head.cycle.checked_add(1).ok_or_else(|| {
-                    Error::UnsupportedFeature(format!(
-                        "the log is in cycle {}, and wrapping would need one this log \
-                         cannot express",
-                        head.cycle
-                    ))
-                })?,
+                cycle: head.cycle + 1,
                 prev_block: previous,
                 free_blocks: total,
                 iclog_size: head.iclog_size,
             };
             self.wraps.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        }
-
-        if needed > head.free_blocks {
-            return Err(Error::UnsupportedFeature(format!(
-                "this checkpoint needs {needed} basic blocks and the whole log holds \
-                 {}; a checkpoint larger than the log cannot be written",
-                head.free_blocks
-            )));
         }
 
         let mut oldest = self.oldest_record.lock().expect("oldest record poisoned");

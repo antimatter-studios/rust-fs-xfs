@@ -175,6 +175,29 @@ fn set_rmap(disk: &Disk, fs: &Filesystem, records: &[fs_xfs::rmap::Rmap]) {
     disk.write_at(0, &sb).unwrap();
 }
 
+/// Set the superblock's big-endian field at `at` to `value`.
+fn set_sb(disk: &Disk, at: usize, value: u32) {
+    let mut sector = disk.get(0, SECTOR);
+    sector[at..at + 4].copy_from_slice(&value.to_be_bytes());
+    fs_xfs::group_write::restamp_crc(&mut sector, fs_xfs::superblock::offsets::CRC);
+    disk.write_at(0, &sector).unwrap();
+}
+
+/// The superblock as it is on the disk.
+fn superblock(disk: &Disk) -> fs_xfs::superblock::Superblock {
+    fs_xfs::superblock::Superblock::parse(&disk.get(0, SECTOR)).unwrap()
+}
+
+/// Write an unmount record at `head`, which then holds the log's newest.
+fn unmount_record_at(disk: &Disk, head: &fs_xfs::log::Head) -> u32 {
+    use fs_xfs::log_write as lw;
+    let sb = superblock(disk);
+    let tid = lw::transaction_id(head);
+    let ops = [lw::unmount_op()];
+    lw::append_at_with_tail(disk, &sb, head, tid, &ops, lw::lsn_of(head)).unwrap();
+    lw::record_blocks(tid, &ops, head.iclog_size).unwrap()
+}
+
 /// Create `name` in the root holding `blocks` blocks, and say where its
 /// first one is.
 fn file(fs: &Filesystem, name: &str, blocks: usize) -> (u64, u64) {
@@ -538,4 +561,132 @@ fn a_write_past_the_end_does_not_clear_a_structure() {
     set_extent(&disk, &fs, f, chunk, 1);
     refused(&disk, "an append", |fs| fs.write(f, 9000, b"new"));
     refused(&disk, "a grow", |fs| fs.truncate_to(f, 9000));
+}
+
+/// A change whose record cannot be written: its data goes to the device
+/// ahead of the record, and so must what can refuse the record be asked.
+/// The log's stripe unit here is wider than its buffers, so no record fits.
+#[test]
+fn a_change_whose_record_cannot_be_written_writes_no_data() {
+    let disk = formatted(4096);
+    let fs = disk.mount();
+    let root = fs.superblock().rootino;
+    let (f, _) = file(&fs, "f", 2);
+    let (empty, _) = fs.create_file(root, b"empty", 0o100644).unwrap();
+    fs.unmount().unwrap();
+    let at = fs_xfs::superblock::offsets::LOGSUNIT;
+    let mut sector = disk.get(0, SECTOR);
+    sector[at..at + 4].copy_from_slice(&(64u32 << 10).to_be_bytes());
+    fs_xfs::group_write::restamp_crc(&mut sector, fs_xfs::superblock::offsets::CRC);
+    disk.write_at(0, &sector).unwrap();
+    let want = pattern(3 * 4096);
+    refused(&disk, "a write", |fs| fs.write(f, 5, &want));
+    refused(&disk, "a cut", |fs| fs.truncate_to(f, 5000));
+    refused(&disk, "a fill", |fs| fs.write_into_empty_file(empty, &want));
+    refused(&disk, "an attribute", |fs| {
+        fs.set_xattr(f, b"user.a", &want, fs_xfs::attr_write::XattrMode::Set)
+    });
+    refused(&disk, "a create", |fs| fs.create_file(root, b"n", 0o100644));
+
+    // The same changes, refused for where the record would go.
+    let cases = |disk: &Arc<Disk>, how: &str, f: u64, empty: u64| {
+        let want = pattern(3 * 4096);
+        refused(disk, &format!("{how}: a write"), |fs| fs.write(f, 5, &want));
+        refused(disk, &format!("{how}: a cut"), |fs| fs.truncate_to(f, 5000));
+        refused(disk, &format!("{how}: a fill"), |fs| {
+            fs.write_into_empty_file(empty, &want)
+        });
+        refused(disk, &format!("{how}: an attribute"), |fs| {
+            fs.set_xattr(f, b"user.a", &want, fs_xfs::attr_write::XattrMode::Set)
+        });
+    };
+    let prepared = || {
+        let disk = formatted(4096);
+        let fs = disk.mount();
+        let (f, _) = file(&fs, "f", 2);
+        let (empty, _) = fs.create_file(root, b"empty", 0o100644).unwrap();
+        fs.unmount().unwrap();
+        (disk, f, empty)
+    };
+
+    // A stripe unit the head is not on.
+    let (disk, f, empty) = prepared();
+    set_sb(&disk, fs_xfs::superblock::offsets::LOGSUNIT, 4096);
+    let head = fs_xfs::log::head(&*disk, &superblock(&disk)).unwrap();
+    if head.block.is_multiple_of(8) {
+        unmount_record_at(&disk, &head);
+    }
+    let head = fs_xfs::log::head(&*disk, &superblock(&disk)).unwrap();
+    assert!(!head.block.is_multiple_of(8), "{head:?}");
+    cases(&disk, "a head off the stripe unit", f, empty);
+
+    // One block left before the log wraps: too small for the pad.
+    let (disk, f, empty) = prepared();
+    let sb = superblock(&disk);
+    let head = fs_xfs::log::head(&*disk, &sb).unwrap();
+    let tid = fs_xfs::log_write::transaction_id(&head);
+    let unmount =
+        fs_xfs::log_write::record_blocks(tid, &[fs_xfs::log_write::unmount_op()], head.iclog_size)
+            .unwrap();
+    // Empty records up to the last blocks, each no longer than a buffer.
+    let mut at = head;
+    let longest = head.iclog_size / 512;
+    while at.free_blocks > unmount + 1 {
+        let rest = at.free_blocks - unmount - 1;
+        let len = if rest > longest {
+            longest.min(rest - 2)
+        } else {
+            rest
+        };
+        fs_xfs::log_write::append_pad(
+            &*disk,
+            &sb,
+            &fs_xfs::log::Head {
+                free_blocks: len,
+                ..at
+            },
+            tid,
+            fs_xfs::log_write::lsn_of(&at),
+        )
+        .unwrap();
+        at = fs_xfs::log::Head {
+            block: at.block + len,
+            prev_block: at.block,
+            free_blocks: at.free_blocks - len,
+            ..at
+        };
+    }
+    unmount_record_at(&disk, &at);
+    let head = fs_xfs::log::head(&*disk, &sb).unwrap();
+    assert_eq!(head.free_blocks, 1, "{head:?}");
+    cases(&disk, "one block before the wrap", f, empty);
+
+    // A log of 2 KiB, smaller than these changes' records together, on
+    // 1 KiB blocks so that each of their items fits one record.
+    let disk = formatted(1024);
+    let fs = disk.mount();
+    let (f, _) = file(&fs, "f", 2);
+    let (empty, _) = fs
+        .create_file(fs.superblock().rootino, b"empty", 0o100644)
+        .unwrap();
+    fs.unmount().unwrap();
+    let sb = superblock(&disk);
+    let log = sb.fsblock_offset(sb.logstart);
+    disk.write_at(log, &[0; 2048]).unwrap();
+    set_sb(&disk, fs_xfs::superblock::offsets::LOGBLOCKS, 2);
+    unmount_record_at(
+        &disk,
+        &fs_xfs::log::Head {
+            block: 0,
+            cycle: 1,
+            prev_block: u32::MAX,
+            free_blocks: 4,
+            iclog_size: 2048,
+        },
+    );
+    let want = pattern(3 * 1024);
+    let _ = empty;
+    refused(&disk, "a small log: an attribute", |fs| {
+        fs.set_xattr(f, b"user.a", &want, fs_xfs::attr_write::XattrMode::Set)
+    });
 }

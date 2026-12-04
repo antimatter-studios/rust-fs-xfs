@@ -497,10 +497,8 @@ impl Filesystem {
         let logged_fork = disk_fork;
         // A remote value in a rebuilt attribute fork is on the device
         // before the record that maps it (#501).
-        if let Some(p) = &parents {
-            p.write_remote(self)?;
-        }
-        let lsn = self.commit_record(|tid| {
+        let remote = || parents.as_ref().map_or(Ok(()), |p| p.write_remote(self));
+        let lsn = self.commit_record_after(remote, |tid| {
             let mut ops = vec![
                 Op {
                     flags: XLOG_START_TRANS,

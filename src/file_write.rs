@@ -225,40 +225,6 @@ impl Filesystem {
             }],
         )?;
 
-        // Reject unsupported log headers before writing file data. The
-        // checkpoint would otherwise discover this after the data write.
-        let head = crate::log::head(device.as_ref(), &self.sb)?;
-        crate::log_write::max_payload(head.iclog_size)?;
-
-        // Every refusal this operation has is behind us and the next
-        // statement writes, so the mount's one checkpoint is claimed
-        // here rather than on the way in: a refusal must not spend it.
-        // See `Filesystem::commit_record`. This is the one entry
-        // point where the claim comes before the file's own bytes rather
-        // than before the record, because the bytes go out first.
-
-        // The file's own bytes, straight to their blocks, before the
-        // record that claims them. A machine that dies between the two
-        // leaves blocks written but unclaimed — lost space, not a file
-        // pointing at someone else's data.
-        let mut at = ag_start + u64::from(agblock) * blocksize;
-        // An integral number of blocks, so only the last write needs padding.
-        let capacity = (64 * 1024 / blocksize).max(1) * blocksize;
-        let mut buf = vec![0; capacity.min(blocks * blocksize) as usize];
-        let mut left = size;
-        while left != 0 {
-            let n = left.min(buf.len() as u64) as usize;
-            source
-                .read_exact(&mut buf[..n])
-                .map_err(|e| Error::Io(format!("read write source: {e}")))?;
-            let padded = (n as u64).div_ceil(blocksize) * blocksize;
-            buf[n..padded as usize].fill(0);
-            device.write_at(at, &buf[..padded as usize])?;
-            at += padded;
-            left -= n as u64;
-        }
-        device.flush()?;
-
         // The extent record names a filesystem block, which packs the
         // group and the block within it.
         let fsblock = (u64::from(agno) << self.sb.agblklog) | u64::from(agblock);
@@ -288,7 +254,31 @@ impl Filesystem {
         // Kept for the overlay, which needs the same bytes the record
         // carries (#89).
         let logged_fork = fork_op[..dsize].to_vec();
-        let lsn = self.commit_record(|tid| {
+        let write_data = || -> Result<()> {
+            // The file's own bytes, straight to their blocks, before the
+            // record that claims them. A machine that dies between the two
+            // leaves blocks written but unclaimed — lost space, not a file
+            // pointing at someone else's data.
+            let mut at = ag_start + u64::from(agblock) * blocksize;
+            // An integral number of blocks, so only the last write needs padding.
+            let capacity = (64 * 1024 / blocksize).max(1) * blocksize;
+            let mut buf = vec![0; capacity.min(blocks * blocksize) as usize];
+            let mut left = size;
+            while left != 0 {
+                let n = left.min(buf.len() as u64) as usize;
+                source
+                    .read_exact(&mut buf[..n])
+                    .map_err(|e| Error::Io(format!("read write source: {e}")))?;
+                let padded = (n as u64).div_ceil(blocksize) * blocksize;
+                buf[n..padded as usize].fill(0);
+                device.write_at(at, &buf[..padded as usize])?;
+                at += padded;
+                left -= n as u64;
+            }
+            device.flush()?;
+            Ok(())
+        };
+        let lsn = self.commit_record_after(write_data, |tid| {
             let mut ops = vec![
                 Op {
                     flags: XLOG_START_TRANS,
