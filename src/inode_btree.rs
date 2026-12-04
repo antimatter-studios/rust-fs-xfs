@@ -604,7 +604,7 @@ pub struct Trees<'a> {
 
 /// Whether an inode chunk record may start at `startino`: the first inode
 /// of a block, in a block aligned to `sb_inoalignmt` where the volume
-/// records one.
+/// records one and keeps to it ([`Superblock::has_inode_alignment`], #678).
 ///
 /// Not a multiple of [`INODES_PER_CHUNK`]: `mkfs.xfs -i sparse=0` puts the
 /// first chunk at inode 96, block 12 of a four-block alignment, and the
@@ -613,7 +613,9 @@ pub struct Trees<'a> {
 /// allocated inside one.
 pub(crate) fn chunk_start_aligned(sb: &Superblock, startino: u32) -> bool {
     startino.is_multiple_of(u32::from(sb.inopblock))
-        && (sb.inoalignmt == 0 || (startino >> sb.inopblog).is_multiple_of(sb.inoalignmt))
+        && (sb.inoalignmt == 0
+            || !sb.has_inode_alignment()
+            || (startino >> sb.inopblog).is_multiple_of(sb.inoalignmt))
 }
 
 /// Refuse a chunk record that does not start on a chunk boundary inside
@@ -979,6 +981,34 @@ mod tests {
         assert!(check_chunk_starts(&sb, 0, 51_200, &[chunk_at(104)]).is_err());
         let unaligned = sb_aligned(0);
         assert!(check_chunk_starts(&unaligned, 0, 51_200, &[chunk_at(104)]).is_ok());
+    }
+
+    /// The alignment is in force only where Linux's `xfs_has_align` says
+    /// so: on every v5 volume, and on a v4 one with the align bit set
+    /// (#678). A v4 volume with the bit clear keeps whatever its
+    /// `sb_inoalignmt` says, and the kernel places and finds its chunks
+    /// without it (`xfs_ialloc_setup_geometry` sets `cluster_align` to 1),
+    /// so a chunk off that alignment is ordinary there.
+    #[test]
+    fn the_alignment_applies_only_where_the_volume_has_it() {
+        let flags = crate::superblock::version_flags::MOREBITSBIT;
+        let mut v4 = sb_aligned(4);
+        v4.versionnum = 4 | flags;
+        assert!(!v4.is_v5());
+        assert!(check_chunk_starts(&v4, 0, 51_200, &[chunk_at(104)]).is_ok());
+        assert!(check_chunk_starts(&v4, 0, 51_200, &[chunk_at(97)]).is_err());
+
+        v4.versionnum |= crate::superblock::version_flags::ALIGNBIT;
+        assert!(check_chunk_starts(&v4, 0, 51_200, &[chunk_at(96)]).is_ok());
+        assert!(check_chunk_starts(&v4, 0, 51_200, &[chunk_at(104)]).is_err());
+
+        // v5 is aligned with or without the bit.
+        let v5 = sb_aligned(4);
+        assert_eq!(
+            v5.versionnum & crate::superblock::version_flags::ALIGNBIT,
+            0
+        );
+        assert!(check_chunk_starts(&v5, 0, 51_200, &[chunk_at(104)]).is_err());
     }
 
     /// The same 61 free inodes of the same chunk, written both ways.

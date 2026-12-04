@@ -1113,6 +1113,13 @@ impl Superblock {
         self.features_incompat & incompat::SPINODES != 0
     }
 
+    /// Whether inode chunks keep to `sb_inoalignmt`: Linux's
+    /// `xfs_has_align`. Always on a v5 volume, and on a v4 one only with
+    /// the align bit set; without it the kernel ignores `sb_inoalignmt`.
+    pub fn has_inode_alignment(&self) -> bool {
+        self.is_v5() || self.versionnum & version_flags::ALIGNBIT != 0
+    }
+
     /// Whether the free inode B+tree is present.
     pub fn has_finobt(&self) -> bool {
         self.features_ro_compat & ro_compat::FINOBT != 0
