@@ -408,6 +408,32 @@ pub fn insert(records: &mut Vec<Rmap>, rec: Rmap) -> Result<()> {
     Ok(())
 }
 
+/// Refuse blocks about to leave free space that a record already claims.
+///
+/// [`insert`] looks at the record before the new one. A record that starts
+/// inside the new run is as much an owner: free space and the reverse map
+/// disagree, and the run would be handed out over that owner's blocks.
+///
+/// # Errors
+///
+/// [`Error::BadSuperblock`] naming the record.
+pub(crate) fn check_unowned(records: &[Rmap], startblock: u32, blockcount: u32) -> Result<()> {
+    let (start, end) = (
+        u64::from(startblock),
+        u64::from(startblock) + u64::from(blockcount),
+    );
+    match records.iter().find(|r| {
+        u64::from(r.startblock) < end && start < u64::from(r.startblock) + u64::from(r.blockcount)
+    }) {
+        Some(r) => Err(Error::BadSuperblock(format!(
+            "free space lists group blocks {start}..{end}, and the reverse map says {} of them \
+             from {} belong to {}",
+            r.blockcount, r.startblock, r.owner
+        ))),
+        None => Ok(()),
+    }
+}
+
 /// Remove the record for a freed extent.
 ///
 /// The freed range may be all of a record or part of one. The kernel
