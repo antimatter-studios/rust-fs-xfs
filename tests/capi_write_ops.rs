@@ -10,6 +10,9 @@
 //! and no fixture. What `xfs_repair` and the kernel make of the same
 //! calls is `tests/capi_write_ops_oracle.rs`.
 
+#[path = "common/sparse.rs"]
+mod sparse;
+
 use fs_core::ffi::FsCoreDevice;
 use fs_core::{BlockDevice, BlockRead};
 use fs_xfs::capi::*;
@@ -66,17 +69,7 @@ impl BlockDevice for Sparse {
     fn write_at(&self, offset: u64, buf: &[u8]) -> fs_core::Result<()> {
         assert!(self.writable, "a read-only device was written to");
         let mut sectors = self.sectors.lock().unwrap();
-        let mut done = 0;
-        while done < buf.len() {
-            let at = offset + done as u64;
-            let (sector, within) = (at / SECTOR as u64, (at % SECTOR as u64) as usize);
-            let n = (SECTOR - within).min(buf.len() - done);
-            sectors
-                .entry(sector)
-                .or_insert_with(|| Box::new([0; SECTOR]))[within..within + n]
-                .copy_from_slice(&buf[done..done + n]);
-            done += n;
-        }
+        sparse::write(&mut sectors, SECTOR, 0, offset, buf);
         Ok(())
     }
     fn is_writable(&self) -> bool {

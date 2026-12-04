@@ -76,6 +76,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
 
 pub mod image;
+pub mod sparse;
 pub mod unsynced;
 
 /// Where `scripts/vm-setup.sh` installs the xfsprogs build that knows
