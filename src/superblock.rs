@@ -963,8 +963,10 @@ impl Superblock {
     /// The base is 8 KiB. On v5, where inodes carry the v3 core, it is
     /// scaled by how many 256-byte minimum inodes fit in one of this
     /// filesystem's — so a 512-byte inode doubles it and a 2 KiB inode
-    /// takes it to 64 KiB. The result is then truncated to a whole
-    /// number of filesystem blocks, since a cluster is read as blocks.
+    /// takes it to 64 KiB, as long as `sb_inoalignmt` is at least that many
+    /// blocks; with a smaller alignment Linux keeps 8 KiB. The result is
+    /// then truncated to a whole number of filesystem blocks, since a
+    /// cluster is read as blocks.
     ///
     /// Measured, not assumed: 7,260 inode items the kernel wrote across
     /// four allocation groups and four geometries, every one of them
@@ -982,8 +984,11 @@ impl Superblock {
         /// and so the unit the scaling above is expressed in.
         const MIN_INODE: u32 = 256;
 
-        let raw = if self.is_v5() {
-            BASE * (u32::from(self.inodesize) / MIN_INODE)
+        // `xfs_ialloc_setup_geometry`: the scaled size only where the inode
+        // alignment can hold it, and 8 KiB otherwise.
+        let scaled = BASE * (u32::from(self.inodesize) / MIN_INODE);
+        let raw = if self.is_v5() && self.inoalignmt >= scaled / self.blocksize {
+            scaled
         } else {
             BASE
         };
@@ -1395,7 +1400,11 @@ mod tests {
         b[123] = (blocksize / u32::from(inodesize)).trailing_zeros() as u8;
         let crc = crc32c_with_zeroed_crc(&b, SB_CRC_OFFSET);
         b[SB_CRC_OFFSET..SB_CRC_OFFSET + 4].copy_from_slice(&crc.to_le_bytes());
-        Superblock::parse(&b).expect("superblock")
+        let mut sb = Superblock::parse(&b).expect("superblock");
+        // What mkfs.xfs gives a v5 volume: an alignment holding the scaled
+        // cluster, without which Linux keeps the 8 KiB one.
+        sb.inoalignmt = (8192 * (u32::from(inodesize) / 256) / blocksize).max(1);
+        sb
     }
 
     /// Rebuild a v4 superblock with one byte changed, and say whether
