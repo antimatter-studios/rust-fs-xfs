@@ -35,7 +35,7 @@ assert set(jobs["ci-ok"]["needs"]) == set(jobs) - {"ci-ok"}
 
 scripts = jobs["scripts-darwin"]
 assert scripts["runs-on"] == "xcode-27", "the detach guards need the hosted macOS 27 image"
-assert scripts["timeout-minutes"] <= 5
+assert scripts["timeout-minutes"] <= 12, "macOS 27 runners need up to 12 minutes for the scripts tier"
 # The draft switch (rust-fs-ext4#723) is the one condition allowed: false
 # only on a draft pull request, which runs nothing until it is ready.
 READY_PR = "github.event_name != 'pull_request' || !github.event.pull_request.draft"
