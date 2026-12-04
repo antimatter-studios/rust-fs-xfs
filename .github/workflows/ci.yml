@@ -114,15 +114,14 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   CHORE_VERSION: "0.11.0"
-  # The shared guest's size. The harness (v0.8.0 and later) sizes it by a host
-  # resource profile, which on a GitHub-hosted runner is a small guest (2G, 2
-  # CPUs). The suites build and run release test binaries in it, and with that
-  # size the kernel SIGKILLs one (cli_superblock_repair_oracle in the merge
-  # queue, runs 44920185368, 44927412283 and 44935207374) and the arbitrary-kill
-  # tests' calibrated kill window stops matching their runs. Use 2G so the
-  # guest, QEMU overhead and host reserve fit the runner memory limit.
-  FLTH_SHARED_MEMORY: 2G
-  FLTH_SHARED_CPUS: "4"
+  # The shared guest's size is the harness's resource profile, which on a
+  # GitHub-hosted runner is `low` (2G, 2 CPUs), and nothing here overrides it
+  # (fs-linux-test-harness #290: suites fit `low`; they never enlarge it).
+  # #621 once set 4G and 4 CPUs because the kernel SIGKILLed
+  # cli_superblock_repair_oracle (runs 44920185368, 44927412283, 44935207374,
+  # comparing whole images in memory) and the arbitrary-kill window caught
+  # only 72 of 200 runs. Tests now read images in bounded memory (#632) and the
+  # kill window follows how long the work takes in the loop (#629).
   # ci-ok-gate only picks ci-ok's runner and carries `if: always()` like ci-ok;
   # it is not a job whose result the aggregate judges.
   CI_GATE_NON_GATING: ci-ok-gate
