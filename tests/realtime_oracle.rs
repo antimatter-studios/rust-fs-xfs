@@ -29,7 +29,7 @@
 
 mod common;
 
-use common::{kernel_run, scratch, share};
+use common::{image::Snapshot, kernel_run, scratch, share};
 
 /// Where this suite's scratch volumes live, under `.vm-share/scratch/`, out
 /// of reach of the suites that scan the fixtures beside them (#223).
@@ -199,6 +199,32 @@ fn files_on_a_realtime_section_read_back_as_the_kernel_reads_them() {
     let digests: Vec<(&str, String)> = FILES.iter().map(|(f, _)| (*f, report("SHA", f))).collect();
     capi::reads_through_both_realtime_mounts(data.path(), rt.path(), &digests);
     capi::refuses_as_the_rust_api_does(data.path(), small_rt.path(), &digests);
+
+    // The kernel put "small" on the realtime device. Neither operation
+    // may free its extents as though they belonged to the data device.
+    let before = Snapshot::of(data.path());
+    let device = FileDevice::open_rw(data.path()).expect("open the data device read-write");
+    let fs = Filesystem::mount_rw(Arc::new(device)).expect("mount the data device read-write");
+    let root = fs.superblock().rootino;
+    let victim = fs.lookup_path("/small").expect("the realtime victim");
+    let source = fs.lookup_path("/data").expect("the data-device source");
+    assert_eq!(victim.nlink, 1);
+    let expected = Error::UnsupportedFeature(format!(
+        "inode {} keeps its data on the real-time device",
+        victim.ino
+    ));
+    assert_eq!(
+        fs.rename(root, b"data", root, b"small"),
+        Err(expected.clone())
+    );
+    fs.sync().expect("sync after the refused rename");
+    before.assert_unchanged(data.path(), "renaming over the realtime file");
+    assert_eq!(fs.lookup_path("/data").unwrap().ino, source.ino);
+
+    assert_eq!(fs.unlink_file(root, b"small"), Err(expected));
+    fs.sync().expect("sync after the refused unlink");
+    before.assert_unchanged(data.path(), "unlinking the realtime file");
+    assert_eq!(fs.lookup_path("/small").unwrap().ino, victim.ino);
 }
 
 /// The realtime volume read through the C ABI (#291).
