@@ -69,7 +69,7 @@ use crate::extent::{Extent, BLOCKCOUNT_MAX};
 use crate::fs::Filesystem;
 use crate::inode::Format;
 use crate::log_write::{
-    inode_log_format_with_fork, log_dinode_from_disk, trans_header, InodeBuffer, Op, XFS_ILOG_CORE,
+    inode_log_format_with_fork, log_dinode_from_disk, trans_header, Op, XFS_ILOG_CORE,
     XFS_TRANS_CHECKPOINT, XLOG_COMMIT_TRANS, XLOG_START_TRANS,
 };
 
@@ -276,8 +276,7 @@ impl Filesystem {
         let core = filled_core(&raw, size, blocks);
         let logged = log_dinode_from_disk(&core)
             .map_err(|why| Error::UnsupportedFeature(format!("inode {ino}: {why}")))?;
-        let buffer =
-            InodeBuffer::containing(self.inode_offset(ino)?, self.sb.inode_cluster_bytes());
+        let buffer = self.inode_buffer(ino)?;
 
         // Three operations for the inode this time — format, core and
         // extent list — where a truncate logs two.

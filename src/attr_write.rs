@@ -19,8 +19,8 @@ use crate::fs::Filesystem;
 use crate::group_write::{split_fsblock, Allocations};
 use crate::inode::{stamp_change, Changed, Format, Inode, XFS_DINODE_V3_SIZE};
 use crate::log_write::{
-    inode_log_format, log_dinode_from_disk, trans_header, InodeBuffer, Op, XFS_ILOG_CORE,
-    XFS_TRANS_CHECKPOINT, XLOG_COMMIT_TRANS, XLOG_START_TRANS,
+    inode_log_format, log_dinode_from_disk, trans_header, Op, XFS_ILOG_CORE, XFS_TRANS_CHECKPOINT,
+    XLOG_COMMIT_TRANS, XLOG_START_TRANS,
 };
 
 /// Whether an attribute may already exist.
@@ -637,8 +637,7 @@ impl Filesystem {
         let changecount = be64(&raw, 104).wrapping_add(1);
         raw[104..112].copy_from_slice(&changecount.to_be_bytes());
         let core = log_dinode_from_disk(&raw).map_err(unsupported)?;
-        let buffer =
-            InodeBuffer::containing(self.inode_offset(ino)?, self.sb.inode_cluster_bytes());
+        let buffer = self.inode_buffer(ino)?;
         let fields = XFS_ILOG_CORE
             | if data_root.is_some() {
                 XFS_ILOG_DBROOT

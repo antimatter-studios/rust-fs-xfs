@@ -50,8 +50,8 @@ use crate::error::{Error, Result};
 use crate::fs::Filesystem;
 use crate::group_write::{emptied_core, split_fsblock};
 use crate::log_write::{
-    inode_log_format, log_dinode_from_disk, trans_header, InodeBuffer, Op, XFS_ILOG_CORE,
-    XFS_TRANS_CHECKPOINT, XLOG_COMMIT_TRANS, XLOG_START_TRANS,
+    inode_log_format, log_dinode_from_disk, trans_header, Op, XFS_ILOG_CORE, XFS_TRANS_CHECKPOINT,
+    XLOG_COMMIT_TRANS, XLOG_START_TRANS,
 };
 
 impl Filesystem {
@@ -353,8 +353,7 @@ impl Filesystem {
             crate::inode::Format::Extents as u8;
         let logged = log_dinode_from_disk(&core)
             .map_err(|why| Error::UnsupportedFeature(format!("inode {ino}: {why}")))?;
-        let buffer =
-            InodeBuffer::containing(self.inode_offset(ino)?, self.sb.inode_cluster_bytes());
+        let buffer = self.inode_buffer(ino)?;
 
         // The header counts operations belonging to items, so it is the
         // items' own counts summed rather than a constant — how many
