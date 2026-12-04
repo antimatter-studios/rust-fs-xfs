@@ -120,62 +120,140 @@ pub struct InodeBuffer {
 }
 
 impl InodeBuffer {
-    /// Locate the cluster Linux reads to get inode `ino`, as `xfs_imap` does.
+    /// The cluster holding the inode at device offset `at`, counted from the
+    /// start of the device.
     ///
-    /// The cluster is counted from the start of the inode's allocation
-    /// group, not from the start of the device. With the inode alignment in
-    /// force (the align bit set and `sb_inoalignmt` at least a cluster, which
-    /// is every volume `mkfs.xfs` makes with v5 metadata), the chunk starts
-    /// at the inode's block masked down to the alignment, and the cluster is
-    /// the whole number of clusters past that holding the inode. Without it,
-    /// Linux looks the chunk up in the inode B+tree; this counts from the
-    /// group's first block instead, which agrees whenever chunks start on a
-    /// cluster boundary within their group.
-    ///
-    /// The two counts agree in group 0, and in every group when a group is
-    /// a whole number of clusters long — which is every fixture the device
-    /// count was once checked against. When a group is not (1 KiB blocks,
-    /// 512-byte inodes so 16-block clusters, 262,152 blocks a group), a
-    /// device-aligned buffer in group 1 straddles two of Linux's clusters
-    /// and recovery replays the wrong range (#670).
-    ///
-    /// `ino` is not checked against the group count; callers locate the
-    /// inode with [`Filesystem::inode_offset`] first, which is.
-    pub fn containing(sb: &Superblock, ino: u64) -> Self {
-        let (ag, agbno, index) = sb.split_ino(ino);
-        let cluster_bytes = sb.inode_cluster_bytes();
-        let per_cluster = (cluster_bytes / sb.blocksize).max(1);
-        let aligned = sb.versionnum & crate::superblock::version_flags::ALIGNBIT != 0
-            && sb.inoalignmt >= per_cluster;
-        let chunk = if aligned {
-            agbno - agbno % sb.inoalignmt
-        } else {
-            0
-        };
-        let first_block = chunk + (agbno - chunk) / per_cluster * per_cluster;
-        let start = sb.ag_offset(ag) + u64::from(first_block) * u64::from(sb.blocksize);
-        let at = sb.ag_offset(ag)
-            + u64::from(agbno) * u64::from(sb.blocksize)
-            + u64::from(index) * u64::from(sb.inodesize);
+    /// Exact only where that is also how Linux counts: in group 0, or in a
+    /// volume whose groups are a whole number of clusters long, with chunks on
+    /// the inode alignment and `cluster_bytes` the cluster Linux uses. In any
+    /// other group the buffer can straddle two of Linux's clusters, and
+    /// recovery then replays the wrong range (#670).
+    #[deprecated(
+        note = "counts from the start of the device, which is Linux's cluster only in \
+                group 0 or when groups are whole clusters; use `Filesystem::inode_buffer`, \
+                or `InodeBuffer::in_chunk` with the chunk's start"
+    )]
+    pub fn containing(at: u64, cluster_bytes: u32) -> Self {
+        let cluster = u64::from(cluster_bytes);
+        let start = at - at % cluster;
         InodeBuffer {
             blkno: start / BBSIZE as u64,
             len: cluster_bytes / BBSIZE as u32,
             boffset: (at - start) as u32,
         }
     }
+
+    /// The cluster Linux reads to get inode `ino`, given the group block its
+    /// chunk starts at: `xfs_imap`'s arithmetic once it knows the chunk.
+    ///
+    /// The cluster is [`Superblock::inode_cluster_bytes`] (Linux's, with its
+    /// fallback to 8 KiB), counted in whole clusters from `chunk_agbno` in the
+    /// inode's own allocation group, never from the start of the device. With
+    /// one block or less to a cluster it is simply the inode's block.
+    ///
+    /// Neither the group nor the chunk is checked: [`Filesystem::inode_buffer`]
+    /// finds the chunk and refuses a buffer outside the group.
+    pub fn in_chunk(sb: &Superblock, ino: u64, chunk_agbno: u32) -> Self {
+        let (ag, agbno, index) = sb.split_ino(ino);
+        let cluster_bytes = sb.inode_cluster_bytes();
+        let per_cluster = (cluster_bytes / sb.blocksize).max(1);
+        let cluster_agbno = chunk_agbno + (agbno - chunk_agbno) / per_cluster * per_cluster;
+        let block = u64::from(sb.blocksize);
+        let start = sb.ag_offset(ag) + u64::from(cluster_agbno) * block;
+        let boffset =
+            u64::from(agbno - cluster_agbno) * block + u64::from(index) * u64::from(sb.inodesize);
+        InodeBuffer {
+            blkno: start / BBSIZE as u64,
+            len: (u64::from(per_cluster) * block / BBSIZE as u64) as u32,
+            boffset: boffset as u32,
+        }
+    }
+}
+
+/// `xfs_ialloc_setup_geometry`'s `inoalign_mask`, or `None` where it is 0:
+/// the align bit set and `sb_inoalignmt` at least a cluster.
+fn inode_alignment(sb: &Superblock) -> Option<u32> {
+    let per_cluster = (sb.inode_cluster_bytes() / sb.blocksize).max(1);
+    (sb.versionnum & crate::superblock::version_flags::ALIGNBIT != 0
+        && sb.inoalignmt >= per_cluster
+        && sb.inoalignmt > 1)
+        .then_some(sb.inoalignmt - 1)
+}
+
+/// The group block of the chunk holding group-relative inode `agino`, from
+/// the group's inode B+tree records (`xfs_imap_lookup`): the record with the
+/// greatest start at or below it, if that chunk's 64 inodes reach it.
+pub(crate) fn chunk_block_of(
+    sb: &Superblock,
+    chunks: &[crate::inode_btree::InodeChunk],
+    agino: u32,
+) -> Option<u32> {
+    chunks
+        .iter()
+        .filter(|c| c.startino <= agino && agino - c.startino < 64)
+        .map(|c| c.startino >> sb.inopblog)
+        .max()
 }
 
 impl Filesystem {
-    /// The cluster buffer an inode log item names for `ino`: see
-    /// [`InodeBuffer::containing`].
+    /// The cluster buffer an inode log item names for `ino`, found as
+    /// `xfs_imap` finds it.
+    ///
+    /// With one block or less to a cluster, the inode's block. With the inode
+    /// alignment in force (every volume `mkfs.xfs` makes with v5 metadata),
+    /// the chunk starts at the inode's block masked to the alignment.
+    /// Otherwise the chunk is looked up in the group's inode B+tree. The
+    /// cluster is then counted from the chunk, inside the inode's allocation
+    /// group ([`InodeBuffer::in_chunk`]).
     ///
     /// # Errors
     ///
-    /// As [`Filesystem::inode_offset`], for an inode number naming a group
-    /// the volume does not have.
+    /// [`Error::BadSuperblock`] for an inode in a group the volume does not
+    /// have, a block past its group's end, a cluster that would run past the
+    /// group's end (Linux refuses to map those too), or an unaligned inode no
+    /// chunk in the inode B+tree holds; and as [`crate::inode_btree::Trees::open`]
+    /// when that tree is read. Nothing is written in any of these cases.
     pub fn inode_buffer(&self, ino: u64) -> Result<InodeBuffer> {
         self.inode_offset(ino)?;
-        Ok(InodeBuffer::containing(&self.sb, ino))
+        let sb = &self.sb;
+        let (ag, agbno, index) = sb.split_ino(ino);
+        let length = sb
+            .dblocks
+            .saturating_sub(u64::from(ag) * u64::from(sb.agblocks))
+            .min(u64::from(sb.agblocks));
+        if u64::from(agbno) >= length {
+            return Err(Error::BadSuperblock(format!(
+                "inode {ino} is at block {agbno} of group {ag}, past the end of the group's \
+                 {length} blocks"
+            )));
+        }
+        let per_cluster = (sb.inode_cluster_bytes() / sb.blocksize).max(1);
+        let chunk = if per_cluster == 1 {
+            agbno
+        } else if let Some(mask) = inode_alignment(sb) {
+            agbno & !mask
+        } else {
+            let agino = (agbno << sb.inopblog) | index;
+            let trees = crate::inode_btree::Trees::open(sb, self.device(), ag)?;
+            chunk_block_of(sb, trees.chunks(), agino).ok_or_else(|| {
+                Error::BadSuperblock(format!(
+                    "inode {ino} is in no chunk the inode B+tree of group {ag} records, so \
+                     Linux could not find its cluster"
+                ))
+            })?
+        };
+        let buffer = InodeBuffer::in_chunk(sb, ino, chunk);
+        let block = u64::from(sb.blocksize);
+        let end = (buffer.blkno * BBSIZE as u64 + u64::from(buffer.len) * BBSIZE as u64
+            - sb.ag_offset(ag))
+            / block;
+        if end > length {
+            return Err(Error::BadSuperblock(format!(
+                "inode {ino}'s cluster ends at block {end} of group {ag}, past the end of the \
+                 group's {length} blocks"
+            )));
+        }
+        Ok(buffer)
     }
 }
 
@@ -1229,7 +1307,7 @@ mod tests {
             ((1, 83, 1), 524_464, 3584), // the chunk's second cluster
         ] {
             let ino = sb.join_ino(ag, (agbno << sb.inopblog) | index);
-            let got = InodeBuffer::containing(sb, ino);
+            let got = InodeBuffer::in_chunk(sb, ino, agbno - agbno % 32);
             assert_eq!(
                 got,
                 InodeBuffer {
@@ -1246,6 +1324,103 @@ mod tests {
                 "the buffer and the offset within it must add back up to the inode"
             );
         }
+    }
+
+    /// A v5 volume with 4 KiB blocks, 512-byte inodes and no useful inode
+    /// alignment (`sb_inoalignmt` 1), as `xfs_ialloc_setup_geometry` sees it:
+    /// the scaled 16 KiB cluster needs an alignment of 4 blocks, so the
+    /// cluster falls back to 8 KiB (2 blocks), and with the alignment below a
+    /// cluster `inoalign_mask` is 0.
+    fn unaligned_4k() -> Superblock {
+        let plan = crate::mkfs::plan(
+            512 * 1024 * 1024,
+            &crate::mkfs::Options {
+                block_size: 4096,
+                agcount: Some(1),
+                ..Default::default()
+            },
+        )
+        .expect("plan");
+        let mut sb = plan.superblock().clone();
+        assert_eq!(sb.inodesize, 512);
+        sb.inoalignmt = 1;
+        sb
+    }
+
+    #[test]
+    fn the_cluster_size_falls_back_when_the_alignment_cannot_hold_the_scaled_one() {
+        let sb = unaligned_4k();
+        assert_eq!(sb.inode_cluster_bytes(), 8192);
+    }
+
+    /// Linux's example: the chunk the inode B+tree records at group block 65,
+    /// off any cluster boundary counted from the group's start. Its first
+    /// inode is in the 2-block cluster at 65, basic block 520.
+    #[test]
+    fn an_unaligned_chunk_is_counted_from_its_own_start() {
+        let sb = unaligned_4k();
+        let ino = sb.join_ino(0, 65 << sb.inopblog);
+        assert_eq!(
+            InodeBuffer::in_chunk(&sb, ino, 65),
+            InodeBuffer {
+                blkno: 520,
+                len: 16,
+                boffset: 0
+            }
+        );
+        // Block 68, inode 3: the chunk's second cluster, 67..69.
+        let ino = sb.join_ino(0, (68 << sb.inopblog) | 3);
+        assert_eq!(
+            InodeBuffer::in_chunk(&sb, ino, 65),
+            InodeBuffer {
+                blkno: 67 * 8,
+                len: 16,
+                boffset: (8 + 3) * 512
+            }
+        );
+    }
+
+    /// Where the alignment does not say where a chunk starts, the inode
+    /// B+tree does: the record with the greatest start at or below the inode.
+    #[test]
+    fn the_chunk_of_an_unaligned_inode_comes_from_the_inode_tree() {
+        let sb = unaligned_4k();
+        let chunk = |block: u32| crate::inode_btree::InodeChunk {
+            startino: block << sb.inopblog,
+            holemask: 0,
+            count: 64,
+            freecount: 0,
+            free: 0,
+        };
+        let chunks = [chunk(9), chunk(65), chunk(130)];
+        let agino = (68 << sb.inopblog) | 3;
+        assert_eq!(chunk_block_of(&sb, &chunks, agino), Some(65));
+        assert_eq!(chunk_block_of(&sb, &chunks, 8 << sb.inopblog), None);
+        // Past the chunk's 64 inodes: no record holds it.
+        assert_eq!(chunk_block_of(&sb, &chunks, (73 << sb.inopblog) | 1), None);
+    }
+
+    /// The published 0.14.2 call still builds and still answers as it did:
+    /// the device offset rounded down to the cluster.
+    #[test]
+    #[allow(deprecated)]
+    fn the_device_counted_cluster_is_kept_for_callers_of_0_14() {
+        assert_eq!(
+            InodeBuffer::containing(65536u64, 16384u32),
+            InodeBuffer {
+                blkno: 128,
+                len: 32,
+                boffset: 0
+            }
+        );
+        assert_eq!(
+            InodeBuffer::containing(0x13e00, 16384),
+            InodeBuffer {
+                blkno: 128,
+                len: 32,
+                boffset: 15872
+            }
+        );
     }
 
     fn placement(iclog_size: u32) -> Placement {

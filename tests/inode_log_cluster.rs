@@ -15,8 +15,9 @@
 //! the device names a buffer straddling two of Linux's clusters, with an offset
 //! from the wrong start.
 //!
-//! The expected values are `xfs_imap`'s arithmetic written out here, not taken
-//! from the driver, so the test does not agree with itself.
+//! The expected values are `xfs_imap`'s arithmetic for this one geometry, worked
+//! by hand and written as numbers, so nothing the writer computes (not even the
+//! cluster size) is shared with the test.
 
 mod common;
 
@@ -24,7 +25,7 @@ use common::scratch;
 use fs_core::{BlockRead, FileDevice};
 use fs_xfs::log::{BBSIZE, XLOG_HEADER_MAGIC};
 use fs_xfs::mkfs::{self, Options};
-use fs_xfs::superblock::{version_flags, Superblock};
+use fs_xfs::superblock::Superblock;
 use fs_xfs::Filesystem;
 use std::path::Path;
 use std::sync::Arc;
@@ -96,28 +97,6 @@ fn logged_items(path: &Path, sb: &Superblock, lsn: u64) -> Vec<(u64, u64, u32, u
     found
 }
 
-/// `xfs_imap` for an aligned volume: the inode's cluster as
-/// `(blkno, len, boffset)` in basic blocks and bytes.
-fn xfs_imap(sb: &Superblock, ino: u64) -> (u64, u32, u32) {
-    let (agno, agbno, index) = sb.split_ino(ino);
-    let cluster_bytes = sb.inode_cluster_bytes();
-    let blks_per_cluster = cluster_bytes / sb.blocksize;
-    assert!(
-        sb.versionnum & version_flags::ALIGNBIT != 0 && sb.inoalignmt >= blks_per_cluster,
-        "this follows the aligned branch of xfs_imap only"
-    );
-    let offset_agbno = agbno & (sb.inoalignmt - 1);
-    let chunk_agbno = agbno - offset_agbno;
-    let cluster_agbno = chunk_agbno + offset_agbno / blks_per_cluster * blks_per_cluster;
-    let inopblock = sb.blocksize / u32::from(sb.inodesize);
-    let offset = ((agbno - cluster_agbno) * inopblock + index) * u32::from(sb.inodesize);
-    // XFS_AGB_TO_DADDR
-    let daddr = (u64::from(agno) * u64::from(sb.agblocks) + u64::from(cluster_agbno))
-        * u64::from(sb.blocksize)
-        / BBSIZE as u64;
-    (daddr, cluster_bytes / BBSIZE as u32, offset)
-}
-
 #[test]
 fn an_inode_in_group_one_is_logged_against_the_cluster_xfs_imap_reads() {
     let bytes = 2 * u64::from(AGBLOCKS) * u64::from(BLOCK);
@@ -136,31 +115,32 @@ fn an_inode_in_group_one_is_logged_against_the_cluster_xfs_imap_reads() {
         .expect("format")
     };
     assert_eq!(sb.agblocks, AGBLOCKS, "the geometry this test depends on");
-    let per_cluster = sb.inode_cluster_bytes() / sb.blocksize;
-    assert_ne!(
-        sb.agblocks % per_cluster,
-        0,
-        "a group a whole number of clusters long cannot tell the two counts apart"
-    );
-
     let dev = FileDevice::open_rw(&path).expect("open read-write");
     let fs = Filesystem::mount_rw(Arc::new(dev)).expect("mount read-write");
     let (_, core) = fs
         .read_inode_raw(sb.rootino)
         .expect("a core to log; the item's address does not depend on it");
 
-    let inopblock = sb.blocksize / u32::from(sb.inodesize);
-    // Group 1: the first inode of an aligned chunk, an inode inside its first
-    // cluster, and one in its second cluster.
-    for (agbno, index) in [(64u32, 0u32), (64 + 5, 1), (64 + per_cluster + 3, 1)] {
-        let ino = sb.join_ino(1, agbno * inopblock + index);
+    // 1 KiB blocks of two 512-byte inodes; inode chunks aligned to 32 blocks;
+    // 16-block (32 basic-block) clusters. Group 1 starts at block 262,152,
+    // basic block 524,304, which is 8 blocks into a cluster counted from the
+    // device. Each case: (block in group 1, inode in block) -> xfs_imap's
+    // (blkno, len, boffset).
+    for ((agbno, index), want) in [
+        // The first inode of the chunk at group block 64: cluster 64..80.
+        ((64u32, 0u32), (524_304 + 64 * 2, 32u32, 0u32)),
+        // Inside that cluster: 5 blocks and 1 inode in, (5 * 2 + 1) * 512.
+        ((69, 1), (524_304 + 64 * 2, 32, 5632)),
+        // In the chunk's second cluster, 80..96: (3 * 2 + 1) * 512.
+        ((83, 1), (524_304 + 80 * 2, 32, 3584)),
+    ] {
+        let ino = sb.join_ino(1, agbno * 2 + index);
         let lsn = fs.log_inode_core(ino, &core).expect("log the inode");
         let items = logged_items(&path, &sb, lsn);
         let [(logged_ino, blkno, len, boffset)] = items[..] else {
             panic!("expected one inode item in the record, found {items:?}")
         };
         assert_eq!(logged_ino, ino);
-        let want = xfs_imap(&sb, ino);
         assert_eq!(
             (blkno, len, boffset),
             want,
@@ -171,6 +151,65 @@ fn an_inode_in_group_one_is_logged_against_the_cluster_xfs_imap_reads() {
             blkno * BBSIZE as u64 + u64::from(boffset),
             fs.inode_offset(ino).expect("the inode's address"),
             "the buffer and the offset within it must add back up to the inode"
+        );
+    }
+}
+
+/// The log as bytes: small, and what a refused change must leave alone.
+fn log_bytes(path: &Path, sb: &Superblock) -> Vec<u8> {
+    let dev = FileDevice::open(path).expect("open the image");
+    let mut log = vec![0u8; (u64::from(sb.logblocks) * u64::from(sb.blocksize)) as usize];
+    dev.read_at(sb.fsblock_offset(sb.logstart), &mut log)
+        .expect("read the log");
+    log
+}
+
+/// An inode whose cluster would run past the end of the last, shorter group
+/// names a buffer outside the data section. Linux refuses to map it
+/// (`xfs_imap`'s bounds check); the driver refuses to log it, before writing.
+#[test]
+fn an_inode_whose_cluster_runs_past_the_last_group_is_refused_before_writing() {
+    // One block short of two whole groups: group 1 is 262,151 blocks long.
+    let bytes = (2 * u64::from(AGBLOCKS) - 1) * u64::from(BLOCK);
+    let volume = scratch::Volume::empty(SUITE, &format!("{}-short.img", std::process::id()), bytes);
+    let path = volume.path().to_path_buf();
+    let sb = {
+        let dev = FileDevice::open_rw(&path).expect("open the image read-write");
+        mkfs::format(
+            &dev,
+            &Options {
+                block_size: BLOCK,
+                agcount: Some(2),
+                ..Options::default()
+            },
+        )
+        .expect("format")
+    };
+    assert_eq!(
+        (sb.agblocks, sb.dblocks),
+        (AGBLOCKS, 2 * u64::from(AGBLOCKS) - 1),
+        "the geometry this test depends on"
+    );
+
+    let dev = FileDevice::open_rw(&path).expect("open read-write");
+    let fs = Filesystem::mount_rw(Arc::new(dev)).expect("mount read-write");
+    let (_, core) = fs.read_inode_raw(sb.rootino).expect("a core to log");
+    let before = log_bytes(&path, &sb);
+
+    // Block 262,144 starts a chunk and a 16-block cluster ending at 262,160,
+    // nine blocks past the group's end; block 262,151 is past the end itself.
+    for agbno in [262_144u32, 262_150, 262_151] {
+        let ino = sb.join_ino(1, agbno * 2);
+        let err = fs
+            .log_inode_core(ino, &core)
+            .expect_err("a cluster past the end of the data section must be refused");
+        assert!(
+            format!("{err}").contains("past the end"),
+            "inode {ino} (group 1, block {agbno}): {err}"
+        );
+        assert!(
+            log_bytes(&path, &sb) == before,
+            "inode {ino} (group 1, block {agbno}): the refusal wrote to the log"
         );
     }
 }
