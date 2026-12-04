@@ -130,6 +130,10 @@ impl Filesystem {
             .entry_ino(&src, &src_raw, from)?
             .ok_or(Error::NotFound)?;
         let target = self.entry_ino(&dst, &dst_raw, to)?;
+        self.refuse_unnameable(moved_ino)?;
+        if let Some(target) = target {
+            self.refuse_unnameable(target)?;
+        }
         if same_dir && target.is_none() {
             return self.rename_in_directory(from_dir, from, to);
         }
@@ -581,6 +585,7 @@ impl Filesystem {
         if !dir.is_dir() {
             return Err(Error::NotADirectory);
         }
+        self.refuse_unnameable(ino)?;
         let (inode, raw) = self.read_inode_raw(ino)?;
         if inode.is_dir() {
             return Err(Error::UnsupportedFeature(format!(

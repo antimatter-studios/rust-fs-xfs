@@ -229,6 +229,18 @@ fn set_inode(disk: &Disk, fs: &Filesystem, ino: u64, mut raw: Vec<u8>) {
     disk.write_at(fs.inode_offset(ino).unwrap(), &raw).unwrap();
 }
 
+/// Point the entry naming `from`, in the root's own inode, at `to`.
+fn set_entry(disk: &Disk, fs: &Filesystem, from: u64, to: u64) {
+    let root = fs.superblock().rootino;
+    let (inode, mut raw) = fs.read_inode_raw(root).unwrap();
+    let (start, end) = inode.data_fork_range(raw.len());
+    let name = (from as u32).to_be_bytes();
+    let at = (start + 6..end - 4).find(|&i| raw[i..i + 4] == name);
+    let at = at.expect("the entry");
+    raw[at..at + 4].copy_from_slice(&(to as u32).to_be_bytes());
+    set_inode(disk, fs, root, raw);
+}
+
 /// Where each kind of structure this volume has is, as a block number.
 fn structures(fs: &Filesystem) -> Vec<(&'static str, u64)> {
     let sb = fs.superblock();
@@ -689,4 +701,51 @@ fn a_change_whose_record_cannot_be_written_writes_no_data() {
     refused(&disk, "a small log: an attribute", |fs| {
         fs.set_xattr(f, b"user.a", &want, fs_xfs::attr_write::XattrMode::Set)
     });
+}
+
+/// A damaged entry that names an inode the volume keeps for itself.
+#[test]
+fn an_inode_the_volume_keeps_for_itself_is_not_changed_by_a_name() {
+    let disk = formatted(4096);
+    let fs = disk.mount();
+    let root = fs.superblock().rootino;
+    let (f, _) = fs.create_file(root, b"f", 0o100644).unwrap();
+    let (g, _) = file(&fs, "g", 1);
+    let (d, _) = fs.create_directory(root, b"d", 0o040755).unwrap();
+    fs.unmount().unwrap();
+    let clean = disk.image();
+    let fs = disk.mount();
+    let (bitmap, summary) = (fs.superblock().rbmino, fs.superblock().rsumino);
+    for (what, ino) in [
+        ("the realtime bitmap", bitmap),
+        ("the realtime summary", summary),
+        ("the user quota", g),
+        ("the root", root),
+    ] {
+        *disk.0.lock().unwrap() = clean.clone();
+        if ino == g {
+            // Any file will do for the superblock to name.
+            let at = fs_xfs::superblock::offsets::UQUOTINO;
+            let mut sector = disk.get(0, SECTOR);
+            sector[at..at + 8].copy_from_slice(&g.to_be_bytes());
+            fs_xfs::group_write::restamp_crc(&mut sector, fs_xfs::superblock::offsets::CRC);
+            disk.write_at(0, &sector).unwrap();
+        }
+        set_entry(&disk, &fs, f, ino);
+        refused(&disk, what, |fs| fs.unlink_file(root, b"f"));
+        refused(&disk, what, |fs| fs.remove_directory(root, b"f"));
+        refused(&disk, what, |fs| fs.rename(root, b"f", d, b"f"));
+        refused(&disk, what, |fs| fs.rename(root, b"g", root, b"f"));
+        refused(&disk, what, |fs| fs.rename(root, b"d", root, b"f"));
+        refused(&disk, what, |fs| fs.link(ino, root, b"l"));
+        refused(&disk, what, |fs| fs.write(ino, 0, b"new"));
+        refused(&disk, what, |fs| fs.write_into_empty_file(ino, b"new"));
+        refused(&disk, what, |fs| {
+            let (inode, raw) = fs.read_inode_raw(ino)?;
+            fs.write_at(&inode, &raw, 0, b"new")
+        });
+        refused(&disk, what, |fs| fs.truncate_to(ino, 1));
+        refused(&disk, what, |fs| fs.truncate_to_zero(ino));
+        refused(&disk, what, |fs| fs.truncate(&fs.read_inode(ino)?, 1, None));
+    }
 }
