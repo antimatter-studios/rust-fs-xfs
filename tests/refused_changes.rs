@@ -186,6 +186,39 @@ fn file(fs: &Filesystem, name: &str, blocks: usize) -> (u64, u64) {
     (ino, fs.data_extents(&inode, &raw).unwrap()[0].startblock)
 }
 
+/// Point file `ino`, which has one extent, at `blocks` blocks from `start`.
+fn set_extent(disk: &Disk, fs: &Filesystem, ino: u64, start: u64, blocks: u64) {
+    let (inode, mut raw) = fs.read_inode_raw(ino).unwrap();
+    let (at, _) = inode.data_fork_range(raw.len());
+    let extent = fs_xfs::extent::Extent {
+        startoff: 0,
+        startblock: start,
+        blockcount: blocks,
+        unwritten: false,
+    };
+    raw[at..at + 16].copy_from_slice(&extent.to_bytes().unwrap());
+    set_inode(disk, fs, ino, raw);
+}
+
+/// Write inode `ino` as `raw`, its checksum put right.
+fn set_inode(disk: &Disk, fs: &Filesystem, ino: u64, mut raw: Vec<u8>) {
+    fs_xfs::group_write::restamp_crc(&mut raw, fs_xfs::inode::offsets::CRC);
+    disk.write_at(fs.inode_offset(ino).unwrap(), &raw).unwrap();
+}
+
+/// Where each kind of structure this volume has is, as a block number.
+fn structures(fs: &Filesystem) -> Vec<(&'static str, u64)> {
+    let sb = fs.superblock();
+    let (agf, agi) = (fs.read_agf(0).unwrap(), fs.read_agi(0).unwrap());
+    vec![
+        ("the root inode's chunk", sb.rootino >> sb.inopblog),
+        ("the free-space tree", u64::from(agf.roots[0])),
+        ("the inode tree", u64::from(agi.root)),
+        ("the free list", u64::from(free(fs, 0)[0].0) - 2),
+        ("the log", sb.logstart + 3),
+    ]
+}
+
 /// `change` is refused, and the image is what it was.
 fn refused<T: std::fmt::Debug>(
     disk: &Arc<Disk>,
@@ -426,4 +459,28 @@ fn a_write_is_not_given_blocks_the_file_already_has() {
     refused(&disk, "an append", |fs| {
         fs.write(f, 3 * 4096, &pattern(2 * 4096))
     });
+}
+
+/// A file whose map says it holds a structure of the volume's own gives
+/// that structure back to free space, for the next file to overwrite.
+#[test]
+fn blocks_that_hold_the_volumes_own_structures_are_not_freed() {
+    let disk = formatted(4096);
+    let fs = disk.mount();
+    let root = fs.superblock().rootino;
+    let free_at_first = structures(&fs);
+    let (f, _) = file(&fs, "f", 2);
+    fs.create_file(root, b"new", 0o100644).unwrap();
+    fs.unmount().unwrap();
+    let clean = disk.image();
+    let fs = disk.mount();
+    for (what, block) in free_at_first {
+        *disk.0.lock().unwrap() = clean.clone();
+        set_extent(&disk, &fs, f, block, 2);
+        refused(&disk, what, |fs| fs.unlink_file(root, b"f"));
+        refused(&disk, what, |fs| fs.rename(root, b"new", root, b"f"));
+        refused(&disk, what, |fs| fs.truncate_to_zero(f));
+        refused(&disk, what, |fs| fs.truncate_to(f, 0));
+        refused(&disk, what, |fs| fs.truncate_to(f, 4096));
+    }
 }
