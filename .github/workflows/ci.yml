@@ -301,21 +301,11 @@ jobs:
           path: tmp/logs/*.log
           if-no-files-found: error
 
-  scripts-darwin-gate:
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
-    runs-on: antimatter-vps-gate
-    timeout-minutes: 1
-    outputs:
-      runner: ${{ steps.pick.outputs.runner }}
-    steps:
-      - id: pick
-        run: runner-gate pick macos-arm64
-
   scripts-darwin:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
-    needs: scripts-darwin-gate
     name: scripts-darwin (Bash 3.2)
-    runs-on: ${{ needs.scripts-darwin-gate.outputs.runner }}
+    # Pin GitHub's arm64 macOS 27 image for the detach regression (#602).
+    runs-on: xcode-27
     timeout-minutes: 5
     env:
       OUTPUT_BUDGET_FAIL_TAIL: "30"
@@ -358,6 +348,18 @@ jobs:
           name: tier-logs-scripts-darwin
           path: tmp/logs/scripts.log
           if-no-files-found: error
+      - name: Repeat the disk image detach guards
+        shell: /bin/bash --noprofile --norc -e -o pipefail {0}
+        run: |
+          export PATH="/bin:$PATH"
+          for attempt in 1 2 3; do
+            echo "Disk image detach guards, attempt $attempt of 3"
+            sw_vers
+            echo "== tests/scripts/test-temp-runner.sh"
+            time bash tests/scripts/test-temp-runner.sh
+            echo "== tests/scripts/test-temp-unprivileged.sh"
+            time bash tests/scripts/test-temp-unprivileged.sh
+          done
 
   fixtures-gate:
     if: needs.changes.outputs.code == 'true'
@@ -1005,7 +1007,7 @@ jobs:
 
   ci-ok-gate:
     if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && always()
-    needs: [changes-gate, changes, unit-gate, unit, scripts-darwin-gate, scripts-darwin, fixtures-gate, fixtures, test-gate, test, test-kernel-new-gate, test-kernel-new, test-arm64-gate, test-arm64, test-darwin-gate, test-darwin, suite-in-vm-gate, suite-in-vm, cli-gate, cli, semver-gate, semver]
+    needs: [changes-gate, changes, unit-gate, unit, scripts-darwin, fixtures-gate, fixtures, test-gate, test, test-kernel-new-gate, test-kernel-new, test-arm64-gate, test-arm64, test-darwin-gate, test-darwin, suite-in-vm-gate, suite-in-vm, cli-gate, cli, semver-gate, semver]
     runs-on: antimatter-vps-gate
     timeout-minutes: 1
     outputs:
@@ -1022,7 +1024,7 @@ jobs:
     # permanently pending, with nothing to point at. It is also the only
     # shape in which a job-level `if:` is safe.
     if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && always()
-    needs: [changes-gate, changes, unit-gate, unit, scripts-darwin-gate, scripts-darwin, fixtures-gate, fixtures, test-gate, test, test-kernel-new-gate, test-kernel-new, test-arm64-gate, test-arm64, test-darwin-gate, test-darwin, suite-in-vm-gate, suite-in-vm, cli-gate, cli, semver-gate, semver, ci-ok-gate]
+    needs: [changes-gate, changes, unit-gate, unit, scripts-darwin, fixtures-gate, fixtures, test-gate, test, test-kernel-new-gate, test-kernel-new, test-arm64-gate, test-arm64, test-darwin-gate, test-darwin, suite-in-vm-gate, suite-in-vm, cli-gate, cli, semver-gate, semver, ci-ok-gate]
     runs-on: ${{ needs.ci-ok-gate.outputs.runner || 'ubuntu-latest' }}
     steps:
       - name: Every job ran and succeeded
