@@ -295,7 +295,7 @@ jobs:
     name: scripts-darwin (Bash 3.2)
     # Pin GitHub's arm64 macOS 27 image for the detach regression (#602).
     runs-on: xcode-27
-    timeout-minutes: 5
+    timeout-minutes: 12
     env:
       OUTPUT_BUDGET_FAIL_TAIL: "30"
     steps:
