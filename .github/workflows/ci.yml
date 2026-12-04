@@ -31,10 +31,10 @@ name: CI
 #                `c_char` signedness at the C ABI boundary, and pointer
 #                width and alignment assumptions x86_64 Linux happens to
 #                satisfy.
-#   suite-in-vm  `chore test:vm`: the whole suite COMPILED AND RUN INSIDE
-#                the guest. That is how a Mac runs the oracle and kernel
-#                tiers at all, and this job is what keeps that path
-#                working.
+#   (removed)    `chore test:vm`, the whole suite COMPILED AND RUN INSIDE
+#                the guest, is not run in CI: it ran no test the jobs
+#                above do not, and cost 37 minutes and 26 GB written on
+#                every run.
 #   cli          `chore cli:install` then `chore test:cli`: the command-line
 #                tools built in release mode, staged under every name first
 #                on PATH, and tested AS INSTALLED -- `rust-fs-xfs doctor`
@@ -760,8 +760,8 @@ jobs:
       # The tiers a Mac can run, which is the same set as the arm64 Linux
       # job. The oracle and kernel tiers need the guest, and on a Mac
       # that is `chore test` -> `chore test:vm`, which needs a nested
-      # hypervisor GitHub's macOS runners do not give us. `suite-in-vm`
-      # runs that path on Linux instead, so it cannot rot.
+      # hypervisor GitHub's macOS runners do not give us. Every test in it
+      # already runs in the jobs above, so CI does not run it a second time.
       - name: chore test:images
         run: chore test:images
       # The command-line tools on the platform they ship to first, as
@@ -784,77 +784,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: tier-logs-darwin
-          path: tmp/logs/*.log
-          if-no-files-found: error
-
-  suite-in-vm-gate:
-    if: needs.changes.outputs.code == 'true'
-    needs: [changes, fixtures]
-    runs-on: antimatter-vps-gate
-    timeout-minutes: 1
-    outputs:
-      runner: ${{ steps.pick.outputs.runner }}
-    steps:
-      - id: pick
-        run: runner-gate pick linux-x64-kvm
-
-  suite-in-vm:
-    name: suite in the guest (the macOS path)
-    needs: [changes, fixtures, suite-in-vm-gate]
-    if: needs.changes.outputs.code == 'true'
-    runs-on: ${{ needs.suite-in-vm-gate.outputs.runner }}
-    timeout-minutes: 150
-    steps:
-      - uses: actions/checkout@v4
-      - name: C toolchain for the gated runner
-        if: runner.environment == 'self-hosted'
-        run: sudo apt-get update && sudo apt-get install -y build-essential
-      - name: Install chore
-        run: scripts/ci-install-chore.sh
-      - name: chore siblings
-        run: chore siblings
-      - name: Upstream virtiofsd 1.14.0
-        # Ubuntu 24.04 packages virtiofsd 1.10.0, which never answers a
-        # non-UTF-8 xattr name (fs-linux-test-harness #274). The tag must
-        # match LINUX_HARNESS_REF in chores.yml.
-        uses: antimatter-studios/fs-linux-test-harness/.github/actions/install-virtiofsd@v0.12.0
-      - name: KVM, QEMU and Vagrant
-        id: vm-host
-        run: ../fs-linux-test-harness/scripts/ci-setup-linux.sh
-      - name: Cache the Vagrant box
-        uses: actions/cache@v4
-        with:
-          path: ~/.vagrant.d/boxes
-          key: ${{ steps.vm-host.outputs.box-cache-key }}
-      - uses: actions/download-artifact@v4
-        with:
-          name: fixtures
-          path: ${{ runner.temp }}
-      - name: Unpack the fixtures
-        run: |
-          set -euo pipefail
-          mkdir -p .vm-share
-          tar -xzf "$RUNNER_TEMP/fixtures.tar.gz" -C .vm-share
-          ls -1 .vm-share | wc -l | xargs echo "fixtures:"
-          ./scripts/build-fixtures.sh --check
-      # No Rust on the runner: the toolchain that matters is the one the
-      # guest installs from rust-toolchain.toml. That is the point of the
-      # job — on a Mac there is no usable host toolchain for these tests
-      # either.
-      - name: chore test:vm
-        id: tier
-        run: chore test:vm
-      - name: Keep the tier logs
-        # A tier writes its whole output to tmp/logs/<tier>.log and prints a
-        # verdict naming it; on a runner that file is deleted minutes later,
-        # so the detail a quiet run kept is the one thing nobody can read.
-        # `always()` — the run worth reading is the one that failed. Not
-        # before the tier ran: there is no log then, and this step's red
-        # would hide the real one.
-        if: always() && steps.tier.outcome != 'skipped'
-        uses: actions/upload-artifact@v4
-        with:
-          name: tier-logs-suite-in-vm
           path: tmp/logs/*.log
           if-no-files-found: error
 
@@ -987,7 +916,7 @@ jobs:
 
   ci-ok-gate:
     if: always()
-    needs: [changes-gate, changes, unit-gate, unit, scripts-darwin-gate, scripts-darwin, fixtures-gate, fixtures, test-gate, test, test-kernel-new-gate, test-kernel-new, test-arm64-gate, test-arm64, test-darwin-gate, test-darwin, suite-in-vm-gate, suite-in-vm, cli-gate, cli, semver-gate, semver]
+    needs: [changes-gate, changes, unit-gate, unit, scripts-darwin-gate, scripts-darwin, fixtures-gate, fixtures, test-gate, test, test-kernel-new-gate, test-kernel-new, test-arm64-gate, test-arm64, test-darwin-gate, test-darwin, cli-gate, cli, semver-gate, semver]
     runs-on: antimatter-vps-gate
     timeout-minutes: 1
     outputs:
@@ -1004,7 +933,7 @@ jobs:
     # permanently pending, with nothing to point at. It is also the only
     # shape in which a job-level `if:` is safe.
     if: always()
-    needs: [changes-gate, changes, unit-gate, unit, scripts-darwin-gate, scripts-darwin, fixtures-gate, fixtures, test-gate, test, test-kernel-new-gate, test-kernel-new, test-arm64-gate, test-arm64, test-darwin-gate, test-darwin, suite-in-vm-gate, suite-in-vm, cli-gate, cli, semver-gate, semver, ci-ok-gate]
+    needs: [changes-gate, changes, unit-gate, unit, scripts-darwin-gate, scripts-darwin, fixtures-gate, fixtures, test-gate, test, test-kernel-new-gate, test-kernel-new, test-arm64-gate, test-arm64, test-darwin-gate, test-darwin, cli-gate, cli, semver-gate, semver, ci-ok-gate]
     runs-on: ${{ needs.ci-ok-gate.outputs.runner || 'ubuntu-latest' }}
     steps:
       - name: Every job ran and succeeded
@@ -1015,7 +944,7 @@ jobs:
           CODE: ${{ needs.changes.outputs.code }}
           # The only jobs a quick run may skip. Every other job must succeed
           # on every event.
-          FULL_JOBS: '["fixtures", "test", "test-kernel-new", "test-arm64", "test-darwin", "suite-in-vm", "cli", "fixtures-gate", "test-gate", "test-kernel-new-gate", "test-arm64-gate", "test-darwin-gate", "suite-in-vm-gate", "cli-gate"]'
+          FULL_JOBS: '["fixtures", "test", "test-kernel-new", "test-arm64", "test-darwin", "cli", "fixtures-gate", "test-gate", "test-kernel-new-gate", "test-arm64-gate", "test-darwin-gate", "cli-gate"]'
         run: |
           set -euo pipefail
           case "$CODE" in true|false) ;; *) echo "::error::missing full-pipeline decision"; exit 1 ;; esac

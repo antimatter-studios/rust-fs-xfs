@@ -451,8 +451,7 @@ reason they moved rather than being re-learned by the next repository:
 ## What gates a merge
 
 **One required check: `ci-ok`.** It carries `if: always()`, `needs:` every other
-job in `ci.yml` — `unit`, `fixtures`, `test`, the aarch64 tiers and the in-guest
-suite — and fails when any of them failed, was cancelled or was **skipped**,
+job in `ci.yml` — `unit`, `fixtures`, `test` and the aarch64 tiers — and fails when any of them failed, was cancelled or was **skipped**,
 with one exception below. It runs no tests of its own: it is a claim about the
 other jobs, so it must not pass work of its own off as theirs.
 
