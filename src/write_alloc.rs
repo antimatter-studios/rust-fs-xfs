@@ -374,42 +374,6 @@ impl Filesystem {
         // The inode's cluster can refuse too (#674), so it is found here.
         let buffer = self.inode_buffer(ino)?;
 
-        // Every refusal is behind us. The data goes down first, the
-        // record last.
-        let block_at = |fsblock: u64| self.sb.fsblock_offset(fsblock);
-        // The old last block's tail past the old end reads as zeros only
-        // while it is past the end; a write past the end makes it visible.
-        if offset > file.size && file.size % bs != 0 {
-            let tail_fb = file.size / bs;
-            if let Some(e) = old.iter().find(|e| {
-                !e.unwritten && tail_fb >= e.startoff && tail_fb < e.startoff + e.blockcount
-            }) {
-                let block_end = (tail_fb + 1) * bs;
-                let zero_to = offset.min(block_end);
-                let at = block_at(e.startblock + (tail_fb - e.startoff)) + file.size % bs;
-                device.write_at(at, &vec![0u8; (zero_to - file.size) as usize])?;
-            }
-        }
-        planned.mapped.sort_by_key(|&(fb, _)| fb);
-        for &(fb, block) in &planned.mapped {
-            let block_start = fb * bs;
-            let lo = offset.max(block_start);
-            let hi = end.min(block_start + bs);
-            let src = &data[(lo - offset) as usize..(hi - offset) as usize];
-            match block {
-                Block::InPlace(phys) => {
-                    device.write_at(block_at(phys) + (lo - block_start), src)?;
-                }
-                Block::Whole(phys) => {
-                    let mut whole = vec![0u8; bs as usize];
-                    whole[(lo - block_start) as usize..(hi - block_start) as usize]
-                        .copy_from_slice(src);
-                    device.write_at(block_at(phys), &whole)?;
-                }
-            }
-        }
-        device.flush()?;
-
         let dsize = fork.len();
         let mut fork_op = fork;
         fork_op.resize(dsize.div_ceil(OP_ALIGN) * OP_ALIGN, 0);
@@ -417,7 +381,45 @@ impl Filesystem {
         let item_ops = group_items.iter().map(|i| i.op_count()).sum::<usize>()
             + quota_items.iter().map(|i| i.op_count()).sum::<usize>()
             + 3;
-        let lsn = self.commit_record(|tid| {
+        // Every refusal is behind us once this runs. The data goes down
+        // first, the record last.
+        let write_data = || -> Result<()> {
+            let block_at = |fsblock: u64| self.sb.fsblock_offset(fsblock);
+            // The old last block's tail past the old end reads as zeros only
+            // while it is past the end; a write past the end makes it visible.
+            if offset > file.size && file.size % bs != 0 {
+                let tail_fb = file.size / bs;
+                if let Some(e) = old.iter().find(|e| {
+                    !e.unwritten && tail_fb >= e.startoff && tail_fb < e.startoff + e.blockcount
+                }) {
+                    let block_end = (tail_fb + 1) * bs;
+                    let zero_to = offset.min(block_end);
+                    let at = block_at(e.startblock + (tail_fb - e.startoff)) + file.size % bs;
+                    device.write_at(at, &vec![0u8; (zero_to - file.size) as usize])?;
+                }
+            }
+            planned.mapped.sort_by_key(|&(fb, _)| fb);
+            for &(fb, block) in &planned.mapped {
+                let block_start = fb * bs;
+                let lo = offset.max(block_start);
+                let hi = end.min(block_start + bs);
+                let src = &data[(lo - offset) as usize..(hi - offset) as usize];
+                match block {
+                    Block::InPlace(phys) => {
+                        device.write_at(block_at(phys) + (lo - block_start), src)?;
+                    }
+                    Block::Whole(phys) => {
+                        let mut whole = vec![0u8; bs as usize];
+                        whole[(lo - block_start) as usize..(hi - block_start) as usize]
+                            .copy_from_slice(src);
+                        device.write_at(block_at(phys), &whole)?;
+                    }
+                }
+            }
+            device.flush()?;
+            Ok(())
+        };
+        let lsn = self.commit_record_after(write_data, |tid| {
             let mut ops = vec![
                 Op {
                     flags: XLOG_START_TRANS,

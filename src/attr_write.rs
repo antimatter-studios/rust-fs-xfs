@@ -672,11 +672,14 @@ impl Filesystem {
             + quota_items.iter().map(|i| i.op_count()).sum::<usize>()
             + inode_ops;
         // All fallible preparation precedes the ordered remote writes.
-        if let Some(location) = remote_start {
-            let layout = layout.as_ref().expect("external layout");
-            write_remote(self, &layout.remote_blocks(self, ino, location))?;
-        }
-        let lsn = self.commit_record(|tid| {
+        let remote = || -> Result<()> {
+            if let Some(location) = remote_start {
+                let layout = layout.as_ref().expect("external layout");
+                write_remote(self, &layout.remote_blocks(self, ino, location))?;
+            }
+            Ok(())
+        };
+        let lsn = self.commit_record_after(remote, |tid| {
             let mut ops = vec![
                 Op {
                     flags: XLOG_START_TRANS,
