@@ -364,6 +364,9 @@ jobs:
     if: needs.changes.outputs.code == 'true'
     runs-on: ${{ needs.fixtures-gate.outputs.runner }}
     timeout-minutes: 90
+    env:
+      # All 11 fixture sets built with 1 GiB on Ryzen (#642).
+      FLTH_SHARED_MEMORY: 1024M
     steps:
       - uses: actions/checkout@v4
       - name: C toolchain for the gated runner
@@ -407,6 +410,11 @@ jobs:
           path: ${{ runner.temp }}/fixtures.tar.gz
           if-no-files-found: error
           retention-days: 7
+      # The 4 GiB budget (#642) covers the whole job cgroup, including
+      # guest RAM, QEMU, host processes and page cache.
+      - name: Report peak memory
+        if: ${{ !cancelled() }}
+        run: bash scripts/report-peak-memory.sh
 
   test-gate:
     if: needs.changes.outputs.code == 'true'
@@ -529,6 +537,9 @@ jobs:
           path: ${{ runner.temp }}/failed-run.tar.gz
           if-no-files-found: ignore
           retention-days: 7
+      - name: Report peak memory
+        if: ${{ !cancelled() }}
+        run: bash scripts/report-peak-memory.sh
 
   # THE DEBIAN 13 GUEST (#374): kernel 6.12 and xfsprogs 6.13, for the
   # suites Debian 12's 6.1 cannot mount, parent pointers and exchange-range.
@@ -552,6 +563,9 @@ jobs:
     if: needs.changes.outputs.code == 'true'
     runs-on: ${{ needs.test-kernel-new-gate.outputs.runner }}
     timeout-minutes: 90
+    env:
+      # All four Debian 13 replay tests passed with 1 GiB on Ryzen (#642).
+      FLTH_SHARED_MEMORY: 1024M
     steps:
       - uses: actions/checkout@v4
       - name: C toolchain for the gated runner
@@ -612,6 +626,9 @@ jobs:
           name: tier-logs-kernel-new
           path: tmp/logs/*.log
           if-no-files-found: error
+      - name: Report peak memory
+        if: ${{ !cancelled() }}
+        run: bash scripts/report-peak-memory.sh
 
   test-arm64-gate:
     if: needs.changes.outputs.code == 'true'
@@ -857,6 +874,9 @@ jobs:
           name: tier-logs-suite-in-vm
           path: tmp/logs/*.log
           if-no-files-found: error
+      - name: Report peak memory
+        if: ${{ !cancelled() }}
+        run: bash scripts/report-peak-memory.sh
 
   cli-gate:
     if: needs.changes.outputs.code == 'true'

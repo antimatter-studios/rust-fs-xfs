@@ -31,14 +31,9 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
   CHORE_VERSION: "0.11.0"
-  # The shared guest's size. The harness (v0.8.0 and later) sizes it by a host
-  # resource profile, which on a GitHub-hosted runner is a small guest (2G, 2
-  # CPUs). The suites build and run release test binaries in it, and with that
-  # size the kernel SIGKILLs one (cli_superblock_repair_oracle in the merge
-  # queue, runs 44920185368, 44927412283 and 44935207374) and the arbitrary-kill
-  # tests' calibrated kill window stops matching their runs. Use 2G so the
-  # guest, QEMU overhead and host reserve fit the runner memory limit.
-  FLTH_SHARED_MEMORY: 2G
+  # The full stress corpus built and passed its read-back tests with
+  # 1.5 GiB on Ryzen (#642).
+  FLTH_SHARED_MEMORY: 1536M
   FLTH_SHARED_CPUS: "4"
 
 jobs:
@@ -130,3 +125,8 @@ jobs:
       # does not.
       - name: Reproduce every logged inode core from the corpus
         run: ./scripts/ci-test.sh --test log_dinode_oracle
+      # The 4 GiB budget (#642) covers the whole job cgroup, including
+      # guest RAM, QEMU, host processes and page cache.
+      - name: Report peak memory
+        if: ${{ !cancelled() }}
+        run: bash scripts/report-peak-memory.sh
