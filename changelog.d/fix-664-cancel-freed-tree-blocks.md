@@ -1,0 +1,3 @@
+### Fixed
+
+- **A block a group's inode tree gives back is cancelled in that record.** When the free-inode or inode tree shrank, its old block went back to free space with no `XFS_BLF_CANCEL` item, and the mount kept the old tree node for it in memory. A file given that block then read the tree node back instead of its data, on the same mount and after a crash, when recovery (ours or the kernel's) replayed the earlier record over it. Every tree block a shrink frees, to free space or to the group's free list, is now cancelled in the record that frees it, as the kernel's `xfs_btree_free_block` does, unless the same record takes it again.
