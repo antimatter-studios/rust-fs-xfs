@@ -202,3 +202,87 @@ fn a_rename_over_a_last_name_gives_back_the_attribute_blocks() {
         assert_clean_after_replay(&device, &format!("{blocksize}: after the rename"));
     }
 }
+
+/// A volume with `victim`, a file of four blocks, and `replacer`, whose
+/// victim then carries the real-time flag, written to the cleanly unmounted
+/// device with its checksum and mounted again for writing.
+///
+/// The volume has no real-time section, so the flag is patched in, as
+/// `feature_bit_contract.rs` does: what is under test is only what the
+/// write paths do with an inode that says its extents are real-time ones.
+fn with_a_realtime_victim() -> (Filesystem, Arc<SparseDevice>, u64) {
+    use fs_xfs::inode::offsets::{CRC, FLAGS};
+    let (fs, device) = filesystem(4096);
+    let root = fs.superblock().rootino;
+    let ino = fs.create_file(root, b"victim", 0o600).unwrap().0;
+    fs.write_into_empty_file(ino, &vec![0x5a; 4 * 4096])
+        .unwrap();
+    fs.create_file(root, b"replacer", 0o600).unwrap();
+    fs.unmount().unwrap();
+    let fs = Filesystem::mount(device.clone()).unwrap();
+    let (inode, mut raw) = fs.read_inode_raw(ino).unwrap();
+    let at = fs.inode_offset(ino).unwrap();
+    let flags = inode.flags | fs_xfs::inode::flags::REALTIME;
+    raw[FLAGS..FLAGS + 2].copy_from_slice(&flags.to_be_bytes());
+    raw[CRC..CRC + 4].fill(0);
+    let crc = crc32c::crc32c(&raw);
+    raw[CRC..CRC + 4].copy_from_slice(&crc.to_le_bytes());
+    drop(fs);
+    device.write_at(at, &raw).unwrap();
+    let fs = Filesystem::mount_rw(device.clone()).unwrap();
+    assert!(
+        fs.read_inode(ino).unwrap().is_realtime(),
+        "the patched flag did not survive the mount"
+    );
+    (fs, device, ino)
+}
+
+fn snapshot(device: &SparseDevice) -> BTreeMap<u64, Vec<u8>> {
+    device.0.lock().unwrap().clone()
+}
+
+fn refused_as_realtime(result: fs_xfs::Result<impl std::fmt::Debug>, ino: u64) {
+    let expected = format!("inode {ino} keeps its data on the real-time device");
+    match result {
+        Err(fs_xfs::Error::UnsupportedFeature(why)) => assert_eq!(why, expected),
+        other => panic!("expected the real-time refusal, got {other:?}"),
+    }
+}
+
+/// A rename over the last name of a real-time file is refused before it
+/// writes (#675): its extents are on the real-time device, and freeing
+/// them into the allocation groups would corrupt their free space. The
+/// volume is compared whole before and after, and after a push of
+/// anything the mount still held.
+#[test]
+fn a_rename_over_a_real_time_file_is_refused_and_writes_nothing() {
+    let (fs, device, ino) = with_a_realtime_victim();
+    let root = fs.superblock().rootino;
+    let before = snapshot(&device);
+    refused_as_realtime(fs.rename(root, b"replacer", root, b"victim"), ino);
+    assert!(snapshot(&device) == before, "the refused rename wrote");
+    // Nothing is left in memory for a later push to write either.
+    fs.sync().unwrap();
+    assert!(
+        snapshot(&device) == before,
+        "the refused rename left something to write"
+    );
+    assert_eq!(fs.lookup_path("/victim").unwrap().ino, ino);
+}
+
+/// The same for the final unlink of a real-time file (#675).
+#[test]
+fn the_final_unlink_of_a_real_time_file_is_refused_and_writes_nothing() {
+    let (fs, device, ino) = with_a_realtime_victim();
+    let root = fs.superblock().rootino;
+    let before = snapshot(&device);
+    refused_as_realtime(fs.unlink_file(root, b"victim"), ino);
+    assert!(snapshot(&device) == before, "the refused unlink wrote");
+    // Nothing is left in memory for a later push to write either.
+    fs.sync().unwrap();
+    assert!(
+        snapshot(&device) == before,
+        "the refused unlink left something to write"
+    );
+    assert_eq!(fs.lookup_path("/victim").unwrap().ino, ino);
+}
