@@ -356,6 +356,107 @@ where
     Ok((out, seen.concat()))
 }
 
+/// Every block one of a group's trees occupies, without its leaves read: a
+/// level-1 node names them.
+pub(crate) fn tree_blocks(
+    sb: &Superblock,
+    shape: Shape,
+    agno: u32,
+    root: u32,
+    levels: u32,
+    mut read_agblock: impl FnMut(u32) -> Result<Vec<u8>>,
+) -> Result<Vec<u32>> {
+    check_levels(shape, agno, levels)?;
+    let mut out = vec![root];
+    let mut stack = vec![(root, (levels - 1) as u16)];
+    while let Some((agblock, level)) = stack.pop() {
+        if level == 0 {
+            continue;
+        }
+        let buf = read_agblock(agblock)?;
+        let node = parse_block(&buf, sb, shape, agno, agblock, level)?;
+        for child in pointers(&buf, shape, &node) {
+            // A tree has no more blocks than its group, as in `walk_blocks`.
+            if out.len() as u64 >= u64::from(sb.agblocks).max(64) {
+                return Err(points_back(agno));
+            }
+            out.push(child);
+            stack.push((child, level - 1));
+        }
+    }
+    Ok(out)
+}
+
+/// The records that can hold something in `lo..=hi`, where a key's first
+/// word and a record's are the same number: a leaf is read only when its
+/// parent's keys say it can hold one.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn walk_between<T>(
+    sb: &Superblock,
+    shape: Shape,
+    agno: u32,
+    root: u32,
+    levels: u32,
+    (lo, hi): (u32, u32),
+    mut read_agblock: impl FnMut(u32) -> Result<Vec<u8>>,
+    decode: impl Fn(&[u8], usize) -> T,
+) -> Result<Vec<T>> {
+    check_levels(shape, agno, levels)?;
+    let mut out = Vec::new();
+    let mut stack = vec![(root, (levels - 1) as u16)];
+    let mut budget = u64::from(sb.agblocks).max(64);
+    while let Some((agblock, level)) = stack.pop() {
+        budget = budget.checked_sub(1).ok_or_else(|| points_back(agno))?;
+        let buf = read_agblock(agblock)?;
+        let node = parse_block(&buf, sb, shape, agno, agblock, level)?;
+        let n = usize::from(node.numrecs);
+        if level == 0 {
+            out.extend((0..n).map(|i| decode(&buf, node.body + i * shape.record_len)));
+            continue;
+        }
+        let stride = shape.keys_per_entry() * shape.key_len;
+        for (i, child) in pointers(&buf, shape, &node).into_iter().enumerate().rev() {
+            let key = node.body + i * stride;
+            // An interval tree's second key is the last block below the
+            // child. Otherwise the next child's first key ends this one.
+            let past = if shape.overlapping {
+                be32(&buf, key + shape.key_len) < lo
+            } else {
+                i + 1 < n && be32(&buf, key + stride) <= lo
+            };
+            if be32(&buf, key) <= hi && !past {
+                stack.push((child, level - 1));
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn check_levels(shape: Shape, agno: u32, levels: u32) -> Result<()> {
+    if levels == 0 || levels > u32::from(MAX_LEVELS) {
+        return Err(Error::BadSuperblock(format!(
+            "AG {agno}: {} claims {levels} levels, which is not a tree",
+            shape.name
+        )));
+    }
+    Ok(())
+}
+
+fn points_back(agno: u32) -> Error {
+    Error::BadSuperblock(format!(
+        "AG {agno}: the walk visited more blocks than the group holds; the tree points back \
+         into itself"
+    ))
+}
+
+/// A node's child pointers. `parse_block` has checked that they fit.
+fn pointers(buf: &[u8], shape: Shape, node: &Node) -> Vec<u32> {
+    let first = node.body + node.maxrecs * shape.keys_per_entry() * shape.key_len;
+    (0..usize::from(node.numrecs))
+        .map(|i| be32(buf, first + i * PTR_LEN))
+        .collect()
+}
+
 /// What a damage-tolerant walk of one of a group's trees reached.
 #[derive(Debug)]
 pub(crate) struct SalvageWalk<T> {

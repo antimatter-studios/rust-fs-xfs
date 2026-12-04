@@ -303,6 +303,18 @@ impl Filesystem {
                 };
                 let got = u64::from(got);
                 let fsblock = (u64::from(agno) << self.sb.agblklog) | u64::from(agblock);
+                // Free space that covers the file's own blocks: the new data
+                // would land on the old.
+                if let Some(e) = old
+                    .iter()
+                    .find(|e| e.startblock < fsblock + got && fsblock < e.startblock + e.blockcount)
+                {
+                    return Err(Error::BadSuperblock(format!(
+                        "free space lists {got} blocks at block {fsblock}, and inode {ino} \
+                         maps {} blocks from block {}",
+                        e.blockcount, e.startblock
+                    )));
+                }
                 planned.extents.push(Extent {
                     startoff: fb,
                     startblock: fsblock,
