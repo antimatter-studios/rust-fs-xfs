@@ -749,3 +749,25 @@ fn an_inode_the_volume_keeps_for_itself_is_not_changed_by_a_name() {
         refused(&disk, what, |fs| fs.truncate(&fs.read_inode(ino)?, 1, None));
     }
 }
+
+/// A damaged entry that names a directory which lives somewhere else: its
+/// `..` says so. Removing it through that entry frees the directory its
+/// real parent still names.
+#[test]
+fn a_directory_is_not_removed_through_an_entry_that_is_not_its_own() {
+    let disk = formatted(4096);
+    let fs = disk.mount();
+    let root = fs.superblock().rootino;
+    let (a, _) = fs.create_directory(root, b"a", 0o040755).unwrap();
+    let (x, _) = fs.create_directory(a, b"x", 0o040755).unwrap();
+    let (f, _) = fs.create_directory(root, b"f", 0o040755).unwrap();
+    let (d, _) = fs.create_directory(root, b"d", 0o040755).unwrap();
+    fs.unmount().unwrap();
+    let fs = disk.mount();
+    set_entry(&disk, &fs, f, x);
+    refused(&disk, "rmdir", |fs| fs.remove_directory(root, b"f"));
+    refused(&disk, "a replacement", |fs| {
+        fs.rename(root, b"d", root, b"f")
+    });
+    refused(&disk, "a move", |fs| fs.rename(root, b"f", d, b"f"));
+}

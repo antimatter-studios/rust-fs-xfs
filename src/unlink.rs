@@ -300,6 +300,7 @@ impl Filesystem {
                 if !victim.is_dir() {
                     return Err(Error::NotADirectory);
                 }
+                self.refuse_elsewhere(&victim, &victim_raw, parent)?;
                 if !self.read_dir(&victim, &victim_raw)?.is_empty() {
                     return Err(Error::DirectoryNotEmpty);
                 }
