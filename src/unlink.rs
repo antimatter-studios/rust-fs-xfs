@@ -46,6 +46,8 @@
 //!   the count moves;
 //! - inode trees more than one level deep, or a root with no room for
 //!   the chunk this may put back;
+//! - the last name of a real-time file, whose extents are on the
+//!   real-time device, with no group to go back to (#675);
 //! - a v4 filesystem.
 
 use crate::create::clock_now;
@@ -318,6 +320,13 @@ impl Filesystem {
         // A file with another name keeps living, a link fewer (#384); its
         // last name, or a directory, frees it with everything it owns.
         let freed = target == Target::Directory || victim.nlink <= 1;
+        // A real-time file's extents are on the real-time device, which
+        // has no allocation groups to give them back to (#675).
+        if freed && victim.is_realtime() {
+            return Err(Error::UnsupportedFeature(format!(
+                "inode {ino} keeps its data on the real-time device"
+            )));
+        }
         if freed && victim.format == Format::Btree {
             return Err(Error::UnsupportedFeature(format!(
                 "inode {ino} keeps its extents in a B+tree, which freeing it here does not \

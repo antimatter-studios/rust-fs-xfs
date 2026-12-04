@@ -21,9 +21,11 @@
 //! link the name was, and an inode left with none is freed in the same
 //! record: its slot goes back to its chunk, its extents to free space,
 //! its attribute fork's blocks with them (#495), and its quota with all
-//! of it. What POSIX forbids is refused before anything is
-//! written: a file over a directory ([`Error::NotAFile`], EISDIR), a
-//! directory over anything else ([`Error::NotADirectory`], ENOTDIR), a
+//! of it. Replacing the last name of a real-time file is refused
+//! (#675): its extents are on the real-time device, with no group to go
+//! back to. What POSIX forbids is refused before anything is written:
+//! a file over a directory ([`Error::NotAFile`], EISDIR), a directory
+//! over anything else ([`Error::NotADirectory`], ENOTDIR), a
 //! directory over one that is not empty ([`Error::DirectoryNotEmpty`]).
 //! Two names for the same inode is a rename that does nothing.
 
@@ -166,6 +168,19 @@ impl Filesystem {
         let victim_freed = victim
             .as_ref()
             .is_some_and(|(v, _)| v.is_dir() || v.nlink <= 1);
+        // A real-time file's extents are on the real-time device, which
+        // has no allocation groups to give them back to (#675). Reading
+        // them refuses the same way, but later, after the directories'
+        // edits are worked out; this says so before any of that.
+        if let Some((v, _)) = victim
+            .as_ref()
+            .filter(|(v, _)| victim_freed && v.is_realtime())
+        {
+            return Err(Error::UnsupportedFeature(format!(
+                "inode {} keeps its data on the real-time device",
+                v.ino
+            )));
+        }
         if let Some((v, _)) = victim
             .as_ref()
             .filter(|(v, _)| victim_freed && v.format == Format::Btree)
