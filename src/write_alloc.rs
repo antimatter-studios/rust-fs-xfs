@@ -261,6 +261,11 @@ impl Filesystem {
         }
 
         let old = self.data_extents(&file, &raw)?;
+        self.refuse_in_place(ino, &old, first, last)?;
+        if offset > file.size && file.size % bs != 0 {
+            let tail = file.size / bs;
+            self.refuse_in_place(ino, &old, tail, tail)?;
+        }
         let mut planned = plan(&old, first, last);
 
         // Every hole is given blocks: from the inode's own group while it
