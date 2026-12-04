@@ -22,9 +22,18 @@ impl KillWindow {
         self.millis
     }
 
-    /// The kill point `seed` draws: a delay from the spawn, inside the window.
+    /// The kill point `seed` draws: a delay from the spawn. Fifteen in sixteen
+    /// fall inside the window. The rest fall in the quarter just past it,
+    /// where the work has published its result or finished: the window only
+    /// shrinks, and a step at the very end of the work (an import publishes
+    /// its file about 7 ms before exit) is otherwise almost never reached.
     pub fn delay(&self, seed: u64) -> Duration {
-        Duration::from_millis((seed >> 16) % self.millis)
+        let draw = seed >> 16;
+        if seed >> 60 == 0 {
+            Duration::from_millis(self.millis + draw % (self.millis / 4 + 1))
+        } else {
+            Duration::from_millis(draw % self.millis)
+        }
     }
 
     /// A run was already finished `elapsed` after its spawn, so the work now
