@@ -214,6 +214,19 @@ impl Filesystem {
     /// chunk in the inode B+tree holds; and as [`crate::inode_btree::Trees::open`]
     /// when that tree is read. Nothing is written in any of these cases.
     pub fn inode_buffer(&self, ino: u64) -> Result<InodeBuffer> {
+        self.inode_buffer_seeing(ino, None)
+    }
+
+    /// [`Filesystem::inode_buffer`] inside an operation that changes a
+    /// group's inode B+tree: where the chunk is looked up, the records of
+    /// group `pending.0` are `pending.1`, the tree as the operation leaves
+    /// it, not as the device holds it. Linux's lookup runs inside the
+    /// transaction and sees a chunk that transaction adds (#681).
+    pub(crate) fn inode_buffer_seeing(
+        &self,
+        ino: u64,
+        pending: Option<(u32, &[crate::inode_btree::InodeChunk])>,
+    ) -> Result<InodeBuffer> {
         self.inode_offset(ino)?;
         let sb = &self.sb;
         let (ag, agbno, index) = sb.split_ino(ino);
@@ -234,8 +247,14 @@ impl Filesystem {
             agbno & !mask
         } else {
             let agino = (agbno << sb.inopblog) | index;
-            let trees = crate::inode_btree::Trees::open(sb, self.device(), ag)?;
-            chunk_block_of(sb, trees.chunks(), agino).ok_or_else(|| {
+            let found = match pending {
+                Some((group, chunks)) if group == ag => chunk_block_of(sb, chunks, agino),
+                _ => {
+                    let trees = crate::inode_btree::Trees::open(sb, self.device(), ag)?;
+                    chunk_block_of(sb, trees.chunks(), agino)
+                }
+            };
+            found.ok_or_else(|| {
                 Error::BadSuperblock(format!(
                     "inode {ino} is in no chunk the inode B+tree of group {ag} records, so \
                      Linux could not find its cluster"

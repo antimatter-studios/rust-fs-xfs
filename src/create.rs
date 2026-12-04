@@ -1163,8 +1163,10 @@ impl Filesystem {
         let new_logged = log_dinode_from_disk(&new_core)
             .map_err(|why| Error::UnsupportedFeature(format!("inode {ino}: {why}")))?;
 
-        let dir_buf = self.inode_buffer(parent)?;
-        let new_buf = self.inode_buffer(ino)?;
+        // The new inode's chunk may be one this create adds, which the
+        // device does not hold yet (#681).
+        let dir_buf = self.inode_buffer_seeing(parent, Some((agno, &chunks)))?;
+        let new_buf = self.inode_buffer_seeing(ino, Some((agno, &chunks)))?;
 
         let dsize = fork.len();
         let mut fork_op = fork;
