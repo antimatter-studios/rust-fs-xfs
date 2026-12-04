@@ -147,6 +147,9 @@ impl Filesystem {
         let victim = match target {
             Some(t) => {
                 let (inode, raw) = self.read_inode_raw(t)?;
+                if is_dir && inode.is_dir() {
+                    self.refuse_elsewhere(&inode, &raw, to_dir)?;
+                }
                 match (is_dir, inode.is_dir()) {
                     (false, true) => return Err(Error::NotAFile),
                     (true, false) => return Err(Error::NotADirectory),
@@ -174,6 +177,9 @@ impl Filesystem {
             )));
         }
 
+        if is_dir && !same_dir {
+            self.refuse_elsewhere(&moved, &moved_raw, from_dir)?;
+        }
         if is_dir && !same_dir {
             // Up from the target to the root: the moved directory must not
             // be on the way.
@@ -745,6 +751,25 @@ impl Filesystem {
         Ok(lsn)
     }
 
+    /// Refuse a directory whose `..` is not `parent`, whose entry led to it:
+    /// another directory holds it too, and would be left naming what this
+    /// one removes or moves.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::BadSuperblock`] naming both parents.
+    pub(crate) fn refuse_elsewhere(&self, dir: &Inode, raw: &[u8], parent: u64) -> Result<()> {
+        let real = self.parent_of(dir, raw)?;
+        if real != parent {
+            return Err(Error::BadSuperblock(format!(
+                "directory inode {parent} names directory inode {}, whose `..` names inode \
+                 {real}",
+                dir.ino
+            )));
+        }
+        Ok(())
+    }
+
     /// The inode `..` names in directory `dir`.
     fn parent_of(&self, dir: &Inode, raw: &[u8]) -> Result<u64> {
         match dir.format {
@@ -752,7 +777,13 @@ impl Filesystem {
                 let (start, end) = dir.data_fork_range(usize::from(self.sb.inodesize));
                 Ok(dir::read_short_form(dir, &raw[start..end], &self.sb)?.parent_ino)
             }
-            _ => Ok(self.entries_in_blocks(dir, raw)?[1].ino),
+            _ => match self.entries_in_blocks(dir, raw)?.get(1) {
+                Some(up) if up.name == b".." => Ok(up.ino),
+                _ => Err(Error::BadSuperblock(format!(
+                    "directory inode {} has no `..`",
+                    dir.ino
+                ))),
+            },
         }
     }
 
