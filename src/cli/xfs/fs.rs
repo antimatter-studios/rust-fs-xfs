@@ -274,15 +274,19 @@ fn command() -> Cmd {
                      A new file is created under PATH before its contents are logged. An interruption \
                      between those operations can leave an empty file. The volume may need log replay.\n\n\
                      --atomic writes the new contents, in one extent, to a temporary file \
-                     .fs-xfs-write-PID.partial beside PATH, gives it PATH's mode, owner, \
-                     attributes and ACL, releases the volume clean, and then renames it over \
-                     PATH in one logged record. A crash leaves PATH holding the old contents \
-                     or the new ones, never a mix and never no file; a crash before the \
-                     rename can leave the temporary file beside it, which rm removes. Any \
-                     length may replace any length. It refuses with exit 3, and changes \
-                     nothing, on a v4 volume, for a file with more than one name (renaming \
-                     over one name would leave the others on the old contents), and when the \
-                     new contents need more than one extent.\n\n\
+                     .fs-xfs-write-PID-RANDOM.partial beside PATH, private to its owner \
+                     until it has PATH's owner, attributes and ACL, then gives it PATH's \
+                     mode and renames it over PATH in one logged record. A crash leaves \
+                     PATH holding the old contents or the new ones, never a mix and never \
+                     no file; a crash before the rename can leave the temporary file beside \
+                     it, which rm removes. Any length may replace any length. The new file \
+                     does not keep PATH's inode flags (sync, noatime, nodump, extent size \
+                     hints, DAX), project id, creation or access time. It refuses with exit \
+                     3, and changes nothing, on a v4 volume, for a file with more than one \
+                     name (renaming over one name would leave the others on the old \
+                     contents), an immutable or append-only file, a real-time file, a file \
+                     whose extents are in a B+tree, a file not owned by root while quota \
+                     accounting is on, and when the new contents need more than one extent.\n\n\
                      --at writes stdin into an existing regular file starting at that \
                      byte, and nothing else of it changes: not its size, not its blocks. \
                      Writing past the end or into a hole or an unwritten extent is \
@@ -1458,16 +1462,27 @@ struct AtomicPlan {
     replaced: Option<Replaced>,
 }
 
-/// What the replacing file takes over from the file it replaces.
+/// What the replacing file takes over from the file it replaces, and what
+/// identifies that file when the rename is about to replace it.
 struct Replaced {
     ino: u64,
-    permissions: u16,
+    gen: u32,
+    mode: u16,
     uid: u32,
     gid: u32,
     /// Every attribute but the ACL, which goes through `acl`.
     xattrs: Vec<fs_xfs::attr::Xattr>,
     acl: Option<Vec<fs_xfs::acl::AclEntry>>,
 }
+
+/// `XFS_DIFLAG_REALTIME`, `XFS_DIFLAG_IMMUTABLE` and `XFS_DIFLAG_APPEND`.
+const DIFLAG_REALTIME: u16 = 0x1;
+const DIFLAG_IMMUTABLE: u16 = 0x8;
+const DIFLAG_APPEND: u16 = 0x10;
+
+/// The `sb_qflags` bits that turn user, group or project accounting on, as
+/// the library's attribute change reads them.
+const QUOTA_ACCOUNTING: u16 = (1 << 0) | (1 << 3) | (1 << 6);
 
 /// The attribute names an access ACL is seen under: its stored name and
 /// the POSIX view of it. The ACL is carried through `set_acl` instead,
@@ -1478,9 +1493,21 @@ fn is_acl_name(name: &[u8]) -> bool {
         || name.starts_with(b"system.posix_acl_")
 }
 
+/// The refusal for a file with `nlink` names.
+fn several_names(path: &[u8], nlink: u32) -> CliError {
+    CliError::refused(format!(
+        "--atomic: {} has {nlink} names; replacing one would leave the others on the old \
+         contents; nothing was written",
+        show(path)
+    ))
+}
+
 /// Every refusal `write --atomic` makes, decided on a read-only mount: a
 /// log holding records, a v4 volume, a parent that is not a directory, a
-/// PATH that is not a regular file, a file with more than one name, and
+/// PATH that is not a regular file, a file with more than one name, an
+/// immutable, append-only or real-time file, one whose extents are in a
+/// B+tree (the rename cannot free it), an owned file while quota
+/// accounting is on (the owner cannot be given to the new file), and
 /// contents that need more than one extent.
 fn atomic_plan(
     fs: &Filesystem,
@@ -1516,11 +1543,36 @@ fn atomic_plan(
             }
             let inode = file.inode();
             if inode.nlink > 1 {
+                return Err(several_names(path, inode.nlink));
+            }
+            if inode.flags & (DIFLAG_IMMUTABLE | DIFLAG_APPEND) != 0 {
                 return Err(CliError::refused(format!(
-                    "--atomic: {} has {} names; replacing one would leave the others on \
-                     the old contents; nothing was written",
+                    "--atomic: {} is immutable or append-only, and replacing it would \
+                     change it; nothing was written",
+                    show(path)
+                )));
+            }
+            if inode.flags & DIFLAG_REALTIME != 0 {
+                return Err(CliError::refused(format!(
+                    "--atomic: {} keeps its data on the real-time device, which this \
+                     driver cannot free through a rename; nothing was written",
+                    show(path)
+                )));
+            }
+            if inode.format == Format::Btree {
+                return Err(CliError::refused(format!(
+                    "--atomic: {} keeps its extents in a B+tree, which this driver cannot \
+                     free through a rename yet; nothing was written",
+                    show(path)
+                )));
+            }
+            if fs.superblock().qflags & QUOTA_ACCOUNTING != 0 && (inode.uid, inode.gid) != (0, 0) {
+                return Err(CliError::refused(format!(
+                    "--atomic: quota accounting is on and {} is owned by {}:{}; giving the \
+                     new file that owner is not implemented; nothing was written",
                     show(path),
-                    inode.nlink
+                    inode.uid,
+                    inode.gid
                 )));
             }
             let xattrs = fs
@@ -1534,7 +1586,8 @@ fn atomic_plan(
                 .map_err(|e| xfs_error(path, e))?;
             Some(Replaced {
                 ino: inode.ino,
-                permissions: inode.mode & 0o7777,
+                gen: inode.gen,
+                mode: inode.mode,
                 uid: inode.uid,
                 gid: inode.gid,
                 xattrs,
@@ -1555,6 +1608,16 @@ fn atomic_plan(
     })
 }
 
+/// A temporary name no other run picks: the process id, which repeats
+/// across containers, and 64 random bits.
+fn stage_name() -> Vec<u8> {
+    use std::hash::{BuildHasher, Hasher};
+    let random = std::collections::hash_map::RandomState::new()
+        .build_hasher()
+        .finish();
+    format!(".fs-xfs-write-{}-{random:016x}.partial", std::process::id()).into_bytes()
+}
+
 /// `write --atomic PATH`: spool stdin, make every refusal on a read-only
 /// mount, then [`replace_atomically`].
 fn write_atomic(target: &OsString, offset: u64, path: &[u8]) -> Result<Outcome, CliError> {
@@ -1562,11 +1625,10 @@ fn write_atomic(target: &OsString, offset: u64, path: &[u8]) -> Result<Outcome, 
     let (data, want) = spool_input(io::stdin().lock())?;
     let plan = atomic_plan(&super::device::mount(target, offset)?, target, path, want)?;
     let replaced = plan.replaced.is_some();
-    let stage = format!(".fs-xfs-write-{}.partial", std::process::id()).into_bytes();
     replace_atomically(
         &mut || super::device::mount_rw(target, offset),
         &plan,
-        &stage,
+        &stage_name(),
         path,
         want,
         data,
@@ -1588,15 +1650,16 @@ fn write_atomic(target: &OsString, offset: u64, path: &[u8]) -> Result<Outcome, 
 type Step<'a> = Box<dyn Fn(&Filesystem) -> Result<(), fs_xfs::Error> + 'a>;
 
 /// Stage `want` bytes of `data` as a file named `stage` in the plan's
-/// directory, give it the replaced file's mode, owner, attributes and ACL,
-/// and then rename it over the plan's name in one journalled record
+/// directory, give it the replaced file's owner, attributes, ACL and then
+/// mode, and rename it over the plan's name in one journalled record
 /// ([`super::import::rename_into_place`]).
 ///
-/// Each step is one operation on a mount from `open`, released clean
-/// before the next, as `import` does: the library makes one change to a
-/// clean volume per mount. So everything the staged file holds is home
-/// before the rename is logged. A failure before the rename removes the
-/// staged file and leaves PATH as it was.
+/// Each step is one logged operation on a mount from `open`, released
+/// clean before the next, as `import` does: the library makes one change
+/// to a clean volume per mount. Until its last step the staged file is
+/// private to its owner (`0700` at most, never setuid or setgid), so a
+/// crash part-way leaves nothing more open than PATH was. A failure before
+/// the rename removes the staged file and leaves PATH as it was.
 fn replace_atomically(
     open: &mut dyn FnMut() -> Result<Filesystem, CliError>,
     plan: &AtomicPlan,
@@ -1605,14 +1668,22 @@ fn replace_atomically(
     want: u64,
     data: impl Read,
 ) -> Result<(), CliError> {
-    let permissions = plan
-        .replaced
-        .as_ref()
-        .map_or(FILE_MODE & 0o7777, |r| r.permissions);
+    let first = match &plan.replaced {
+        Some(r) => r.mode & 0o700,
+        None => FILE_MODE & 0o7777,
+    };
     let fs = open()?;
-    let (ino, _) = fs
-        .create_file(plan.dir, stage, (FILE_MODE & !0o7777) | permissions)
-        .map_err(|e| write_error(path, e))?;
+    let ino = match fs.create_file(plan.dir, stage, (FILE_MODE & !0o7777) | first) {
+        Ok((ino, _)) => ino,
+        Err(fs_xfs::Error::AlreadyExists) => {
+            return Err(CliError::failed(format!(
+                "{}: the temporary name {} is already taken beside it; nothing was written",
+                show(path),
+                show(stage)
+            )))
+        }
+        Err(e) => return Err(write_error(path, e)),
+    };
     let filled = if want == 0 {
         Ok(())
     } else {
@@ -1622,17 +1693,18 @@ fn replace_atomically(
         .map_err(|e| write_error(path, e))
         .and_then(|()| release_clean(fs, path));
     if let Err(e) = filled {
-        return Err(discard_stage(open, plan, stage, path, e));
+        return Err(discard_stage(open, plan, stage, ino, path, e));
     }
 
     if let Some(replaced) = &plan.replaced {
         let mut steps: Vec<Step<'_>> = vec![Box::new(|fs: &Filesystem| {
+            let now = fs.open_ino(ino)?;
             let change = fs_xfs::write::AttrChange {
-                uid: Some(replaced.uid),
-                gid: Some(replaced.gid),
+                uid: (now.inode().uid != replaced.uid).then_some(replaced.uid),
+                gid: (now.inode().gid != replaced.gid).then_some(replaced.gid),
                 ..Default::default()
             };
-            fs.set_attributes(fs.open_ino(ino)?.inode(), &change)
+            fs.change_attributes(ino, &change).map(|_| ())
         })];
         for xattr in &replaced.xattrs {
             steps.push(Box::new(move |fs: &Filesystem| {
@@ -1645,61 +1717,103 @@ fn replace_atomically(
                 .map(|_| ())
             }));
         }
-        if let Some(acl) = &replaced.acl {
-            steps.push(Box::new(move |fs: &Filesystem| {
-                fs.set_acl(ino, fs_xfs::acl::AclKind::Access, acl)
-                    .map(|_| ())
-            }));
-        }
+        // PATH's access ACL, or none: not the one a default ACL on the
+        // directory gave the new file.
+        steps.push(Box::new(move |fs: &Filesystem| {
+            let kind = fs_xfs::acl::AclKind::Access;
+            match &replaced.acl {
+                Some(acl) => fs.set_acl(ino, kind, acl).map(|_| ()),
+                None if fs.acl(ino, kind)?.is_some() => fs.remove_acl(ino, kind).map(|_| ()),
+                None => Ok(()),
+            }
+        }));
+        // Last, PATH's mode, setuid and setgid included, once the owner is
+        // PATH's.
+        steps.push(Box::new(move |fs: &Filesystem| {
+            let change = fs_xfs::write::AttrChange {
+                permissions: Some(replaced.mode & 0o7777),
+                ..Default::default()
+            };
+            fs.change_attributes(ino, &change).map(|_| ())
+        }));
         for step in steps {
             let done = open().and_then(|fs| {
                 step(&fs).map_err(|e| write_error(path, e))?;
                 release_clean(fs, path)
             });
             if let Err(e) = done {
-                return Err(discard_stage(open, plan, stage, path, e));
+                return Err(discard_stage(open, plan, stage, ino, path, e));
             }
         }
     }
 
-    let fs = open()?;
-    // PATH may have changed since the plan was made; replace only the
-    // file the plan read, or no file if it read none.
-    let now = match fs
-        .open_ino(plan.dir)
-        .and_then(|d| d.open_child(&plan.name).map(|f| f.inode().ino))
-    {
-        Ok(ino) => Some(ino),
-        Err(fs_xfs::Error::NotFound) => None,
-        Err(e) => {
-            drop(fs);
-            return Err(discard_stage(open, plan, stage, path, xfs_error(path, e)));
-        }
+    let fs = match open() {
+        Ok(fs) => fs,
+        Err(e) => return Err(discard_stage(open, plan, stage, ino, path, e)),
     };
-    if now != plan.replaced.as_ref().map(|r| r.ino) {
+    // PATH may have changed since the plan was made: replace only the file
+    // the plan read, still with one name, or no file if it read none.
+    if let Err(e) = still_planned(&fs, plan, path) {
         drop(fs);
-        let changed = CliError::failed(format!(
-            "{}: changed while the new contents were written; nothing was replaced",
-            show(path)
-        ));
-        return Err(discard_stage(open, plan, stage, path, changed));
+        return Err(discard_stage(open, plan, stage, ino, path, e));
     }
-    super::import::rename_into_place(&fs, plan.dir, stage, &plan.name, path)?;
+    if let Err(e) = super::import::rename_into_place(&fs, plan.dir, stage, &plan.name, path) {
+        drop(fs);
+        return Err(discard_stage(open, plan, stage, ino, path, e));
+    }
     release_clean(fs, path)
 }
 
-/// Remove the staged file after `error` on a fresh mount, release the
-/// volume clean, and return `error` with whatever of that failed too.
+/// Whether PATH is still what the plan read: the same inode in the same
+/// life (generation), mode and owner, with one name; or still absent.
+fn still_planned(fs: &Filesystem, plan: &AtomicPlan, path: &[u8]) -> Result<(), CliError> {
+    let changed = || {
+        CliError::failed(format!(
+            "{}: changed while the new contents were written; nothing was replaced",
+            show(path)
+        ))
+    };
+    let dir = fs.open_ino(plan.dir).map_err(|e| xfs_error(path, e))?;
+    match (dir.open_child(&plan.name), &plan.replaced) {
+        (Err(fs_xfs::Error::NotFound), None) => Ok(()),
+        (Err(fs_xfs::Error::NotFound), Some(_)) | (Ok(_), None) => Err(changed()),
+        (Err(e), _) => Err(xfs_error(path, e)),
+        (Ok(file), Some(r)) => {
+            let now = file.inode();
+            if (now.ino, now.gen, now.mode, now.uid, now.gid)
+                != (r.ino, r.gen, r.mode, r.uid, r.gid)
+            {
+                return Err(changed());
+            }
+            if now.nlink > 1 {
+                return Err(several_names(path, now.nlink));
+            }
+            Ok(())
+        }
+    }
+}
+
+/// Remove the staged file after `error` on a fresh mount, if `stage`
+/// still names inode `ino`, release the volume clean, and return `error`
+/// with whatever of that failed too.
 fn discard_stage(
     open: &mut dyn FnMut() -> Result<Filesystem, CliError>,
     plan: &AtomicPlan,
     stage: &[u8],
+    ino: u64,
     path: &[u8],
     error: CliError,
 ) -> CliError {
     let removed = open().and_then(|fs| {
-        match fs.unlink_file(plan.dir, stage) {
-            Ok(_) | Err(fs_xfs::Error::NotFound) => {}
+        let named = fs
+            .open_ino(plan.dir)
+            .and_then(|d| d.open_child(stage).map(|f| f.inode().ino));
+        match named {
+            Ok(n) if n == ino => match fs.unlink_file(plan.dir, stage) {
+                Ok(_) | Err(fs_xfs::Error::NotFound) => {}
+                Err(e) => return Err(CliError::failed(e.to_string())),
+            },
+            Ok(_) | Err(fs_xfs::Error::NotFound) => return Ok(()),
             Err(e) => return Err(CliError::failed(e.to_string())),
         }
         release_clean(fs, path)
@@ -2755,10 +2869,10 @@ mod tests {
         }
     }
 
-    const OLD_MODE: u16 = 0o100_640;
+    const OLD_MODE: u16 = 0o104_750;
 
     /// A clean volume holding `/file` with `old` as its contents, mode
-    /// 0640, owner 1000:100 and the attribute `user.colour`.
+    /// 04750 (setuid), owner 1000:100 and the attribute `user.colour`.
     fn volume_with_file(old: &[u8]) -> std::collections::BTreeMap<u64, Vec<u8>> {
         let dev = Cut::new(Default::default(), u64::MAX);
         fs_xfs::mkfs::format(dev.as_ref(), &fs_xfs::mkfs::Options::default()).unwrap();
@@ -2816,7 +2930,7 @@ mod tests {
     fn after_crash(
         chunks: std::collections::BTreeMap<u64, Vec<u8>>,
         n: u64,
-    ) -> (Vec<u8>, Inode, Vec<Vec<u8>>) {
+    ) -> (Vec<u8>, Inode, Vec<Vec<u8>>, Option<Inode>) {
         let fs = Filesystem::mount(Cut::new(chunks, u64::MAX))
             .unwrap_or_else(|e| panic!("cut after write {n}: the image does not mount: {e}"));
         let report = fs_xfs::check::check(&fs);
@@ -2830,7 +2944,11 @@ mod tests {
             .unwrap_or_else(|e| panic!("cut after write {n}: /file is gone: {e}"));
         let names = fs.root().unwrap().entries().unwrap();
         let names = names.into_iter().map(|e| e.name).collect();
-        (file.read_all().unwrap(), file.inode().clone(), names)
+        let stage = fs
+            .open("/.fs-xfs-write-1.partial")
+            .ok()
+            .map(|f| f.inode().clone());
+        (file.read_all().unwrap(), file.inode().clone(), names, stage)
     }
 
     #[test]
@@ -2843,7 +2961,8 @@ mod tests {
         atomic_write(&whole, &new).unwrap();
         let total = whole.writes.load(std::sync::atomic::Ordering::SeqCst);
         assert!(total > 4, "the write made only {total} writes");
-        let (bytes, inode, names) = after_crash(whole.chunks(), total);
+        let (bytes, inode, names, _) = after_crash(whole.chunks(), total);
+        assert_eq!((inode.mode, inode.uid, inode.gid), (OLD_MODE, 1000, 100));
         assert!(
             bytes == new,
             "the uncut write did not leave the new contents"
@@ -2862,7 +2981,19 @@ mod tests {
                 result.is_err(),
                 "cut after write {n}: the write reported success"
             );
-            let (bytes, got, names) = after_crash(dev.chunks(), n);
+            let (bytes, got, names, stage) = after_crash(dev.chunks(), n);
+            if let Some(stage) = stage {
+                // The temporary file is private to its owner until it has
+                // its final owner, and only then takes PATH's mode.
+                let finished = (stage.mode, stage.uid, stage.gid) == (OLD_MODE, 1000, 100);
+                assert!(
+                    finished || stage.mode & 0o6077 == 0,
+                    "cut after write {n}: the temporary file is {:o} owned by {}:{}",
+                    stage.mode,
+                    stage.uid,
+                    stage.gid
+                );
+            }
             if bytes == old {
                 olds += 1;
             } else if bytes == new {
@@ -2914,6 +3045,172 @@ mod tests {
         assert_eq!(
             fs.get_xattr(inode, file.raw(), b"user.colour").unwrap(),
             Some(b"teal".to_vec())
+        );
+    }
+
+    /// `dev` holds exactly what `before` held.
+    #[track_caller]
+    fn unchanged(dev: &Cut, before: &std::collections::BTreeMap<u64, Vec<u8>>, what: &str) {
+        assert!(dev.chunks() == *before, "{what} changed the image");
+    }
+
+    /// Change `/file` on `base` with `edit` on a writable mount, released clean.
+    fn edited(
+        base: std::collections::BTreeMap<u64, Vec<u8>>,
+        edit: impl FnOnce(&Filesystem, u64),
+    ) -> std::collections::BTreeMap<u64, Vec<u8>> {
+        let dev = Cut::new(base, u64::MAX);
+        let fs = Filesystem::mount_rw(dev.clone()).unwrap();
+        let ino = fs.open("/file").unwrap().inode().ino;
+        edit(&fs, ino);
+        release_clean(fs, b"test volume").unwrap();
+        dev.chunks()
+    }
+
+    #[track_caller]
+    fn refused_unchanged(base: std::collections::BTreeMap<u64, Vec<u8>>, reason: &str) {
+        let dev = Cut::new(base.clone(), u64::MAX);
+        let error = atomic_write(&dev, b"new contents").expect_err("refused");
+        assert_eq!(error.code, CliError::refused("").code, "{}", error.message);
+        assert!(error.message.contains(reason), "{}", error.message);
+        unchanged(&dev, &base, reason);
+    }
+
+    /// The library writes no B+tree fork, so the inode is only marked as
+    /// one: the plan refuses on the format before reading the fork.
+    #[test]
+    fn an_atomic_write_refuses_a_file_whose_extents_are_in_a_btree() {
+        let base = edited(volume_with_file(&[0x11; 10]), |fs, ino| {
+            let mut core = fs.open_ino(ino).unwrap().raw().to_vec();
+            core[offsets::FORMAT] = 3; // XFS_DINODE_FMT_BTREE
+            fs.log_inode_core(ino, &core).unwrap();
+        });
+        let fs = Filesystem::mount(Cut::new(base.clone(), u64::MAX)).unwrap();
+        assert_eq!(fs.open("/file").unwrap().inode().format, Format::Btree);
+        drop(fs);
+        refused_unchanged(base, "B+tree");
+    }
+
+    #[test]
+    fn an_atomic_write_refuses_an_owned_file_while_quota_accounting_is_on() {
+        let mut base = volume_with_file(&[0x11; 10]);
+        let sector = base.get_mut(&0).unwrap();
+        let at = fs_xfs::superblock::offsets::QFLAGS;
+        sector[at..at + 2].copy_from_slice(&1u16.to_be_bytes());
+        fs_xfs::super_write::stamp_crc(&mut sector[..512]);
+        refused_unchanged(base, "quota");
+    }
+
+    #[test]
+    fn an_atomic_write_refuses_an_immutable_or_append_only_file() {
+        for flag in [0x8u16, 0x10] {
+            let base = edited(volume_with_file(&[0x11; 10]), |fs, ino| {
+                let mut core = fs.open_ino(ino).unwrap().raw().to_vec();
+                let at = offsets::FLAGS;
+                let flags = u16::from_be_bytes([core[at], core[at + 1]]) | flag;
+                core[at..at + 2].copy_from_slice(&flags.to_be_bytes());
+                fs.log_inode_core(ino, &core).unwrap();
+            });
+            refused_unchanged(base, "immutable or append-only");
+        }
+    }
+
+    #[test]
+    fn an_atomic_write_does_not_take_the_parent_default_acl() {
+        use fs_xfs::acl::{AclEntry, AclKind};
+        use fs_xfs::format::acl::tag;
+        let base = edited(volume_with_file(&[0x11; 10]), |fs, _| {
+            let e = |tag, id, perm| AclEntry { tag, id, perm };
+            let root = fs.superblock().rootino;
+            let entries = [
+                e(tag::USER_OBJ, 0, 7),
+                e(tag::USER, 1000, 4),
+                e(tag::GROUP_OBJ, 0, 0),
+                e(tag::MASK, 0, 4),
+                e(tag::OTHER, 0, 0),
+            ];
+            fs.set_acl(root, AclKind::Default, &entries).unwrap();
+        });
+        let dev = Cut::new(base, u64::MAX);
+        atomic_write(&dev, b"replacement").unwrap();
+        let fs = Filesystem::mount(dev).unwrap();
+        let file = fs.open("/file").unwrap();
+        assert_eq!(fs.acl(file.inode().ino, AclKind::Access).unwrap(), None);
+        assert_eq!(file.inode().mode, OLD_MODE);
+    }
+
+    #[test]
+    fn a_leftover_temporary_name_is_named_and_left_alone() {
+        let base = edited(volume_with_file(&[0x11; 10]), |fs, _| {
+            fs.create_file(
+                fs.superblock().rootino,
+                b".fs-xfs-write-1.partial",
+                FILE_MODE,
+            )
+            .unwrap();
+        });
+        let dev = Cut::new(base, u64::MAX);
+        let leftover = Filesystem::mount(dev.clone())
+            .unwrap()
+            .open("/.fs-xfs-write-1.partial")
+            .unwrap()
+            .inode()
+            .ino;
+        let error = atomic_write(&dev, b"new").expect_err("refused");
+        assert!(
+            error.message.contains(".fs-xfs-write-1.partial"),
+            "{}",
+            error.message
+        );
+        let fs = Filesystem::mount(dev).unwrap();
+        assert_eq!(
+            fs.open("/.fs-xfs-write-1.partial").unwrap().inode().ino,
+            leftover
+        );
+        assert_eq!(fs.open("/file").unwrap().read_all().unwrap(), [0x11; 10]);
+    }
+
+    #[test]
+    fn a_second_name_made_before_the_rename_stops_it() {
+        let base = volume_with_file(&[0x11; 10]);
+        let dev = Cut::new(base, u64::MAX);
+        let target = OsString::from("cut.img");
+        let plan = atomic_plan(
+            &Filesystem::mount(dev.clone()).unwrap(),
+            &target,
+            b"/file",
+            3,
+        )
+        .unwrap();
+        let mut linked = false;
+        let mut open = || {
+            let fs = Filesystem::mount_rw(dev.clone()).unwrap();
+            let staged = fs.open("/.fs-xfs-write-1.partial").ok();
+            if !linked && staged.is_some_and(|f| f.inode().mode == OLD_MODE) {
+                linked = true;
+                let ino = fs.open("/file").unwrap().inode().ino;
+                fs.link(ino, fs.superblock().rootino, b"other").unwrap();
+                release_clean(fs, b"test").unwrap();
+                return Ok(Filesystem::mount_rw(dev.clone()).unwrap());
+            }
+            Ok(fs)
+        };
+        let error = replace_atomically(
+            &mut open,
+            &plan,
+            b".fs-xfs-write-1.partial",
+            b"/file",
+            3,
+            &b"new"[..],
+        )
+        .expect_err("refused");
+        assert!(linked, "the final mode was never applied");
+        assert!(error.message.contains("2 names"), "{}", error.message);
+        let fs = Filesystem::mount(dev).unwrap();
+        assert_eq!(fs.open("/file").unwrap().read_all().unwrap(), [0x11; 10]);
+        assert!(
+            fs.open("/.fs-xfs-write-1.partial").is_err(),
+            "the temporary file was left"
         );
     }
 
