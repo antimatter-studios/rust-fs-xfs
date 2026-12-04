@@ -911,7 +911,7 @@ impl Filesystem {
     ///
     /// The closure the tree walkers want: they never assume a block is
     /// where a cache would put it.
-    fn ag_block_reader(&self, agno: u32) -> impl FnMut(u32) -> Result<Vec<u8>> + '_ {
+    pub(crate) fn ag_block_reader(&self, agno: u32) -> impl FnMut(u32) -> Result<Vec<u8>> + '_ {
         let block = u64::from(self.sb.blocksize);
         let ag_start = u64::from(agno) * u64::from(self.sb.agblocks) * block;
         move |agblock: u32| {
