@@ -653,10 +653,14 @@ tasks:
     # macOS, Bash 3.2, PR #626 head 8e0b0a6: 86 lines / 4,932 bytes after
     # adding the staticlib stale-archive shell test (its header and PASS line).
     # The cap is raised to 88 lines / 5,080 bytes from that run.
+    # tests/scripts/io-mark.sh adds its header and ok line, 2 lines / 40
+    # bytes, to that run's 86 / 4,932: 88 / 4,972, the cap itself. Raised by
+    # the same margin as before to 90 lines / 5,120 bytes, until a CI run
+    # measures it.
     cmds:
       - |
         set -eu
-        bash ../rust-fs-core/scripts/tier.sh test:scripts scripts 88 5080 -- bash -c '
+        bash ../rust-fs-core/scripts/tier.sh test:scripts scripts 90 5120 -- bash -c '
           set -eu
           for t in tests/scripts/*.sh; do
             echo "== $t"
