@@ -126,6 +126,7 @@ impl Filesystem {
             return Ok(());
         }
         self.refuse_after_checkpoint()?;
+        self.refuse_internal_inode(inode.ino)?;
 
         // A symlink is excluded as well as the obvious non-files: a short
         // one lives inline in the inode, and a long one's target length
@@ -589,6 +590,7 @@ impl Filesystem {
     /// each says it here.
     pub fn truncate(&self, inode: &Inode, new_size: u64, when: Option<Timestamp>) -> Result<()> {
         self.writable_device()?;
+        self.refuse_internal_inode(inode.ino)?;
         if !inode.is_regular_file() {
             return Err(Error::NotAFile);
         }
