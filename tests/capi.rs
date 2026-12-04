@@ -26,7 +26,6 @@ mod common;
 
 use fs_xfs::capi::*;
 use std::ffi::{c_char, c_void, CStr, CString};
-use std::os::unix::fs::FileExt;
 use std::path::PathBuf;
 
 /// Errno values the ABI documents. Spelled out rather than imported so
@@ -832,7 +831,7 @@ unsafe extern "C" fn ctx_read(
     let read = ctx
         .image
         .as_ref()
-        .map(|image| image.read_exact_at(buf, offset));
+        .map(|image| common::image::read_exact_at(image, buf, offset));
     if matches!(read, Some(Ok(()))) {
         0
     } else {
@@ -957,7 +956,11 @@ struct WritableCopy(PathBuf);
 impl WritableCopy {
     fn new(name: &str) -> Self {
         let src = common::fixture(IMAGE);
-        let dst = src.with_file_name(name);
+        // In this suite's scratch directory, not beside the fixtures:
+        // dir_oracle opens every image in the fixture directory, and one of
+        // these, deleted as that test reached it, failed it ("No such file
+        // or directory", aarch64 merge queue, 2026-11-30).
+        let dst = common::scratch::dir("capi").join(name);
         std::fs::copy(&src, &dst)
             .unwrap_or_else(|e| panic!("copying .vm-share/{IMAGE} to {name}: {e}"));
         WritableCopy(dst)

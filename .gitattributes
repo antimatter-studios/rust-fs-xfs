@@ -1,0 +1,12 @@
+# Every text file is checked out with LF line endings, on Windows too.
+#
+# The tests read the repository's own files (docs/fsck-output.md's tables,
+# Cargo.toml, the workflows) and bash runs its scripts. Git for Windows
+# checks out with CRLF by default (core.autocrlf=true), and on the first
+# Windows run of the unit tier (2026-11-30) fsck_coverage_contract and
+# release_attestation failed on "\r\n" where they look for "\n".
+* text=auto eol=lf
+
+# Images and fuzz corpora are bytes, never text.
+*.bin binary
+*.img binary

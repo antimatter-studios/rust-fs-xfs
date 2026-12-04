@@ -22,8 +22,6 @@ use cli_support::*;
 use common::image::Snapshot;
 use common::{guest_quote, kernel_run, repair, scratch};
 use std::collections::BTreeMap;
-use std::ffi::OsStr;
-use std::os::unix::ffi::OsStrExt;
 
 const SUITE: &str = "cli_rm_kernel";
 
@@ -149,10 +147,7 @@ fn rm_and_rmdir_leave_the_tree_the_kernel_leaves_on_a_twin() {
             before.contains_key(&shown) && !twin.contains_key(&shown),
             "the kernel removed {shown} from the twin"
         );
-        let report = stdout(&ok(tool("fs.xfs")
-            .arg(&img)
-            .arg(verb)
-            .arg(OsStr::from_bytes(path))));
+        let report = stdout(&ok(tool("fs.xfs").arg(&img).arg(verb).arg(byte_arg(path))));
         assert_eq!(json_field(&report, "removed"), "true", "{report}");
         if path == RAW {
             assert_eq!(json_field(&report, "path_hex"), "2f7261772dff", "{report}");
