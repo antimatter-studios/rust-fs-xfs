@@ -367,3 +367,63 @@ fn a_run_the_reverse_map_says_a_file_holds_is_not_handed_out() {
     refused(&disk, "a fill", |fs| fs.write_into_empty_file(c, &want));
     refused(&disk, "a write", |fs| fs.write(c, 0, &want));
 }
+
+/// Free space that covers a structure of the volume's own hands that
+/// structure out as file data. Without a reverse map nothing else says so.
+#[test]
+fn blocks_that_hold_the_volumes_own_structures_are_not_handed_out() {
+    let disk = formatted(4096);
+    let fs = disk.mount();
+    let root = fs.superblock().rootino;
+    let (f, _) = fs.create_file(root, b"f", 0o100644).unwrap();
+    fs.unmount().unwrap();
+    let clean = disk.image();
+    let fs = disk.mount();
+    let runs = free(&fs, 0);
+    let chunk = (root >> fs.superblock().inopblog) as u32;
+    assert_eq!(
+        runs[0].0 + runs[0].1,
+        chunk,
+        "the short run ends at the inode chunk"
+    );
+    let want = pattern(16 * 4096);
+    for (what, agno, bad) in [
+        (
+            "the root inode's chunk",
+            0,
+            (runs[0].0, runs[1].0 + runs[1].1 - runs[0].0),
+        ),
+        ("the group's trees", 0, (1, 40)),
+        ("the group's free list", 0, (6, 40)),
+        ("the log", 2, (8, 40)),
+    ] {
+        *disk.0.lock().unwrap() = clean.clone();
+        if agno == 2 {
+            // Nothing to be had before the log's group but a block each.
+            set_free(&disk, &fs, 0, &[(runs[1].0, 1)]);
+            set_free(&disk, &fs, 1, &[(40, 1)]);
+        }
+        set_free(&disk, &fs, agno, &[bad]);
+        if agno == 0 {
+            refused(&disk, what, |fs| fs.write_into_empty_file(f, &want));
+        }
+        refused(&disk, what, |fs| fs.write(f, 0, &want));
+    }
+}
+
+/// Free space that covers the file's own blocks.
+#[test]
+fn a_write_is_not_given_blocks_the_file_already_has() {
+    let disk = formatted(4096);
+    let fs = disk.mount();
+    let (f, at) = file(&fs, "f", 3);
+    fs.unmount().unwrap();
+    let fs = disk.mount();
+    let mut runs = free(&fs, 0);
+    assert_eq!(u64::from(runs[0].0), at + 3);
+    runs[0] = (at as u32, runs[0].1 + 3);
+    set_free(&disk, &fs, 0, &runs);
+    refused(&disk, "an append", |fs| {
+        fs.write(f, 3 * 4096, &pattern(2 * 4096))
+    });
+}

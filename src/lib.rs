@@ -70,6 +70,7 @@ mod rename;
 pub mod repair;
 pub mod rmap;
 pub mod salvage;
+mod structures;
 pub mod super_write;
 pub mod superblock;
 pub mod truncate;
