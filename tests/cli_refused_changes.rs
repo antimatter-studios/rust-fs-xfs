@@ -62,3 +62,26 @@ fn a_new_file_that_does_not_fit_leaves_the_image_as_it_was() {
     let result = fs_write(img.to_str().unwrap(), "/x", &pattern(2 * 4096, 1));
     assert!(result.status.success(), "{}", stderr(&result));
 }
+
+#[test]
+fn a_chain_of_directories_that_does_not_fit_leaves_the_image_as_it_was() {
+    let scratch = scratch_dir("refused-mkdir");
+    let img = scratch.path().join("v.img");
+    ok(tool("mkfs.xfs").args(["--size", "320M"]).arg(&img));
+    // Inodes for 61 directories, and no room for another chunk of them.
+    leave_free(&img, 3);
+    let before = image::Snapshot::of(&img);
+    let path = "/d".repeat(70);
+    let mkdir = |path: &str| {
+        tool("fs.xfs")
+            .arg(&img)
+            .args(["mkdir", "--parents", path])
+            .output()
+            .unwrap()
+    };
+    let result = mkdir(&path);
+    assert!(!result.status.success(), "{}", stderr(&result));
+    before.assert_unchanged(&img, "a chain that does not fit");
+    let result = mkdir(&"/d".repeat(60));
+    assert!(result.status.success(), "{}", stderr(&result));
+}
