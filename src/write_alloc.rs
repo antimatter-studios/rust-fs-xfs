@@ -354,6 +354,8 @@ impl Filesystem {
         )?;
         let logged = log_dinode_from_disk(&core)
             .map_err(|why| Error::UnsupportedFeature(format!("inode {ino}: {why}")))?;
+        // The inode's cluster can refuse too (#674), so it is found here.
+        let buffer = self.inode_buffer(ino)?;
 
         // Every refusal is behind us. The data goes down first, the
         // record last.
@@ -395,7 +397,6 @@ impl Filesystem {
         let mut fork_op = fork;
         fork_op.resize(dsize.div_ceil(OP_ALIGN) * OP_ALIGN, 0);
         let logged_fork = fork_op[..dsize].to_vec();
-        let buffer = self.inode_buffer(ino)?;
         let item_ops = group_items.iter().map(|i| i.op_count()).sum::<usize>()
             + quota_items.iter().map(|i| i.op_count()).sum::<usize>()
             + 3;

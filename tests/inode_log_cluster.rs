@@ -21,11 +21,11 @@
 
 mod common;
 
-use common::scratch;
-use fs_core::{BlockRead, FileDevice};
+use common::{image, scratch};
+use fs_core::{BlockDevice, BlockRead, FileDevice};
 use fs_xfs::log::{BBSIZE, XLOG_HEADER_MAGIC};
 use fs_xfs::mkfs::{self, Options};
-use fs_xfs::superblock::Superblock;
+use fs_xfs::superblock::{version_flags, Superblock};
 use fs_xfs::Filesystem;
 use std::path::Path;
 use std::sync::Arc;
@@ -212,4 +212,67 @@ fn an_inode_whose_cluster_runs_past_the_last_group_is_refused_before_writing() {
             "inode {ino} (group 1, block {agbno}): the refusal wrote to the log"
         );
     }
+}
+
+/// A write whose inode's cluster cannot be found writes nothing, not even the
+/// file's data (#674 review). On a volume without the inode alignment the
+/// chunk comes from the inode B+tree, and here that tree's root is broken,
+/// so the lookup refuses. Both write paths put the file's bytes on the device
+/// before the record; the refusal has to come first.
+#[test]
+fn a_write_whose_inode_cluster_cannot_be_found_leaves_the_image_unchanged() {
+    let volume = scratch::Volume::empty(
+        SUITE,
+        &format!("{}-unaligned.img", std::process::id()),
+        300 * 1024 * 1024,
+    );
+    let path = volume.path().to_path_buf();
+    let sb = {
+        let dev = FileDevice::open_rw(&path).expect("open the image read-write");
+        mkfs::format(&dev, &Options::default()).expect("format")
+    };
+    let (empty, grown) = {
+        let dev = FileDevice::open_rw(&path).expect("open read-write");
+        let fs = Filesystem::mount_rw(Arc::new(dev)).expect("mount read-write");
+        let (a, _) = fs.create_file(sb.rootino, b"a", 0o644).expect("create a");
+        let (b, _) = fs.create_file(sb.rootino, b"b", 0o644).expect("create b");
+        fs.unmount().expect("unmount");
+        (a, b)
+    };
+
+    // Clear the align bit, so the chunk is looked up, and break the root of
+    // the inode B+tree the lookup reads.
+    {
+        let dev = FileDevice::open_rw(&path).expect("open read-write");
+        let sector = usize::from(sb.sectsize);
+        let mut primary = vec![0u8; sector];
+        dev.read_at(0, &mut primary).expect("read the superblock");
+        let versionnum =
+            u16::from_be_bytes([primary[100], primary[101]]) & !version_flags::ALIGNBIT;
+        primary[100..102].copy_from_slice(&versionnum.to_be_bytes());
+        fs_xfs::super_write::stamp_crc(&mut primary);
+        dev.write_at(0, &primary).expect("write the superblock");
+        // `agi_root`, after magic, version, sequence, length and count.
+        let mut agi = vec![0u8; sector];
+        dev.read_at(2 * sector as u64, &mut agi)
+            .expect("read the AGI");
+        let root = u32::from_be_bytes(agi[20..24].try_into().unwrap());
+        dev.write_at(u64::from(root) * u64::from(sb.blocksize), &[0u8; 4])
+            .expect("break the inode B+tree root's magic");
+        dev.flush().expect("flush");
+    }
+
+    let dev = FileDevice::open_rw(&path).expect("open read-write");
+    let fs = Filesystem::mount_rw(Arc::new(dev)).expect("mount read-write");
+    let before = image::Snapshot::of(&path);
+
+    let err = fs
+        .write_into_empty_file(empty, &[0xA5; 5000])
+        .expect_err("an inode whose cluster cannot be found cannot be logged");
+    before.assert_unchanged(&path, &format!("write_into_empty_file refused ({err})"));
+
+    let err = fs
+        .write(grown, 0, &[0x5A; 5000])
+        .expect_err("an inode whose cluster cannot be found cannot be logged");
+    before.assert_unchanged(&path, &format!("write refused ({err})"));
 }
