@@ -227,6 +227,9 @@ jobs:
     needs: unit-gate
     name: unit (no tools, no fixtures)
     runs-on: ${{ needs.unit-gate.outputs.runner }}
+    env:
+      # Keep the debug profile's overflow checks while omitting debug info.
+      CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
       - uses: actions/checkout@v4
       - name: C toolchain for the gated runner
@@ -253,7 +256,8 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-unit-cargo-${{ hashFiles('**/Cargo.lock') }}
+          # Artifacts from the old profile are larger and Cargo rebuilds them.
+          key: ${{ runner.os }}-unit-cargo-no-debuginfo-${{ hashFiles('**/Cargo.lock') }}
       - name: No fixtures are present
         run: |
           set -euo pipefail
