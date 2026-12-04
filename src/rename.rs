@@ -199,6 +199,11 @@ impl Filesystem {
             ftype: dir::ftype_to_raw(moved.file_type()),
         };
         let mut allocations = Allocations::new();
+        // First, so a tree that grows takes a block nothing here gave back.
+        let freed_items = match victim.as_ref().filter(|_| victim_freed) {
+            Some((v, _)) => self.freed_inode_items(&mut allocations, v.ino)?,
+            None => Vec::new(),
+        };
         let (src_change, dst_change) = if same_dir {
             let change = self.change_directory(
                 &mut allocations,
@@ -238,10 +243,8 @@ impl Filesystem {
         };
 
         // The replaced inode: a link fewer, or freed with what it held.
-        let mut freed_items = Vec::new();
         let mut quota_changes = Vec::new();
         if let Some((v, raw)) = victim.as_ref().filter(|_| victim_freed) {
-            freed_items = self.freed_inode_items(v.ino)?;
             let extents = match v.format {
                 Format::Extents => self.data_extents(v, raw)?,
                 _ => Vec::new(),

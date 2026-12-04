@@ -194,7 +194,16 @@ impl Filesystem {
     /// The inode-tree items that give inode `ino` back to its chunk: the
     /// chunk's free mask and count, both inode trees, and the group's
     /// header. Nothing is written.
-    pub(crate) fn freed_inode_items(&self, ino: u64) -> Result<Vec<crate::buf_write::BufferItem>> {
+    ///
+    /// Through the operation's own allocator for the group: a free-inode
+    /// tree that grows takes its block there, and the same record gives the
+    /// inode's blocks back. Call it before anything else of the record, so
+    /// the block a tree grows by is none the record gave back.
+    pub(crate) fn freed_inode_items<'a>(
+        &'a self,
+        allocations: &mut crate::group_write::Allocations<'a>,
+        ino: u64,
+    ) -> Result<Vec<crate::buf_write::BufferItem>> {
         let (agno, _, _) = self.sb.split_ino(ino);
 
         // ONE EDITOR FOR THE GROUP'S INODE TREES, at whatever depth they
@@ -229,7 +238,7 @@ impl Filesystem {
         let count = trees.agi().count;
         let freecount: u32 = trees.chunks().iter().map(|c| u32::from(c.freecount)).sum();
         trees.set_counts(count, freecount, None);
-        trees.into_items()
+        trees.into_items_in(allocations)
     }
 
     fn remove_name(&self, parent: u64, name: &[u8], target: Target) -> Result<(u64, u64)> {
@@ -314,13 +323,13 @@ impl Filesystem {
             )));
         }
 
+        let mut allocations = crate::group_write::Allocations::new();
         let group_items = if freed {
-            self.freed_inode_items(ino)?
+            self.freed_inode_items(&mut allocations, ino)?
         } else {
             Vec::new()
         };
 
-        let mut allocations = crate::group_write::Allocations::new();
         let (fork, disk_fork, dir_flags, dir_format, dir_size, dir_blocks, dir_nextents, dir_items) =
             match (&parsed, in_blocks) {
                 (Some(p), _) => {
