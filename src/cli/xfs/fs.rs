@@ -1257,14 +1257,7 @@ fn open_spool() -> Result<std::fs::File, CliError> {
 }
 
 /// Capture stdin to EOF before opening the volume.
-fn spool_input(input: impl Read) -> Result<(std::fs::File, u64), CliError> {
-    spool_input_with_sync(input, std::fs::File::sync_data)
-}
-
-fn spool_input_with_sync(
-    mut input: impl Read,
-    sync: impl FnOnce(&std::fs::File) -> io::Result<()>,
-) -> Result<(std::fs::File, u64), CliError> {
+fn spool_input(mut input: impl Read) -> Result<(std::fs::File, u64), CliError> {
     let mut spool = open_spool()?;
     let mut buffer = vec![0; 64 * 1024];
     let mut size = 0;
@@ -1280,7 +1273,8 @@ fn spool_input_with_sync(
             .map_err(|e| CliError::failed(format!("write stdin spool: {e}")))?;
         size += n as u64;
     }
-    sync(&spool).map_err(|e| CliError::failed(format!("sync stdin spool: {e}")))?;
+    // The spool is unlinked and read only by this process. The image write
+    // handles durability for the actual destination.
     spool
         .rewind()
         .map_err(|e| CliError::failed(format!("rewind stdin spool: {e}")))?;
@@ -2312,19 +2306,6 @@ mod tests {
         let err = spool_input(input).unwrap_err();
         assert_eq!(calls, 3);
         assert!(err.message.contains("read stdin: broken source"));
-    }
-
-    #[test]
-    fn stdin_spool_reports_deferred_write_errors() {
-        let payload = b"pending input";
-        let result = spool_input_with_sync(&payload[..], |file| {
-            assert_eq!(file.metadata()?.len(), payload.len() as u64);
-            Err(io::Error::other("deferred spool failure"))
-        });
-        let error = result.unwrap_err();
-        assert!(error
-            .message
-            .contains("sync stdin spool: deferred spool failure"));
     }
 
     fn image_for_overwrite() -> (tempfile::NamedTempFile, Filesystem) {
