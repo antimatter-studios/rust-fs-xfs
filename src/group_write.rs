@@ -340,6 +340,7 @@ impl crate::ag_btree::BlockSource for InodeTreeBlocks<'_, '_> {
             owner: crate::rmap::OWN_INOBT,
             offset: 0,
         })?;
+        group.forget_structure(agblock)?;
         group.give_back(FreeExtent {
             startblock: agblock,
             blockcount: 1,
@@ -421,6 +422,9 @@ pub(crate) struct GroupAlloc<'a> {
     /// Whether anything has actually been taken. Nothing taken means
     /// nothing to log, rather than items whose diffs are empty.
     took: bool,
+    /// The blocks that hold the volume's own structures, read when the
+    /// first block is taken in a group with no reverse map to say so.
+    structures: Option<crate::structures::Structures<'a>>,
 }
 
 impl<'a> GroupAlloc<'a> {
@@ -575,6 +579,7 @@ impl<'a> GroupAlloc<'a> {
             agfl,
             agfl_raw,
             took: false,
+            structures: None,
         })
     }
 
@@ -701,6 +706,33 @@ impl<'a> GroupAlloc<'a> {
         self.take_at(start, want, owner, offset)
     }
 
+    /// Where the group has no reverse map, refuse a range that covers one
+    /// of the volume's own structures. With one, the reverse map answers.
+    fn refuse_structures(&mut self, what: &str, range: FreeExtent) -> Result<()> {
+        if self.rmap.is_some() {
+            return Ok(());
+        }
+        self.structures()?.check(what, range)
+    }
+
+    /// The blocks that hold the volume's own structures, read once.
+    fn structures(&mut self) -> Result<&mut crate::structures::Structures<'a>> {
+        if self.structures.is_none() {
+            let (sb, device, agno) = (self.sb, self.device, self.agno);
+            self.structures = Some(crate::structures::Structures::open(sb, device, agno)?);
+        }
+        Ok(self.structures.as_mut().expect("opened above"))
+    }
+
+    /// The inode trees give `agblock` back: it holds a structure no longer,
+    /// and something else of this record may take it.
+    fn forget_structure(&mut self, agblock: u32) -> Result<()> {
+        if self.rmap.is_none() {
+            self.structures()?.forget(agblock);
+        }
+        Ok(())
+    }
+
     /// Take `want` blocks from `start`, which a free run holds, for
     /// `owner` at file offset `offset`.
     fn take_at(&mut self, start: u32, want: u32, owner: i64, offset: u64) -> Result<u32> {
@@ -708,6 +740,7 @@ impl<'a> GroupAlloc<'a> {
             startblock: start,
             blockcount: want,
         };
+        self.refuse_structures("free space lists", taking)?;
         crate::alloc_btree::alloc_extent(&mut self.by_block, taking)?;
 
         // The reverse map, where the filesystem has one. Blocks that
@@ -853,6 +886,7 @@ impl<'a> GroupAlloc<'a> {
                 startblock: run.startblock,
                 blockcount: 1,
             };
+            self.refuse_structures("free space lists", block)?;
             crate::alloc_btree::alloc_extent(&mut self.by_block, block)?;
             self.agfl.put(self.sb, self.agno, block.startblock)?;
             if let Some((records, _)) = self.rmap.as_mut() {
@@ -1322,6 +1356,7 @@ mod tests {
         const AGBLOCKS: u32 = 1000;
         const BNO_ROOT: u32 = 1;
         const CNT_ROOT: u32 = 2;
+        const INO_ROOT: u32 = 3;
         /// The one free run this group has: 500 blocks from block 100.
         const FREE_START: u32 = 100;
         const FREE_LEN: u32 = 500;
@@ -1411,6 +1446,40 @@ mod tests {
                 .copy_from_slice(&crc.to_le_bytes());
             let at = SECTSIZE as usize * 3;
             dev[at..at + agfl_raw.len()].copy_from_slice(&agfl_raw);
+
+            // The inode header and its tree, empty but present for the same
+            // reason: the editor asks them which blocks hold a structure.
+            let mut agi_raw = vec![0u8; SECTSIZE as usize];
+            {
+                use crate::ag::offsets::agi;
+                let mut put = |at: usize, v: u32| {
+                    agi_raw[at..at + 4].copy_from_slice(&v.to_be_bytes());
+                };
+                put(common::MAGIC, crate::ag::XFS_AGI_MAGIC);
+                put(common::VERSIONNUM, 1);
+                put(common::LENGTH, AGBLOCKS);
+                put(agi::ROOT, INO_ROOT);
+                put(agi::LEVEL, 1);
+                agi_raw[agi::UUID..agi::UUID + 16].copy_from_slice(&sb.meta_uuid);
+                let crc = crc32c_with_zeroed_crc(&agi_raw, agi::CRC);
+                agi_raw[agi::CRC..agi::CRC + 4].copy_from_slice(&crc.to_le_bytes());
+            }
+            let at = SECTSIZE as usize * 2;
+            dev[at..at + agi_raw.len()].copy_from_slice(&agi_raw);
+
+            let mut block = vec![0u8; BLOCKSIZE as usize];
+            block[0..4].copy_from_slice(b"IAB3");
+            for sibling in [8, 12] {
+                block[sibling..sibling + 4].copy_from_slice(&u32::MAX.to_be_bytes());
+            }
+            let blkno = crate::alloc_btree::expected_blkno(sb, 0, INO_ROOT);
+            block[16..24].copy_from_slice(&blkno.to_be_bytes());
+            block[32..48].copy_from_slice(&sb.meta_uuid);
+            let crc = crc32c_with_zeroed_crc(&block, crate::ag_btree::offsets::CRC);
+            block[crate::ag_btree::offsets::CRC..crate::ag_btree::offsets::CRC + 4]
+                .copy_from_slice(&crc.to_le_bytes());
+            let at = INO_ROOT as usize * BLOCKSIZE as usize;
+            dev[at..at + block.len()].copy_from_slice(&block);
 
             let free = vec![FreeExtent {
                 startblock: FREE_START,
