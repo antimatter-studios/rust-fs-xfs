@@ -1720,9 +1720,7 @@ fn mkdir_parents(target: &OsString, offset: u64, path: &[u8]) -> Result<Outcome,
         if fs.was_replayed() {
             return Err(super::device::dirty_log(&target.to_string_lossy()));
         }
-        drop(fs);
-        let fs = super::device::mount_rw(target, offset)?;
-        let created = (|| {
+        let create = |fs: &Filesystem| {
             for directory in &missing {
                 let (parent_path, name) = split_path(directory)?;
                 let parent = fs
@@ -1732,7 +1730,14 @@ fn mkdir_parents(target: &OsString, offset: u64, path: &[u8]) -> Result<Outcome,
                     .map_err(|e| state_write_error(directory, e))?;
             }
             Ok::<_, CliError>(())
-        })();
+        };
+        // The whole chain, tried where it changes nothing: each directory is
+        // a change of its own, and a later one can be refused.
+        let trial = preview_of(fs, path)?;
+        create(&trial)?;
+        release_clean(trial, path)?;
+        let fs = super::device::mount_rw(target, offset)?;
+        let created = create(&fs);
         // Even a later allocation or I/O failure must release any earlier
         // creates clean, with both errors reported if release also fails.
         if let Err(error) = created {
