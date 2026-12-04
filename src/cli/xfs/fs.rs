@@ -200,7 +200,10 @@ fn command() -> Cmd {
                      fixed chunks to a staged file beside PATH, the volume is released \
                      clean, and only then is the staged file renamed to PATH, so PATH is \
                      never half written. An existing PATH is refused unless --replace, \
-                     which replaces it in the one rename. A failed import removes the \
+                     which replaces it in the one rename. --replace refuses (exit 3), \
+                     before the image is opened for writing, a file with more than one \
+                     name: renaming over one would leave the others on the old contents. \
+                     A failed import removes the \
                      staged file and leaves PATH as it was. With --recursive every item \
                      is reported as completed, skipped, refused or failed. --preserve=times,links \
                      keeps times, hard links and symbolic links. v5 only; sparse files \
@@ -582,6 +585,26 @@ fn os_bytes(s: &OsString) -> &[u8] {
 #[cfg(not(unix))]
 fn os_bytes(s: &OsString) -> &[u8] {
     s.to_str().map(str::as_bytes).unwrap_or_default()
+}
+
+/// Refuse, with exit 3, to replace a file that has more than one name.
+/// `import --replace` replaces by renaming a new file over one name, so the
+/// file's other names would keep the old contents: names that shared one
+/// file would silently hold two. `how` is the option that asked for the
+/// replacement.
+pub(super) fn refuse_more_than_one_name(
+    how: &str,
+    path: &[u8],
+    nlink: u32,
+) -> Result<(), CliError> {
+    if nlink > 1 {
+        return Err(CliError::refused(format!(
+            "{how}: {} has {nlink} names; replacing one would leave the others on \
+             the old contents; nothing was written",
+            show(path),
+        )));
+    }
+    Ok(())
 }
 
 pub(super) fn show(bytes: &[u8]) -> String {
