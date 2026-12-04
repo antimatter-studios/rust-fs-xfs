@@ -164,7 +164,7 @@ fn the_cluster_buffer_matches_what_the_kernel_recorded() {
             let Ok(at) = fs.inode_offset(*ino) else {
                 continue;
             };
-            let ours = InodeBuffer::containing(at, cluster);
+            let ours = InodeBuffer::containing(&sb, *ino);
             assert_eq!(
                 ours, *buffer,
                 "{name}: inode {ino} at {at:#x} — this driver places its cluster at \

@@ -46,8 +46,8 @@ use crate::fs::Filesystem;
 use crate::group_write::Allocations;
 use crate::inode::{flags2, offsets as at, Format, Inode};
 use crate::log_write::{
-    inode_log_format, inode_log_format_with_fork, log_dinode_from_disk, trans_header, InodeBuffer,
-    Op, XFS_ILOG_CORE, XFS_TRANS_CHECKPOINT, XLOG_COMMIT_TRANS, XLOG_START_TRANS,
+    inode_log_format, inode_log_format_with_fork, log_dinode_from_disk, trans_header, Op,
+    XFS_ILOG_CORE, XFS_TRANS_CHECKPOINT, XLOG_COMMIT_TRANS, XLOG_START_TRANS,
 };
 use crate::rmap::{Rmap, OFF_UNWRITTEN};
 use crate::superblock::incompat;
@@ -318,8 +318,7 @@ impl Filesystem {
         ];
         let mut inode_ops = Vec::new();
         for (ino, core, map) in &logged {
-            let buffer =
-                InodeBuffer::containing(self.inode_offset(*ino)?, self.sb.inode_cluster_bytes());
+            let buffer = self.inode_buffer(*ino)?;
             let dinode = log_dinode_from_disk(core)
                 .map_err(|why| Error::UnsupportedFeature(format!("inode {ino}: {why}")))?;
             if map.logged.is_empty() {

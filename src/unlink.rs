@@ -55,7 +55,7 @@ use crate::format::log_items::inode_log_format::XFS_ILOG_DDATA;
 use crate::fs::Filesystem;
 use crate::inode::{stamp_change, Changed, Format};
 use crate::log_write::{
-    inode_log_format_with_fork, log_dinode_from_disk, trans_header, InodeBuffer, Op, XFS_ILOG_CORE,
+    inode_log_format_with_fork, log_dinode_from_disk, trans_header, Op, XFS_ILOG_CORE,
     XFS_TRANS_CHECKPOINT, XLOG_COMMIT_TRANS, XLOG_START_TRANS,
 };
 
@@ -453,9 +453,8 @@ impl Filesystem {
         let victim_logged = log_dinode_from_disk(&victim_core)
             .map_err(|why| Error::UnsupportedFeature(format!("inode {ino}: {why}")))?;
 
-        let cluster = self.sb.inode_cluster_bytes();
-        let dir_buf = InodeBuffer::containing(self.inode_offset(parent)?, cluster);
-        let victim_buf = InodeBuffer::containing(self.inode_offset(ino)?, cluster);
+        let dir_buf = self.inode_buffer(parent)?;
+        let victim_buf = self.inode_buffer(ino)?;
         let (victim_afork, victim_afields) = parents
             .as_ref()
             .map_or((&[][..], 0), |p| (p.fork.as_slice(), p.fields));
