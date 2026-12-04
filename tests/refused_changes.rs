@@ -484,3 +484,58 @@ fn blocks_that_hold_the_volumes_own_structures_are_not_freed() {
         refused(&disk, what, |fs| fs.truncate_to(f, 4096));
     }
 }
+
+/// The same damaged maps, written through in place: the file's new bytes
+/// would go over the structure, or over another file.
+#[test]
+fn a_file_is_not_written_over_a_structure_or_over_another_file() {
+    let disk = formatted(4096);
+    let fs = disk.mount();
+    let mut targets = structures(&fs);
+    let (f, f_at) = file(&fs, "f", 2);
+    let (g, g_at) = file(&fs, "g", 2);
+    fs.unmount().unwrap();
+    let clean = disk.image();
+    let fs = disk.mount();
+    targets.push(("another file", g_at));
+    for (what, block) in targets {
+        *disk.0.lock().unwrap() = clean.clone();
+        set_extent(&disk, &fs, f, block, 2);
+        if what == "another file" {
+            let record = |owner: u64, at: u64| fs_xfs::rmap::Rmap {
+                startblock: at as u32,
+                blockcount: 2,
+                owner: owner as i64,
+                offset: 0,
+            };
+            set_rmap(&disk, &fs, &[record(f, f_at), record(g, g_at)]);
+        }
+        refused(&disk, what, |fs| {
+            let (inode, raw) = fs.read_inode_raw(f)?;
+            fs.write_at(&inode, &raw, 5000, b"new")
+        });
+        refused(&disk, what, |fs| fs.write(f, 5000, b"new"));
+        refused(&disk, what, |fs| fs.write(f, 5000, &pattern(9000)));
+        refused(&disk, what, |fs| {
+            let (inode, _) = fs.read_inode_raw(f)?;
+            fs.truncate(&inode, 5000, None)
+        });
+        refused(&disk, what, |fs| fs.truncate_to(f, 5000));
+    }
+}
+
+/// A file whose last block the old end cuts through: a write past the end
+/// clears the rest of that block too.
+#[test]
+fn a_write_past_the_end_does_not_clear_a_structure() {
+    let disk = formatted(4096);
+    let fs = disk.mount();
+    let chunk = fs.superblock().rootino >> fs.superblock().inopblog;
+    let (f, _) = file(&fs, "f", 1);
+    fs.truncate_to(f, 100).unwrap();
+    fs.unmount().unwrap();
+    let fs = disk.mount();
+    set_extent(&disk, &fs, f, chunk, 1);
+    refused(&disk, "an append", |fs| fs.write(f, 9000, b"new"));
+    refused(&disk, "a grow", |fs| fs.truncate_to(f, 9000));
+}

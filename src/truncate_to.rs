@@ -119,6 +119,9 @@ impl Filesystem {
             }
             _ => (self.data_extents(&file, &raw)?, Vec::new()),
         };
+        // `data_extents` checks its own; the B+tree branch reads the fork
+        // itself, so it is checked here, as in `truncate_to_zero` (#92).
+        self.check_extents_in_bounds(ino, &extents)?;
         let written_at = |fb: u64| -> Option<u64> {
             extents
                 .iter()
@@ -139,6 +142,9 @@ impl Filesystem {
                 "inode {ino} has reflinked extents, and zeroing the part of its last block \
                  past {edge} in place could change what another file reads"
             )));
+        }
+        if zero_tail.is_some() {
+            self.refuse_in_place(ino, &extents, edge / bs, edge / bs)?;
         }
 
         // What stays, and what goes.
