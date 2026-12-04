@@ -65,6 +65,14 @@ impl BlockDevice for Disk {
 }
 
 impl Disk {
+    fn image(&self) -> Image {
+        self.0.lock().unwrap().clone()
+    }
+    fn get(&self, at: u64, len: usize) -> Vec<u8> {
+        let mut buf = vec![0; len];
+        self.read_at(at, &mut buf).unwrap();
+        buf
+    }
     fn mount(self: &Arc<Self>) -> Filesystem {
         Filesystem::mount_rw(self.clone() as Arc<dyn BlockDevice>).expect("mount_rw")
     }
@@ -91,6 +99,114 @@ fn free(fs: &Filesystem, agno: u32) -> Vec<(u32, u32)> {
         .iter()
         .map(|e| (e.startblock, e.blockcount))
         .collect()
+}
+
+/// Rewrite group `agno`'s free space as `runs`, in both trees, with the
+/// header's totals and every checksum put right: a volume whose only fault
+/// is what its free space says.
+fn set_free(disk: &Disk, fs: &Filesystem, agno: u32, runs: &[(u32, u32)]) {
+    use fs_xfs::ag::offsets::agf;
+    let sb = fs.superblock();
+    let (bs, start) = (
+        u64::from(sb.blocksize),
+        u64::from(agno) * u64::from(sb.agblocks) * u64::from(sb.blocksize),
+    );
+    let head = fs.read_agf(agno).expect("agf");
+    let mut by_length = runs.to_vec();
+    by_length.sort_by_key(|r| (r.1, r.0));
+    for (root, runs) in [(head.roots[0], runs.to_vec()), (head.roots[1], by_length)] {
+        let at = start + u64::from(root) * bs;
+        let mut block = disk.get(at, bs as usize);
+        block[6..8].copy_from_slice(&(runs.len() as u16).to_be_bytes());
+        for (i, (first, len)) in runs.iter().enumerate() {
+            let rec = fs_xfs::ag_btree::V5_HEADER_LEN + 8 * i;
+            block[rec..rec + 4].copy_from_slice(&first.to_be_bytes());
+            block[rec + 4..rec + 8].copy_from_slice(&len.to_be_bytes());
+        }
+        fs_xfs::group_write::restamp_crc(&mut block, fs_xfs::ag_btree::offsets::CRC);
+        disk.write_at(at, &block).unwrap();
+    }
+    let at = start + u64::from(sb.sectsize);
+    let mut sector = disk.get(at, usize::from(sb.sectsize));
+    let total: u32 = runs.iter().map(|r| r.1).sum();
+    let longest = runs.iter().map(|r| r.1).max().unwrap();
+    sector[agf::FREEBLKS..agf::FREEBLKS + 4].copy_from_slice(&total.to_be_bytes());
+    sector[agf::LONGEST..agf::LONGEST + 4].copy_from_slice(&longest.to_be_bytes());
+    fs_xfs::group_write::restamp_crc(&mut sector, fs_xfs::group_write::agf::CRC);
+    disk.write_at(at, &sector).unwrap();
+}
+
+/// Give group 0 a reverse-mapping tree of one block holding `records`.
+fn set_rmap(disk: &Disk, fs: &Filesystem, records: &[fs_xfs::rmap::Rmap]) {
+    use fs_xfs::ag::offsets::agf;
+    use fs_xfs::ag_btree::offsets as bt;
+    let sb = fs.superblock();
+    let bs = u64::from(sb.blocksize);
+    // Its block is the group's last, out of free space.
+    let mut runs = free(fs, 0);
+    let last = runs.last_mut().expect("free space");
+    last.1 -= 1;
+    let root = last.0 + last.1;
+    set_free(disk, fs, 0, &runs);
+    let bno = fs.read_agf(0).unwrap().roots[0];
+    let mut block = disk.get(u64::from(bno) * bs, bs as usize);
+    block[bt::MAGIC..bt::MAGIC + 4].copy_from_slice(&fs_xfs::rmap::shape().magic_v5.to_be_bytes());
+    block[bt::BLKNO..bt::BLKNO + 8].copy_from_slice(&(u64::from(root) * bs / 512).to_be_bytes());
+    let mut block = fs_xfs::rmap::rebuild_leaf(&block, records);
+    fs_xfs::group_write::restamp_crc(&mut block, bt::CRC);
+    disk.write_at(u64::from(root) * bs, &block).unwrap();
+    let sect = u64::from(sb.sectsize);
+    let mut sector = disk.get(sect, sect as usize);
+    for (at, value) in [
+        (agf::ROOTS + 8, root),
+        (agf::LEVELS + 8, 1),
+        (agf::RMAP_BLOCKS, 1),
+    ] {
+        sector[at..at + 4].copy_from_slice(&value.to_be_bytes());
+    }
+    fs_xfs::group_write::restamp_crc(&mut sector, fs_xfs::group_write::agf::CRC);
+    disk.write_at(sect, &sector).unwrap();
+    let mut sb = disk.get(0, sect as usize);
+    let at = fs_xfs::superblock::offsets::FEATURES_RO_COMPAT;
+    let bits = u32::from_be_bytes(sb[at..at + 4].try_into().unwrap())
+        | fs_xfs::superblock::ro_compat::RMAPBT;
+    sb[at..at + 4].copy_from_slice(&bits.to_be_bytes());
+    fs_xfs::group_write::restamp_crc(&mut sb, fs_xfs::superblock::offsets::CRC);
+    disk.write_at(0, &sb).unwrap();
+}
+
+/// Create `name` in the root holding `blocks` blocks, and say where its
+/// first one is.
+fn file(fs: &Filesystem, name: &str, blocks: usize) -> (u64, u64) {
+    let root = fs.superblock().rootino;
+    let (ino, _) = fs.create_file(root, name.as_bytes(), 0o100644).unwrap();
+    let bytes = blocks * fs.superblock().blocksize as usize;
+    fs.write_into_empty_file(ino, &pattern(bytes)).unwrap();
+    let (inode, raw) = fs.read_inode_raw(ino).unwrap();
+    (ino, fs.data_extents(&inode, &raw).unwrap()[0].startblock)
+}
+
+/// `change` is refused, and the image is what it was.
+fn refused<T: std::fmt::Debug>(
+    disk: &Arc<Disk>,
+    what: &str,
+    change: impl FnOnce(&Filesystem) -> fs_xfs::Result<T>,
+) {
+    let before = disk.image();
+    let fs = disk.mount();
+    let result = change(&fs);
+    drop(fs);
+    let after = disk.image();
+    let differ: Vec<u64> = before
+        .keys()
+        .chain(after.keys())
+        .filter(|k| before.get(k) != after.get(k))
+        .copied()
+        .collect();
+    assert!(
+        result.is_err() && differ.is_empty(),
+        "{what}: {result:?}, sectors changed: {differ:?}"
+    );
 }
 
 /// Removing a file whose inode goes back to a full chunk can grow the
@@ -160,4 +276,94 @@ fn a_removal_that_grows_the_free_inode_tree_does_not_call_its_block_free() {
             );
         }
     }
+}
+
+/// The group's free list, refilled from free space before an allocation:
+/// the block it takes is one the reverse map says a file holds.
+#[test]
+fn a_free_list_refill_does_not_take_a_block_the_reverse_map_says_a_file_holds() {
+    use fs_xfs::ag::offsets::agf;
+    let disk = formatted(4096);
+    let fs = disk.mount();
+    let root = fs.superblock().rootino;
+    file(&fs, "pad", free(&fs, 0)[0].1 as usize);
+    let (x_ino, x) = file(&fs, "x", 1);
+    let (c, _) = fs.create_file(root, b"c", 0o100644).unwrap();
+    fs.unmount().unwrap();
+
+    // The file's block is the first free run, and the free list is empty.
+    let fs = disk.mount();
+    let mut runs = free(&fs, 0);
+    assert!(u64::from(runs[0].0) > x, "{runs:?}");
+    runs.insert(0, (x as u32, 1));
+    set_free(&disk, &fs, 0, &runs);
+    let sect = u64::from(fs.superblock().sectsize);
+    let mut sector = disk.get(sect, sect as usize);
+    for (at, value) in [(agf::FLFIRST, 0u32), (agf::FLLAST, 118), (agf::FLCOUNT, 0)] {
+        sector[at..at + 4].copy_from_slice(&value.to_be_bytes());
+    }
+    fs_xfs::group_write::restamp_crc(&mut sector, fs_xfs::group_write::agf::CRC);
+    disk.write_at(sect, &sector).unwrap();
+    let fs = disk.mount();
+    set_rmap(
+        &disk,
+        &fs,
+        &[fs_xfs::rmap::Rmap {
+            startblock: x as u32,
+            blockcount: 1,
+            owner: x_ino as i64,
+            offset: 0,
+        }],
+    );
+    drop(fs);
+    let want = pattern(16 * 4096);
+    refused(&disk, "a fill", |fs| {
+        let result = fs.write_into_empty_file(c, &want);
+        // Refused by the refill, not later by the reverse map's own insert.
+        let said = format!("{result:?}");
+        assert!(said.contains("free space lists"), "{said}");
+        result
+    });
+}
+
+/// The reverse map says who holds each block. A run free space calls free
+/// was checked against the record before it and not the ones after, so a
+/// file's blocks in the middle of it were handed out again.
+#[test]
+fn a_run_the_reverse_map_says_a_file_holds_is_not_handed_out() {
+    let disk = formatted(4096);
+    let fs = disk.mount();
+    // The short run before the inode chunk, out of the way.
+    file(&fs, "pad", free(&fs, 0)[0].1 as usize);
+    let (_, a) = file(&fs, "a", 4);
+    let (b_ino, b) = file(&fs, "b", 10);
+    assert_eq!(b, a + 4);
+    fs.unlink_file(fs.superblock().rootino, b"a").unwrap();
+    fs.unmount().unwrap();
+
+    let fs = disk.mount();
+    let mut runs = free(&fs, 0);
+    let i = runs.iter().position(|r| u64::from(r.0) == a).unwrap();
+    runs[i].1 = runs[i + 1].0 + runs[i + 1].1 - runs[i].0;
+    runs.remove(i + 1);
+    set_free(&disk, &fs, 0, &runs);
+    let fs = disk.mount();
+    set_rmap(
+        &disk,
+        &fs,
+        &[fs_xfs::rmap::Rmap {
+            startblock: b as u32,
+            blockcount: 10,
+            owner: b_ino as i64,
+            offset: 0,
+        }],
+    );
+    let root = fs.superblock().rootino;
+    drop(fs);
+    let fs = disk.mount();
+    let (c, _) = fs.create_file(root, b"c", 0o100644).unwrap();
+    fs.unmount().unwrap();
+    let want = pattern(16 * 4096);
+    refused(&disk, "a fill", |fs| fs.write_into_empty_file(c, &want));
+    refused(&disk, "a write", |fs| fs.write(c, 0, &want));
 }

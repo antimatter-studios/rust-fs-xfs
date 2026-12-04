@@ -715,6 +715,7 @@ impl<'a> GroupAlloc<'a> {
         // a tree that does not say so describes a filesystem where they
         // belong to nobody.
         if let Some((records, _)) = self.rmap.as_mut() {
+            crate::rmap::check_unowned(records, taking.startblock, taking.blockcount)?;
             crate::rmap::insert(
                 records,
                 crate::rmap::Rmap {
@@ -855,6 +856,7 @@ impl<'a> GroupAlloc<'a> {
             crate::alloc_btree::alloc_extent(&mut self.by_block, block)?;
             self.agfl.put(self.sb, self.agno, block.startblock)?;
             if let Some((records, _)) = self.rmap.as_mut() {
+                crate::rmap::check_unowned(records, block.startblock, 1)?;
                 crate::rmap::insert(
                     records,
                     crate::rmap::Rmap {
