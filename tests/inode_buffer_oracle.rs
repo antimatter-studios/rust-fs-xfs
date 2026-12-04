@@ -30,7 +30,7 @@ use fs_xfs::Filesystem;
 use std::path::Path;
 use std::sync::Arc;
 
-mod common;
+use crate::common;
 use common::fixtures_matching;
 
 /// `XFS_LI_INODE`, little-endian, at the start of the item.

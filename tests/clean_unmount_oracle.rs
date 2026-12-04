@@ -9,7 +9,7 @@
 //! volume, the driver writes files and a directory into it and unmounts,
 //! and the tools read it as it lies.
 
-mod common;
+use crate::common;
 
 use common::{guest_quote, kernel_run, oracle, repair, scratch};
 use fs_core::{BlockDevice, FileDevice};
@@ -62,16 +62,23 @@ fn an_unmounted_volume_needs_no_replay_to_be_graded_or_mounted() {
 
     let mounted = kernel_run(&format!(
         r#"
-        dmesg -C
+        {probe}
         m=$(mktemp -d)
-        mount -o loop {image} "$m" && echo MOUNT_OK
+        loop=$(losetup --find --show {image})
+        trap 'umount "$m" 2>/dev/null || true; losetup -d "$loop"' EXIT
+        mark_recovery_probe
+        mount "$loop" "$m" && echo MOUNT_OK
         echo "SIZE $(stat -c %s "$m/d/f29")"
         echo "COUNT $(ls -1 "$m/d" | wc -l)"
         umount "$m" || echo UMOUNT_FAILED
+        recovery=$(recovery_messages "$loop")
+        printf '%s\n' "${{recovery:-NO_RECOVERY}}"
+        losetup -d "$loop"
+        trap - EXIT
         rmdir "$m"
-        dmesg | grep -i "recovery" || echo NO_RECOVERY
         echo DONE
-        "#
+        "#,
+        probe = common::XFS_RECOVERY_PROBE,
     ));
     assert!(
         mounted.contains("MOUNT_OK"),

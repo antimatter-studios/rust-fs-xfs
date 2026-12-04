@@ -25,7 +25,7 @@
 //! judges that each damage is corruption, and the driver has to refuse the
 //! operation that consumes the record before it asks the device to write.
 
-mod common;
+use crate::common;
 
 use common::{oracle, repair, scratch};
 use fs_core::{BlockDevice, BlockRead, FileDevice};

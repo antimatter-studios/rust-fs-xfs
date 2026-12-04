@@ -30,7 +30,7 @@ use fs_xfs::Filesystem;
 use std::path::Path;
 use std::sync::Arc;
 
-mod common;
+use crate::common;
 use common::{fixture, kernel_run, repair, scratch, times};
 
 /// Where this suite's scratch volumes live: under
@@ -100,7 +100,6 @@ fn the_kernel_carries_out_a_rename_this_driver_logged() {
         r#"
         img=$(mktemp -u /tmp/oracle-XXXXXX.img)
         cp {source} "$img"
-        dmesg -C >/dev/null 2>&1
         m=$(mktemp -d)
         if mount -o loop,nouuid "$img" "$m"; then
             echo "NAMES $(ls "$m/sf" | sort | tr '\n' ' ')"

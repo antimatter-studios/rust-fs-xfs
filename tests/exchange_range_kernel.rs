@@ -15,7 +15,7 @@
 //! which replays the record, and reads both files, and `xfs_repair -n`
 //! walks the result.
 
-mod common;
+use crate::common;
 
 use common::{guest_quote, kernel_run, repair, scratch};
 use fs_core::{BlockDevice, FileDevice};

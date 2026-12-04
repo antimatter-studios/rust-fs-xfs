@@ -21,7 +21,7 @@
 //! and writes into it, which takes blocks from group 0, and the write has
 //! to be refused before it asks the device for anything.
 
-mod common;
+use crate::common;
 
 use common::{oracle, repair, scratch};
 use fs_core::{BlockDevice, BlockRead, FileDevice};

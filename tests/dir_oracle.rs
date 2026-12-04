@@ -50,7 +50,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-mod common;
+use crate::common;
 
 /// Every `.img` in `.vm-share`, paired with its `.rootdump` when one
 /// exists.

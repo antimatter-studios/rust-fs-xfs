@@ -22,8 +22,8 @@
 //! `xfs_repair -n` must find each one, or the case is not damage and the
 //! test says so; then `fsck.xfs` must exit 4 and report the code.
 
-mod cli_support;
-mod common;
+use crate::cli_support;
+use crate::common;
 
 use cli_support::*;
 use common::{kernel_run, oracle, scratch};

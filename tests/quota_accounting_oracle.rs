@@ -6,7 +6,7 @@ use sha2::{Digest, Sha256};
 use std::io::Read;
 use std::sync::Arc;
 
-mod common;
+use crate::common;
 use common::{kernel_run, repair, scratch, share};
 
 const SUITE: &str = "quota_accounting_oracle";

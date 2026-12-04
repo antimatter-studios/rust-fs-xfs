@@ -35,7 +35,7 @@ use fs_core::FileDevice;
 use fs_xfs::Filesystem;
 use std::sync::Arc;
 
-mod common;
+use crate::common;
 use common::{kernel_run, scratch, share, times};
 
 /// Where this suite's scratch volumes live: under
@@ -145,7 +145,6 @@ fn create_and_replay(case: &str, names: &[&str]) {
         r#"
         img=$(mktemp -u /tmp/oracle-XXXXXX.img)
         cp {image} "$img"
-        dmesg -C >/dev/null 2>&1
         m=$(mktemp -d)
         if mount -o loop,nouuid "$img" "$m"; then
             # Before anything below writes into it (#279).
@@ -521,7 +520,6 @@ fn the_kernel_uses_a_directory_this_driver_made() {
         r#"
         img=$(mktemp -u /tmp/oracle-XXXXXX.img)
         cp {image} "$img"
-        dmesg -C >/dev/null 2>&1
         m=$(mktemp -d)
         if mount -o loop,nouuid "$img" "$m"; then
             # Before anything below writes into it (#279).
@@ -768,7 +766,6 @@ fn the_kernel_uses_a_directory_this_driver_converted() {
         r#"
         img=$(mktemp -u /tmp/oracle-XXXXXX.img)
         cp {image} "$img"
-        dmesg -C >/dev/null 2>&1
         m=$(mktemp -d)
         if mount -o loop,nouuid "$img" "$m"; then
             echo "COUNT $(ls -A "$m/d" | wc -l)"

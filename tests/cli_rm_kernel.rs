@@ -15,8 +15,8 @@
 //! names, try each one on the kernel's mount, and `fs.xfs` must refuse
 //! the same paths for the same reason, leaving the image byte-identical.
 
-mod cli_support;
-mod common;
+use crate::cli_support;
+use crate::common;
 
 use cli_support::*;
 use common::image::Snapshot;

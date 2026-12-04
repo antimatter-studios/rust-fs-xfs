@@ -12,8 +12,8 @@
 //! - a copy naming another filesystem, and two damaged copies: the repair
 //!   is refused (exit 4) and the volume is byte for byte what it was.
 
-mod cli_support;
-mod common;
+use crate::cli_support;
+use crate::common;
 
 use cli_support::*;
 use common::image::{first_difference_outside, Snapshot};

@@ -13,7 +13,7 @@
 //! shape the reference tool would not build is a fixture this test never
 //! got, not a reason to report ok.
 
-mod common;
+use crate::common;
 
 use common::oracle;
 use fs_core::FileDevice;

@@ -9,8 +9,8 @@
 //! store is null": v4 has no creation time. v5 is checked with both the
 //! legacy timestamp encoding and bigtime, including a date beyond 2038.
 
-mod cli_support;
-mod common;
+use crate::cli_support;
+use crate::common;
 
 use cli_support::*;
 use common::{guest_quote, kernel_run, oracle, scratch};

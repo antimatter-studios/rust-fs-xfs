@@ -13,8 +13,8 @@
 //! inodes are not compared: they carry the time of the format. The kernel
 //! and `xfs_repair` grade those in `cli_mkfs_kernel`.
 
-mod cli_support;
-mod common;
+use crate::cli_support;
+use crate::common;
 
 use cli_support::*;
 use common::{fixture, scratch};

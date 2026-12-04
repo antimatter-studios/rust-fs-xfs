@@ -21,7 +21,7 @@ use fs_xfs::log::{BBSIZE, XLOG_HEADER_MAGIC};
 use fs_xfs::log_write::{log_dinode_from_disk, LOG_DINODE_SIZE, XFS_LI_INODE};
 use fs_xfs::superblock::Superblock;
 
-mod common;
+use crate::common;
 
 /// Every logged inode core we can find must be reproducible from the
 /// inode on disk.

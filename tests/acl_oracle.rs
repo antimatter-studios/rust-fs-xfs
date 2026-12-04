@@ -28,7 +28,7 @@
 //! This driver does not write attributes, so the other direction, an ACL
 //! this crate writes and the kernel honours, has nothing to test yet.
 
-mod common;
+use crate::common;
 
 use common::{kernel_run, repair, scratch, share};
 

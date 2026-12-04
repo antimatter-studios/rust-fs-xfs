@@ -25,8 +25,8 @@
 //! — a parser compared against no image at all passes just as quietly as
 //! one compared against every image.
 
-mod common;
-mod quota_support;
+use crate::common;
+use crate::quota_support;
 
 use fs_xfs::superblock::Superblock;
 use std::collections::HashMap;

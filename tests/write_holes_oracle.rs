@@ -20,7 +20,7 @@
 //! result, which replays the record, and every file must hash to a model
 //! of what it should hold; `xfs_repair -n` must call the volume clean.
 
-mod common;
+use crate::common;
 
 use common::{kernel_run, repair, scratch};
 use fs_core::{BlockDevice, FileDevice};

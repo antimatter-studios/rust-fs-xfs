@@ -7,7 +7,7 @@
 //! is also held to each data fixture's manifest: every file Linux listed
 //! is listed, with the size Linux gave and the SHA-256 Linux computed.
 
-mod common;
+use crate::common;
 
 use common::{fixture, fixtures_matching};
 use fs_core::layers::conformance::salvage::{self as salvage_set, Damaged, Driver, Evidence};

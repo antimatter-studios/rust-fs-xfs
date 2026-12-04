@@ -24,7 +24,7 @@
 //! - the bytes that were written, which are known without reading anything
 //!   back: 0xAB in every written block, zeros in every hole.
 
-mod common;
+use crate::common;
 
 use common::{kernel_run, scratch, share};
 

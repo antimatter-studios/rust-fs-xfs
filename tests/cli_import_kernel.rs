@@ -25,10 +25,9 @@
 //! reason `cli_write_kernel.rs` gives: a loop mount of a file on the
 //! shared folder mixes the guest's page cache with the host's view of it.
 
-mod cli_support;
-mod common;
-#[path = "common/kill_window.rs"]
-mod kill_window;
+use crate::cli_support;
+use crate::common;
+use crate::common::kill_window;
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;

@@ -21,7 +21,7 @@
 //! The first is the reason for the second. A damage the checker called
 //! clean would be a refusal of a sound volume, not a guard.
 
-mod common;
+use crate::common;
 
 use common::{oracle, repair, scratch};
 use fs_core::{BlockDevice, BlockRead, FileDevice};

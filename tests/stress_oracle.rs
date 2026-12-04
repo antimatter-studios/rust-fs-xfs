@@ -37,7 +37,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
-mod common;
+use crate::common;
 use common::fixture;
 
 /// One entry as either side describes it.

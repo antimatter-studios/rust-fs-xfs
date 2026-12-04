@@ -129,4 +129,4 @@ jobs:
       # file lands in a later allocation group and a hand-written one
       # does not.
       - name: Reproduce every logged inode core from the corpus
-        run: ./scripts/ci-test.sh --test log_dinode_oracle
+        run: './scripts/ci-test.sh --test main -- suite::log_dinode_oracle::'

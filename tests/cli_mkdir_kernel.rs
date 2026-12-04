@@ -1,7 +1,7 @@
 //! mkdir --parents leaves the same directory tree as Linux's mkdir -p on
 //! a twin. xfs_repair grades our image before any kernel can replay it.
-mod cli_support;
-mod common;
+use crate::cli_support;
+use crate::common;
 
 use cli_support::*;
 use common::{fixture, guest_quote, kernel_run, repair, scratch};

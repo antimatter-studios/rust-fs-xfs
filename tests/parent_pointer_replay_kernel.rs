@@ -45,7 +45,7 @@
 //! same record gives back. After the replay `getfattr` has to read the
 //! value back unchanged.
 
-mod common;
+use crate::common;
 
 use common::{guest_quote, kernel_run, repair, scratch, PARENT_XFSPROGS_BIN};
 use fs_core::{BlockDevice, FileDevice};
@@ -330,10 +330,14 @@ fn parent_pointers_the_driver_journals_are_replayed_by_the_kernel() {
         r#"
         img=$(mktemp -u /tmp/parent-XXXXXX.img)
         cp --sparse=always {image} "$img"
-        dmesg -C >/dev/null 2>&1
+        {probe}
         m=$(mktemp -d)
-        if mount -o loop,nouuid "$img" "$m"; then
-            if dmesg | grep -q "Starting recovery"; then
+        loop=$(losetup --find --show "$img")
+        trap 'umount "$m" 2>/dev/null || true; losetup -d "$loop"' EXIT
+        mark_recovery_probe
+        if mount -o nouuid "$loop" "$m"; then
+            recovery=$(recovery_messages "$loop")
+            if grep -Fq "Starting recovery" <<< "$recovery"; then
                 echo RECOVERED
             else
                 echo NO_RECOVERY
@@ -372,6 +376,8 @@ fn parent_pointers_the_driver_journals_are_replayed_by_the_kernel() {
             echo MOUNT_FAILED
             dmesg | tail -8
         fi
+        losetup -d "$loop"
+        trap - EXIT
         rmdir "$m"
         {repair}
         # The replayed volume, back where the driver can read it.
@@ -379,6 +385,7 @@ fn parent_pointers_the_driver_journals_are_replayed_by_the_kernel() {
         rm -f "$img"
         echo DONE
         "#,
+        probe = common::XFS_RECOVERY_PROBE,
         repair = repair::script("\"$img\""),
     ));
     assert!(

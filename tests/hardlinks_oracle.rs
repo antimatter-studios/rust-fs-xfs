@@ -13,7 +13,7 @@
 //! volume clean, which is the check that `gone`'s inode and blocks went
 //! back and nothing was left half-owned.
 
-mod common;
+use crate::common;
 
 use common::{kernel_run, repair, scratch};
 use fs_core::{BlockDevice, FileDevice};
