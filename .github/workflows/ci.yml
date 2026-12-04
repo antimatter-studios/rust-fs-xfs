@@ -504,6 +504,10 @@ jobs:
     needs: [changes, fixtures, test-gate]
     runs-on: ${{ needs.test-gate.outputs.runner }}
     timeout-minutes: 150
+    env:
+      # Keep Cargo's reusable build artifacts and omit the state for
+      # incremental recompiles of edited crates.
+      CARGO_INCREMENTAL: "0"
     steps:
       - uses: actions/checkout@v4
       # The job's own cgroup is what it held: sampled from here, after

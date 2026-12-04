@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # cli-install.sh                   build the command-line tools and stage them
+# cli-install.sh --from-test-opt   stage the binary already built by the test tiers
 # cli-install.sh --print-bin-dir   print where they are staged, and exit
 #
-# Builds the multi-call binary in release mode (`--features cli`, which the
-# target requires) and stages it in tmp/cli/bin under every name it answers
+# By default this builds the multi-call binary in release mode with
+# `--features cli`. It stages the binary in tmp/cli/bin under every name it answers
 # to: `rust-fs-xfs`, the real file, and each dotted name as a relative
 # symlink to it -- the layout an install has. The dotted names come from the
 # binary itself (`rust-fs-xfs generate names`), so this script names none.
@@ -20,15 +21,27 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 PREFIX="${CLI_INSTALL_DIR:-$REPO/tmp/cli}"
 BIN="$PREFIX/bin"
 
-if [ "${1:-}" = "--print-bin-dir" ]; then
-    printf '%s\n' "$BIN"
-    exit 0
-fi
-
 cd "$REPO"
-cargo build --locked --release --features cli --bin rust-fs-xfs --quiet
-built="${CARGO_TARGET_DIR:-$REPO/target}/release/rust-fs-xfs"
-[ -x "$built" ] || { echo "cli-install: cargo built no $built" >&2; exit 1; }
+case "${1:-}" in
+    --print-bin-dir)
+        printf '%s\n' "$BIN"
+        exit 0
+        ;;
+    --from-test-opt)
+        profile=test-opt
+        ;;
+    "")
+        profile=release
+        cargo build --locked --release --features cli --bin rust-fs-xfs --quiet
+        ;;
+    *)
+        echo "usage: cli-install.sh [--from-test-opt | --print-bin-dir]" >&2
+        exit 2
+        ;;
+esac
+target="$(scripts/cargo-target-dir.sh)"
+built="$target/$profile/rust-fs-xfs"
+[ -x "$built" ] || { echo "cli-install: no executable at $built" >&2; exit 1; }
 
 SHARE="$PREFIX/share"
 rm -rf "$BIN" "$SHARE"
@@ -43,6 +56,6 @@ done
 "$BIN/rust-fs-xfs" generate man "$SHARE" >/dev/null
 "$BIN/rust-fs-xfs" generate completions "$SHARE" >/dev/null
 
-echo "cli:install: staged rust-fs-xfs and $(echo $names | tr ' ' ',') in $BIN"
+echo "cli:install: staged rust-fs-xfs and $(printf '%s' "$names" | tr '\n' ',') in $BIN"
 echo "cli:install: to test or use them, put that directory first on PATH:"
 echo "  export PATH=\"$BIN:\$PATH\""

@@ -819,11 +819,9 @@ tasks:
       - 'scripts/io-mark.sh "the rest, release"'
       - task: test:scripts
       - 'scripts/io-mark.sh test:scripts'
-      # The command-line tools, built and staged the way an install lays
-      # them out, then tested as installed: found on PATH, doctor first.
-      # A separate invocation because test:cli reads PATH, and the staged
-      # directory has to be first on it.
-      - task: cli:install
+      # Stage the binary just built by the test-opt tiers. The dedicated CLI
+      # job tests the release build with the same installed layout and checks.
+      - scripts/cli-install.sh --from-test-opt
       - 'PATH="$(scripts/cli-install.sh --print-bin-dir):$PATH" "{{.CHORE_EXE}}" test:cli'
       - 'scripts/io-mark.sh "cli:install and test:cli"'
       # THE LAST LINE: one number across the tiers, and where the detail is.
