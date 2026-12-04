@@ -15,6 +15,9 @@
 //! extents, which only the kernel makes, and the kernel's own reading of
 //! every case are `tests/write_holes_oracle.rs`.
 
+#[path = "common/sparse.rs"]
+mod sparse;
+
 use fs_core::{BlockDevice, BlockRead};
 use fs_xfs::alloc_btree::{walk_from_agf, Order};
 use fs_xfs::{Error, Filesystem};
@@ -65,12 +68,7 @@ impl Sparse {
 impl BlockDevice for Sparse {
     fn write_at(&self, offset: u64, buf: &[u8]) -> fs_core::Result<()> {
         let mut sectors = self.0.lock().unwrap();
-        for (i, &byte) in buf.iter().enumerate() {
-            let at = offset + i as u64;
-            sectors
-                .entry(at / SECTOR)
-                .or_insert_with(|| vec![STALE; SECTOR as usize])[(at % SECTOR) as usize] = byte;
-        }
+        sparse::write(&mut sectors, SECTOR as usize, STALE, offset, buf);
         Ok(())
     }
     fn is_writable(&self) -> bool {
