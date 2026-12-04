@@ -149,6 +149,31 @@ impl Filesystem {
         self.write_into_empty_file_from(ino, data.len() as u64, data)
     }
 
+    /// Whether [`Filesystem::write_into_empty_file_from`] would be refused
+    /// for `size` bytes. Nothing is written: the fill is planned whole, its
+    /// record included, and stops where it would first read its source.
+    ///
+    /// # Errors
+    ///
+    /// The refusal the fill would give.
+    pub fn check_write_into_empty_file(&self, ino: u64, size: u64) -> Result<()> {
+        struct Unread<'a>(&'a std::cell::Cell<bool>);
+        impl std::io::Read for Unread<'_> {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                self.0.set(true);
+                Err(std::io::Error::other("the source of a trial is not read"))
+            }
+        }
+        let reached = std::cell::Cell::new(false);
+        match self.write_into_empty_file_from(ino, size, Unread(&reached)) {
+            Err(_) if reached.get() => Ok(()),
+            Err(refused) => Err(refused),
+            Ok(_) => Err(Error::Internal(format!(
+                "a trial fill of {size} bytes read nothing"
+            ))),
+        }
+    }
+
     /// Fill an empty file with exactly `size` bytes from a reader, using
     /// bounded payload memory. The inode and allocation changes are logged
     /// only after the data is written and flushed. A source read error leaves
