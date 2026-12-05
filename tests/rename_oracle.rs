@@ -99,7 +99,7 @@ fn the_kernel_carries_out_a_rename_this_driver_logged() {
     let script = format!(
         r#"
         img=$(mktemp -u /tmp/oracle-XXXXXX.img)
-        cp {source} "$img"
+        cp --reflink=auto --sparse=always -- {source} "$img"
         dmesg -C >/dev/null 2>&1
         m=$(mktemp -d)
         if mount -o loop,nouuid "$img" "$m"; then

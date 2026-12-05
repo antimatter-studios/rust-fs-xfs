@@ -5,7 +5,7 @@ source "$(dirname "$0")/lib.sh"
 need_fixture xfscli-v5.img xfscli-v4.img
 img="$SANDBOX/xattr.img"
 copy_image "$SHARE/xfscli-v5.img" "$img"
-cp "$img" "$SANDBOX/before.img"
+copy_image "$img" "$SANDBOX/before.img"
 
 for volume in "$img" "$SHARE/xfscli-v4.img"; do
     fs.xfs "$volume" xattr /small.txt >"$SANDBOX/list" 2>"$SANDBOX/err"

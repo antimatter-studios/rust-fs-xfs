@@ -123,7 +123,7 @@ fn symlinks_on(blocksize: u32) {
     let script = format!(
         r#"
         img=$(mktemp -u /tmp/oracle-XXXXXX.img)
-        cp {image} "$img"
+        cp --reflink=auto --sparse=always -- {image} "$img"
         m=$(mktemp -d)
         # Each case its own file for what readlink returned: the cases run
         # side by side in one guest, and a shared /tmp/got let one case's

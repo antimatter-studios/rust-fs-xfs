@@ -389,13 +389,25 @@ fn exercise(img: &Path, combo: &str, op: &str) -> Outcome {
 
     // The kernel replays what was logged, then the checker judges. Both
     // are the reference implementation; neither is this repository.
-    let image = scratch::guest_path(img);
+    drop(dev);
+    let local = scratch::is_guest_replay_image(img);
+    let prepare = if local {
+        format!("img={}", common::guest_quote(img.to_str().unwrap()))
+    } else {
+        let image = common::guest_quote(&scratch::guest_path(img));
+        format!(
+            r#"img=$(mktemp /tmp/feat-XXXXXX.img) || exit 1
+            staged_image=$img
+            cp --reflink=auto --sparse=always -- {image} "$img" || exit 1"#
+        )
+    };
+    let cleanup = scratch::REPLAY_CLEANUP;
     let script = format!(
         r#"
-        img=$(mktemp -u /tmp/feat-XXXXXX.img)
         export PATH=/usr/local/xfsprogs-parent/sbin:$PATH
         [ "$(xfs_repair -V 2>&1)" = "xfs_repair version 6.13.0" ] || exit 1
-        cp {image} "$img"
+        {cleanup}
+        {prepare}
         m=$(mktemp -d)
 
         # MOUNT, CHECK, AND RETRY IF THE LOG DID NOT GO IN.
@@ -426,13 +438,11 @@ fn exercise(img: &Path, combo: &str, op: &str) -> Outcome {
                 *) break ;;
             esac
         done
-        rmdir "$m" 2>/dev/null
         [ "$mounted" -gt 0 ] || {{ echo "MOUNT_FAILED"; dmesg | tail -8; }}
         echo "REPAIR_BEGIN"
         echo "$out"
         echo "REPAIR_RC=$rc"
         echo "REPAIR_END"
-        rm -f "$img"
         echo DONE
         "#
     );
@@ -462,15 +472,20 @@ fn every_feature_combination_is_written_correctly_or_refused() {
         // a row whose image is not there is that build having gone wrong
         // -- and a row left out is a combination nobody checked, which
         // is the whole thing this matrix exists to prevent.
-        let source = fixture(&format!("xfsfeat-{combo}.img"));
+        let fixture = fixture(&format!("xfsfeat-{combo}.img"));
+        let seed = scratch::guest_replay_root()
+            .map(|_| scratch::Volume::replay_copy(SUITE, &fixture, &format!("{combo}-seed.img")));
+        let source = seed
+            .as_ref()
+            .map_or(fixture.as_path(), scratch::Volume::path);
 
         for op in &ops {
             // A fresh copy per operation: the previous one may have
             // left a record in the log, and the next must start from
             // the filesystem as mkfs made it.
-            let scratch = scratch::Volume::copy_of(
+            let scratch = scratch::Volume::replay_copy(
                 SUITE,
-                &source,
+                source,
                 &format!("xfsfeat-{combo}-{op}-scratch.img"),
             );
             checked += 1;

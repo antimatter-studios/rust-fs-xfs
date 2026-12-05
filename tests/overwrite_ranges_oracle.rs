@@ -110,7 +110,7 @@ fn overwrites_read_back_and_leave_the_map_alone() {
     let out = kernel_run(&format!(
         r#"
         img=$(mktemp -u /tmp/oracle-XXXXXX.img)
-        cp {image} "$img"
+        cp --reflink=auto --sparse=always -- {image} "$img"
         m=$(mktemp -d)
         if mount -o loop,nouuid "$img" "$m"; then
             echo "MAP $(xfs_bmap "$m/f" | tail -n +2 | tr -s ' ' | tr '\n' ';')"

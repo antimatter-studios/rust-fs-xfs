@@ -21,7 +21,7 @@
 //!   replayable and unmountable, with no partial file and clean
 //!   allocation counters; and the same holds for `fs.xfs write` (#581).
 //!
-//! EVERY GUEST STEP WORKS ON A COPY ON THE GUEST'S OWN DISK, for the
+//! Replay works on a private copy on the guest's own disk, for the
 //! reason `cli_write_kernel.rs` gives: a loop mount of a file on the
 //! shared folder mixes the guest's page cache with the host's view of it.
 
@@ -47,6 +47,34 @@ struct Graded {
     root: Vec<String>,
 }
 
+/// Keep the replay separate from the victim so a failure can capture the
+/// original dirty log. The guest suite can clone on the victim's disk.
+fn replay_workspace(image: &str) -> String {
+    let image_arg = guest_quote(image);
+    let (settle, workspace) = if scratch::is_guest_replay_image(Path::new(image)) {
+        let parent = Path::new(image).parent().unwrap().to_str().unwrap();
+        (
+            format!("sync -d -- {image_arg} || exit 1"),
+            format!("mktemp -d -- {}/grade-XXXXXX", guest_quote(parent)),
+        )
+    } else {
+        (
+            "sync; echo 3 > /proc/sys/vm/drop_caches".to_string(),
+            "mktemp -d".to_string(),
+        )
+    };
+    format!(
+        r#"
+        {settle}
+        work=$({workspace}) || exit 1
+        trap 'if mountpoint -q "$work/m"; then umount "$work/m" || exit 1; fi; rm -rf "$work"' EXIT
+        cp --reflink=always -- {image_arg} "$work/image" 2>/dev/null ||
+            cp --reflink=never --sparse=always -- {image_arg} "$work/image" || exit 1
+        mkdir "$work/m" || exit 1
+        "#
+    )
+}
+
 fn grade(image: &str, files: &[&str]) -> Graded {
     let sums: String = files
         .iter()
@@ -56,11 +84,7 @@ fn grade(image: &str, files: &[&str]) -> Graded {
         .collect();
     let out = kernel_run(&format!(
         r#"
-        sync; echo 3 > /proc/sys/vm/drop_caches
-        work=$(mktemp -d)
-        trap 'mountpoint -q "$work/m" && umount "$work/m"; rm -rf "$work"' EXIT
-        cp --sparse=always {image} "$work/image"
-        mkdir "$work/m"
+        {workspace}
         if mount -o loop,nouuid "$work/image" "$work/m"; then
             echo MOUNT_OK
             {sums}
@@ -72,7 +96,7 @@ fn grade(image: &str, files: &[&str]) -> Graded {
         {repair}
         echo DONE
         "#,
-        image = guest_quote(image),
+        workspace = replay_workspace(image),
         repair = repair::script("\"$work/image\""),
     ));
     assert!(
@@ -118,28 +142,7 @@ impl Graded {
 }
 
 fn copy(base: &Path, tag: &str) -> scratch::Volume {
-    scratch::Volume::copy_of(SUITE, base, &format!("{}-{tag}.img", std::process::id()))
-}
-
-fn copy_for_kill_loop(base: &Path, tag: &str) -> scratch::Volume {
-    #[cfg(target_os = "linux")]
-    {
-        let name = format!("{}-{tag}.img", std::process::id());
-        // Each attempt still has its own writable image. On filesystems
-        // with reflinks, the copies share the fixture's untouched extents.
-        let volume = scratch::Volume::empty(SUITE, &name, 0);
-        let cloned = std::process::Command::new("cp")
-            .args(["--reflink=always", "--"])
-            .arg(base)
-            .arg(volume.path())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|status| status.success());
-        if cloned {
-            return volume;
-        }
-    }
-    copy(base, tag)
+    scratch::Volume::replay_copy(SUITE, base, &format!("{}-{tag}.img", std::process::id()))
 }
 
 fn source(name: &str, bytes: &[u8]) -> PathBuf {
@@ -392,7 +395,7 @@ fn start_candidate(
 fn uninterrupted(base: &Path, tag: &str, args: &[&str], input: Input<'_>) -> Duration {
     (0..3)
         .map(|run| {
-            let volume = copy_for_kill_loop(base, &format!("{tag}-timed-{run}"));
+            let volume = copy(base, &format!("{tag}-timed-{run}"));
             let (child, started) = start_candidate(volume.path(), args, input);
             let out = child.wait_with_output().expect("wait for fs.xfs");
             assert!(out.status.success(), "{tag} timing run: {}", stderr(&out));
@@ -438,7 +441,7 @@ fn kill_loop(
     let mut seed = u64::from(std::process::id()) ^ 0x581;
     let mut killed = 0;
     for attempt in 0..attempts {
-        let victim = copy_for_kill_loop(base, &format!("{tag}-{attempt}"));
+        let victim = copy(base, &format!("{tag}-{attempt}"));
         let (mut child, started) = start_candidate(victim.path(), args, input);
         seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
         std::thread::sleep(window.delay(seed));
@@ -507,7 +510,7 @@ fn kill_after_third_gather(base: &Path, data: &[u8], old_sum: &str, attempts: us
     let tag = "full-import-gather";
     let new_sum = sha256_hex(data);
     for attempt in 0..attempts {
-        let victim = copy_for_kill_loop(base, &format!("{tag}-{attempt}"));
+        let victim = copy(base, &format!("{tag}-{attempt}"));
         let mut child = tool("fs.xfs")
             .arg(victim.path())
             .args(["import", "--replace", "--verify", "-", "/victim.bin"])
@@ -607,7 +610,11 @@ fn arbitrary_kills_during_import_leave_a_replayable_volume() {
 fn arbitrary_kills_during_write_leave_a_replayable_volume() {
     const ATTEMPTS: usize = 100;
     const FULL_ATTEMPTS: usize = 6;
-    let base = fixture("xfscli-v5.img");
+    let fixture = fixture("xfscli-v5.img");
+    let local_base = scratch::guest_replay_root().map(|_| copy(&fixture, "arbitrary-write-base"));
+    let base = local_base
+        .as_ref()
+        .map_or(fixture, |image| image.path().to_path_buf());
     // The CLI reads all of stdin before writing the file in one operation.
     // 16 MiB still exercises that same data write and journal checkpoint.
     let data_path = source("arbitrary-write", &pattern(16 << 20, 43));
@@ -673,11 +680,7 @@ fn import_preserving_links_and_times_is_what_the_kernel_reads() {
 
     let out = kernel_run(&format!(
         r#"
-        sync; echo 3 > /proc/sys/vm/drop_caches
-        work=$(mktemp -d)
-        trap 'mountpoint -q "$work/m" && umount "$work/m"; rm -rf "$work"' EXIT
-        cp --sparse=always {image} "$work/image"
-        mkdir "$work/m"
+        {workspace}
         mount -o loop,nouuid "$work/image" "$work/m" && echo MOUNT_OK
         for f in t/f1 t/d/f2 t/f3; do echo "LINKS $(stat -c '%h' "$work/m/$f") $(stat -c '%i' "$work/m/$f")"; done
         echo "REL $(readlink "$work/m/t/rel")"
@@ -687,7 +690,7 @@ fn import_preserving_links_and_times_is_what_the_kernel_reads() {
         {repair}
         echo DONE
         "#,
-        image = guest_quote(image),
+        workspace = replay_workspace(image),
         repair = repair::script("\"$work/image\""),
     ));
     assert!(

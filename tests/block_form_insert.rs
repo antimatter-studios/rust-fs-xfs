@@ -16,13 +16,14 @@
 
 mod common;
 
+use common::unsynced::UnsyncedFile;
 use common::{kernel_run, repair, scratch, share};
 
 /// Where this suite's scratch volume lives, under
 /// `.vm-share/scratch/`, out of reach of the suites that scan the
 /// fixtures beside them (#223).
 const SUITE: &str = "block_form_insert";
-use fs_core::{BlockDevice, FileDevice};
+use fs_core::BlockDevice;
 use fs_xfs::Filesystem;
 use std::sync::Arc;
 
@@ -63,8 +64,8 @@ fn a_directory_takes_entries_after_it_leaves_the_inode() {
 
     let mut made: Vec<(String, u64)> = Vec::new();
     {
-        let dev = Arc::new(FileDevice::open_rw(&path).unwrap());
-        let fs = Filesystem::mount_rw(dev as Arc<dyn BlockDevice>).expect("mount_rw");
+        let dev = Arc::new(UnsyncedFile::open(&path));
+        let fs = Filesystem::mount_rw(dev.clone() as Arc<dyn BlockDevice>).expect("mount_rw");
         let root = fs.lookup_path("/").unwrap().ino;
         let (dir, _) = fs
             .create_directory(root, b"d", 0o40755)
@@ -101,6 +102,11 @@ fn a_directory_takes_entries_after_it_leaves_the_inode() {
             fs_xfs::inode::Format::Local,
             "the directory never left the inode, so this tests nothing"
         );
+        assert!(
+            dev.requested() > made.len() as u64,
+            "mkdir and each new entry request a save"
+        );
+        dev.flush_for_real();
     }
 
     let out = kernel_run(&format!(

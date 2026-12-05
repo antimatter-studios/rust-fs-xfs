@@ -43,7 +43,7 @@ fn copy_of(src: &Path, name: &str) -> Option<Copy> {
     let dir = share().join("scratch");
     std::fs::create_dir_all(&dir).ok()?;
     let dst = dir.join(name);
-    std::fs::copy(src, &dst).ok()?;
+    common::scratch::sparse_copy(src, &dst).ok()?;
     Some(Copy(dst))
 }
 
@@ -182,7 +182,7 @@ fn a_tree_laid_out_again_is_one_xfs_repair_accepts() {
         let script = format!(
             r#"
             img=$(mktemp -u /tmp/deep-XXXXXX.img)
-            cp /share/scratch/relaid-{name} "$img"
+            cp --reflink=auto --sparse=always -- /share/scratch/relaid-{name} "$img"
             out=$(xfs_repair -n "$img" 2>&1) && rc=0 || rc=$?
             rm -f "$img"
             echo "REPAIR_BEGIN"
@@ -309,7 +309,7 @@ fn every_write_into_a_group_with_deep_trees_is_sound() {
             let script = format!(
                 r#"
                 img=$(mktemp -u /tmp/deepw-XXXXXX.img)
-                cp /share/scratch/{scratch} "$img"
+                cp --reflink=auto --sparse=always -- /share/scratch/{scratch} "$img"
                 m=$(mktemp -d)
                 mounted=0
                 for attempt in 1 2 3; do

@@ -501,22 +501,24 @@ impl Oracle {
         out
     }
 
-    /// Everything a tool touches is inside this repository, because that
-    /// is the tree the guest has. Caught here, where the rule can be
-    /// explained, rather than in the guest as a missing file.
+    /// A native caller must pass paths the guest can see through the
+    /// repository mount. The in-guest suite also owns a local scratch disk.
     #[track_caller]
     fn check_path(&self, argument: &str) {
-        if !argument.starts_with('/') || !Path::new(argument).exists() {
+        let path = Path::new(argument);
+        if !path.is_absolute() || !path.exists() {
             return;
         }
         let repo = repo();
+        let in_replay_scratch = scratch::guest_replay_root()
+            .filter(|root| path.starts_with(root))
+            .and_then(|root| Some((root.canonicalize().ok()?, path.canonicalize().ok()?)))
+            .is_some_and(|(root, path)| path.starts_with(root));
         assert!(
-            Path::new(argument).starts_with(&repo),
-            "`{}` was given {argument}, which is outside {}. The oracle tools run in \
-             the harness VM, which sees this repository and nothing else of the host, \
-             so a path outside it does not exist there. Put scratch files under the \
-             directory scripts/with-test-temp.sh selects, which is inside the \
-             repository for exactly this reason.",
+            path.starts_with(&repo) || in_replay_scratch,
+            "`{}` was given {argument}, which is outside {}. Oracle files must be in the \
+             repository or, for a test running inside the harness guest, in its configured \
+             replay scratch directory.",
             self.tool,
             repo.display()
         );
@@ -802,6 +804,36 @@ pub mod scratch {
         d
     }
 
+    pub fn guest_replay_root() -> Option<PathBuf> {
+        if !super::in_guest() {
+            return None;
+        }
+        std::env::var_os("XFS_GUEST_REPLAY_SCRATCH").map(PathBuf::from)
+    }
+
+    pub fn is_guest_replay_image(path: &Path) -> bool {
+        guest_replay_root().is_some_and(|root| path.starts_with(root))
+    }
+
+    /// Shell cleanup for an optional loop mount and a staged image. Install
+    /// before making either so probes can fail under errexit.
+    pub const REPLAY_CLEANUP: &str = r#"
+        m=
+        staged_image=
+        cleanup_replay() {
+            if [ -n "$m" ]; then
+                if mountpoint -q "$m"; then
+                    umount "$m" || { sleep 2; umount "$m" || return 1; }
+                fi
+                rmdir "$m"
+            fi
+            if [ -n "$staged_image" ]; then
+                rm -f -- "$staged_image"
+            fi
+        }
+        trap cleanup_replay EXIT
+    "#;
+
     /// Where a path under the fixture directory is inside the guest,
     /// which mounts that directory at `/share`.
     ///
@@ -826,17 +858,69 @@ pub mod scratch {
         }
     }
 
-    /// Copy `source` to `dest`, leaving holes where it has them (#454).
-    ///
-    /// Not `std::fs::copy`: where it cannot share extents it writes every
-    /// zero, and a fixture is 400 MiB of image around a few MiB of
-    /// metadata. Over the guest's 9p share that cost 28 seconds a copy.
+    /// Make a private image copy, sharing extents where possible and
+    /// writing only nonzero pieces otherwise.
     pub fn sparse_copy(source: &Path, dest: &Path) -> std::io::Result<()> {
-        let from = std::fs::File::open(source)?;
-        let len = from.metadata()?.len();
+        copy_image_from(&std::fs::File::open(source)?, dest)
+    }
+
+    fn copy_image_from(mut from: &std::fs::File, dest: &Path) -> std::io::Result<()> {
+        use std::io::Seek as _;
+
+        let metadata = from.metadata()?;
+        #[cfg(target_os = "macos")]
+        if clone_completed(rustix::fs::fclonefileat(
+            from,
+            rustix::fs::CWD,
+            dest,
+            rustix::fs::CloneFlags::NOOWNERCOPY,
+        ))? {
+            use std::os::unix::fs::PermissionsExt as _;
+
+            let mut permissions = metadata.permissions();
+            if permissions.mode() & 0o200 == 0 {
+                permissions.set_mode(permissions.mode() | 0o200);
+                std::fs::set_permissions(dest, permissions)?;
+            }
+            return Ok(());
+        }
+        let len = metadata.len();
         let mut to = std::fs::File::create(dest)?;
+        #[cfg(all(
+            target_os = "linux",
+            not(any(target_arch = "sparc", target_arch = "sparc64"))
+        ))]
+        {
+            if clone_completed(rustix::fs::ioctl_ficlone(&to, from))? {
+                return Ok(());
+            }
+            // A failed clone may have copied part of the image. Clear it
+            // before skipping writes for zero pieces.
+            to.set_len(0)?;
+        }
         to.set_len(len)?;
+        from.rewind()?;
         copy_sparsely(from, len, &mut to)
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn clone_completed(result: rustix::io::Result<()>) -> std::io::Result<bool> {
+        use rustix::io::Errno;
+
+        match result {
+            Ok(()) => Ok(true),
+            Err(
+                Errno::OPNOTSUPP
+                | Errno::NOTTY
+                | Errno::XDEV
+                | Errno::INVAL
+                | Errno::NOSYS
+                | Errno::PERM,
+            ) => Ok(false),
+            #[cfg(target_os = "macos")]
+            Err(Errno::EXIST | Errno::NOTSUP) => Ok(false),
+            Err(error) => Err(error.into()),
+        }
     }
 
     /// The `len` bytes of `from` into `to`, which already reads as zeros
@@ -860,6 +944,24 @@ pub mod scratch {
         Ok(())
     }
 
+    /// An immutable, disk-backed image template for one test binary. The
+    /// read-only descriptor keeps the unlinked file alive until process exit.
+    pub struct Seed(std::sync::Mutex<std::fs::File>);
+
+    impl Seed {
+        /// Take over a fully prepared seed after its writable handles close.
+        pub fn open(path: &Path) -> std::io::Result<Self> {
+            let from = std::fs::File::open(path)?;
+            std::fs::remove_file(path)?;
+            Ok(Self(std::sync::Mutex::new(from)))
+        }
+
+        pub fn copy_to(&self, dest: &Path) -> std::io::Result<()> {
+            let from = self.0.lock().unwrap();
+            copy_image_from(&from, dest)
+        }
+    }
+
     /// A scratch volume, removed when this is dropped.
     pub struct Volume {
         path: PathBuf,
@@ -869,6 +971,24 @@ pub mod scratch {
     impl Volume {
         /// A copy of `source` to write to.
         pub fn copy_of(suite: &str, source: &Path, name: &str) -> Volume {
+            Self::copy_in(suite, source, dir(suite), name)
+        }
+
+        /// Keep replay inputs on the guest disk when the suite provides it.
+        pub fn replay_copy(suite: &str, source: &Path, name: &str) -> Volume {
+            Self::copy_in(suite, source, Self::replay_dir(suite), name)
+        }
+
+        fn replay_dir(suite: &str) -> PathBuf {
+            let Some(root) = guest_replay_root() else {
+                return dir(suite);
+            };
+            let dir = root.join(suite);
+            std::fs::create_dir_all(&dir).expect("create guest replay directory");
+            dir
+        }
+
+        fn copy_in(suite: &str, source: &Path, dir: PathBuf, name: &str) -> Volume {
             // A missing fixture is named as one, not folded into an
             // ENOENT that reads the same as a missing destination.
             assert!(
@@ -877,7 +997,7 @@ pub mod scratch {
                  a run without it fails rather than skips.",
                 source.display()
             );
-            let path = dir(suite).join(name);
+            let path = dir.join(name);
             sparse_copy(source, &path).unwrap_or_else(|e| {
                 panic!("copying {} to {}: {e}", source.display(), path.display())
             });
@@ -889,7 +1009,15 @@ pub mod scratch {
 
         /// An empty file of `bytes`, for a guest to make a filesystem in.
         pub fn empty(suite: &str, name: &str, bytes: u64) -> Volume {
-            let path = dir(suite).join(name);
+            Self::empty_in(suite, dir(suite), name, bytes)
+        }
+
+        pub fn replay_empty(suite: &str, name: &str, bytes: u64) -> Volume {
+            Self::empty_in(suite, Self::replay_dir(suite), name, bytes)
+        }
+
+        fn empty_in(suite: &str, dir: PathBuf, name: &str, bytes: u64) -> Volume {
+            let path = dir.join(name);
             std::fs::File::create(&path)
                 .and_then(|f| f.set_len(bytes))
                 .unwrap_or_else(|e| panic!("making {}: {e}", path.display()));
@@ -907,6 +1035,9 @@ pub mod scratch {
         /// Where it is inside the guest, which mounts the same directory
         /// at `/share`.
         pub fn guest(&self) -> String {
+            if is_guest_replay_image(&self.path) {
+                return self.path.display().to_string();
+            }
             format!(
                 "/share/scratch/{}/{}",
                 self.suite,
@@ -914,6 +1045,25 @@ pub mod scratch {
                     .file_name()
                     .expect("a scratch volume has a name")
                     .to_string_lossy()
+            )
+        }
+
+        /// Prepare a separate replay on the guest disk, with cleanup when
+        /// the grading shell exits. A local victim shares unchanged extents.
+        pub fn guest_replay_script(&self) -> String {
+            let image = super::guest_quote(&self.guest());
+            let template = if is_guest_replay_image(&self.path) {
+                let path = self.path.with_file_name("replay-XXXXXX.img");
+                super::guest_quote(path.to_str().unwrap())
+            } else {
+                "/tmp/replay-XXXXXX.img".to_string()
+            };
+            format!(
+                r#"{REPLAY_CLEANUP}
+                img=$(mktemp -- {template})
+                staged_image=$img
+                cp --reflink=always -- {image} "$img" 2>/dev/null ||
+                    cp --reflink=never --sparse=always -- {image} "$img""#
             )
         }
 

@@ -97,7 +97,7 @@ fn acls_the_driver_writes_are_the_kernels() {
     let out = kernel_run(&format!(
         r#"
         img=$(mktemp -u /tmp/oracle-XXXXXX.img)
-        cp {image} "$img"
+        cp --reflink=auto --sparse=always -- {image} "$img"
         m=$(mktemp -d)
         if mount -o loop,nouuid "$img" "$m"; then
             setfacl -m u::rw-,u:1000:r--,g::r--,m::rw-,o::--- "$m/k-acl" && chmod 750 "$m/k-acl"

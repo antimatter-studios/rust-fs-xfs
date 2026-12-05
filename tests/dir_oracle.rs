@@ -949,7 +949,7 @@ fn renaming_refuses_a_v4_filesystem() {
     // Work on a copy: mount_rw takes a writable device and this must not
     // disturb the shared fixture.
     let tmp = std::env::temp_dir().join("xfs-nocrc-rename-gate.img");
-    std::fs::copy(&img, &tmp).expect("copy fixture");
+    common::scratch::sparse_copy(&img, &tmp).expect("copy fixture");
 
     let sb = Superblock::parse(&common::image::head(&tmp)).expect("parse superblock");
     assert_eq!(
