@@ -21,9 +21,10 @@
 //!   replayable and unmountable, with no partial file and clean
 //!   allocation counters; and the same holds for `fs.xfs write` (#581).
 //!
-//! EVERY GUEST STEP WORKS ON A COPY ON THE GUEST'S OWN DISK, for the
-//! reason `cli_write_kernel.rs` gives: a loop mount of a file on the
-//! shared folder mixes the guest's page cache with the host's view of it.
+//! EVERY GUEST STEP WORKS ON A COPY IN THE GUEST, for the reason
+//! `cli_write_kernel.rs` gives: a loop mount of a file on the shared folder
+//! mixes the guest's page cache with the host's view of it. The copy is in
+//! the guest's memory, not on its disk (see [`GUEST_WORK_IN_MEMORY`]).
 
 mod cli_support;
 mod common;
@@ -39,6 +40,26 @@ use common::{fixture, guest_quote, kernel_run, repair, scratch};
 use kill_window::KillWindow;
 
 const SUITE: &str = "cli_import_kernel";
+
+/// The guest's working directory for one grade: a tmpfs, and no `sync`.
+///
+/// NOT THE GUEST'S DISK. The kill loops grade 306 images, and each copy of
+/// one, up to 96 MiB of data, went to the guest's disk-backed `/tmp`: one
+/// more write of every byte on the runner's disk, about 15 GB a run, for a
+/// copy deleted seconds later. Nothing here is about durability: the
+/// kernel replays and reads the copy, and `xfs_repair -n` reads it, all
+/// from memory. The tmpfs's limit is a ceiling, not a reservation: it holds
+/// the copy's data, which is sparse, and the guest has 2 GiB.
+///
+/// NO `sync`. This suite never writes to the shared folder from the guest,
+/// so the guest has nothing dirty there to flush, and a `sync` in the guest
+/// reached the host's whole filesystem through the shared folder on every
+/// grade. Dropping the caches still makes the copy read the bytes the host
+/// just wrote.
+const GUEST_WORK_IN_MEMORY: &str = r#"echo 3 > /proc/sys/vm/drop_caches
+        work=$(mktemp -d)
+        mount -t tmpfs -o size=640m,mode=0700 fs-xfs-grade "$work"
+        trap 'mountpoint -q "$work/m" && umount "$work/m"; umount "$work"; rmdir "$work"' EXIT"#;
 
 /// What the kernel made of `image`: the SHA-256 it reads for each of
 /// `files`, and the names in the root, after it has replayed the log.
@@ -56,9 +77,7 @@ fn grade(image: &str, files: &[&str]) -> Graded {
         .collect();
     let out = kernel_run(&format!(
         r#"
-        sync; echo 3 > /proc/sys/vm/drop_caches
-        work=$(mktemp -d)
-        trap 'mountpoint -q "$work/m" && umount "$work/m"; rm -rf "$work"' EXIT
+        {in_memory}
         cp --sparse=always {image} "$work/image"
         mkdir "$work/m"
         if mount -o loop,nouuid "$work/image" "$work/m"; then
@@ -72,6 +91,7 @@ fn grade(image: &str, files: &[&str]) -> Graded {
         {repair}
         echo DONE
         "#,
+        in_memory = GUEST_WORK_IN_MEMORY,
         image = guest_quote(image),
         repair = repair::script("\"$work/image\""),
     ));
@@ -140,6 +160,52 @@ fn copy_for_kill_loop(base: &Path, tag: &str) -> scratch::Volume {
         }
     }
     copy(base, tag)
+}
+
+/// `fs.xfs`, for a run that will be SIGKILLed or that times one, with its
+/// flushes answered by `tests/cli_support/no_flush.c` and not performed.
+///
+/// NOT ABOUT DURABILITY. A SIGKILL leaves the page cache, and the guest
+/// reads the image through it, so what the kernel replays is the same with
+/// or without the flushes. With them, each of the 306 imports and writes
+/// forced its change to the runner's disk, about sixteen flushes an
+/// import, for a copy deleted seconds later: most of the 13 GB a run these
+/// loops wrote on the host. The CLI still makes every flush call at the
+/// same points; only the call does nothing. The timing runs use this too,
+/// so the kill window matches the runs it times.
+fn unsynced_tool() -> std::process::Command {
+    let mut cmd = tool("fs.xfs");
+    cmd.env("LD_PRELOAD", no_flush_library());
+    cmd
+}
+
+/// `tests/cli_support/no_flush.c`, built once per test process with `cc`,
+/// the C compiler cargo links with, into this suite's scratch directory.
+/// The guest suite builds it in the guest, which has gcc (vm-setup.sh).
+/// Its path is handed to `LD_PRELOAD` as is: nothing is searched for.
+fn no_flush_library() -> &'static Path {
+    static LIBRARY: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    LIBRARY.get_or_init(|| {
+        let source = common::repo().join("tests/cli_support/no_flush.c");
+        // One name, replaced by a rename, so runs neither collect copies
+        // nor load one another's half-written library.
+        let library = scratch::dir(SUITE).join("no_flush.so");
+        let built = scratch::dir(SUITE).join(format!("{}-no_flush.so", std::process::id()));
+        let out = std::process::Command::new("cc")
+            .args(["-shared", "-fPIC", "-O2", "-o"])
+            .arg(&built)
+            .arg(&source)
+            .output()
+            .expect("run cc to build tests/cli_support/no_flush.c");
+        assert!(
+            out.status.success() && built.is_file(),
+            "cc could not build {}: {}",
+            source.display(),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        std::fs::rename(&built, &library).expect("put no_flush.so in place");
+        library
+    })
 }
 
 fn source(name: &str, bytes: &[u8]) -> PathBuf {
@@ -368,7 +434,7 @@ fn start_candidate(
         Input::Buffered(_) => Stdio::piped(),
     };
     let started = std::time::Instant::now();
-    let mut child = tool("fs.xfs")
+    let mut child = unsynced_tool()
         .arg(image)
         .args(args)
         .stdin(stdin)
@@ -508,7 +574,7 @@ fn kill_after_third_gather(base: &Path, data: &[u8], old_sum: &str, attempts: us
     let new_sum = sha256_hex(data);
     for attempt in 0..attempts {
         let victim = copy_for_kill_loop(base, &format!("{tag}-{attempt}"));
-        let mut child = tool("fs.xfs")
+        let mut child = unsynced_tool()
             .arg(victim.path())
             .args(["import", "--replace", "--verify", "-", "/victim.bin"])
             .stdin(Stdio::piped())
@@ -577,6 +643,8 @@ fn arbitrary_kills_during_import_leave_a_replayable_volume() {
         (source("arbitrary-kill-new", &new), sha256_hex(&new))
     };
     let old_sum = sha256_hex(&old);
+    let old_seen = std::cell::Cell::new(0usize);
+    let new_seen = std::cell::Cell::new(0usize);
     let args = [
         "import",
         "--replace",
@@ -597,7 +665,26 @@ fn arbitrary_kills_during_import_leave_a_replayable_volume() {
                 actual == old_sum || actual == new_sum,
                 "attempt {attempt}: the kernel read a partial replacement, digest {actual}"
             );
+            if actual == old_sum {
+                old_seen.set(old_seen.get() + 1);
+            } else {
+                new_seen.set(new_seen.get() + 1);
+            }
         },
+    );
+    // BOTH SIDES OF PUBLISH, SEEN. Accepting either digest proves nothing
+    // if every kill landed on one side of it; without flushes the steps
+    // around commit and publish are shorter, so this says how the kills
+    // fell and requires at least one of each.
+    eprintln!(
+        "arbitrary-kill: the kernel read the old file {} times and the new one {} times",
+        old_seen.get(),
+        new_seen.get()
+    );
+    assert!(
+        old_seen.get() > 0 && new_seen.get() > 0,
+        "arbitrary-kill: no attempt left the {} file",
+        if old_seen.get() == 0 { "old" } else { "new" }
     );
     let full = pattern(96 << 20, 42);
     kill_after_third_gather(base.path(), &full, &old_sum, FULL_ATTEMPTS);
@@ -673,9 +760,7 @@ fn import_preserving_links_and_times_is_what_the_kernel_reads() {
 
     let out = kernel_run(&format!(
         r#"
-        sync; echo 3 > /proc/sys/vm/drop_caches
-        work=$(mktemp -d)
-        trap 'mountpoint -q "$work/m" && umount "$work/m"; rm -rf "$work"' EXIT
+        {in_memory}
         cp --sparse=always {image} "$work/image"
         mkdir "$work/m"
         mount -o loop,nouuid "$work/image" "$work/m" && echo MOUNT_OK
@@ -687,6 +772,7 @@ fn import_preserving_links_and_times_is_what_the_kernel_reads() {
         {repair}
         echo DONE
         "#,
+        in_memory = GUEST_WORK_IN_MEMORY,
         image = guest_quote(image),
         repair = repair::script("\"$work/image\""),
     ));

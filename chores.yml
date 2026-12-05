@@ -673,10 +673,14 @@ tasks:
     # macOS, Bash 3.2, PR #626 head 8e0b0a6: 86 lines / 4,932 bytes after
     # adding the staticlib stale-archive shell test (its header and PASS line).
     # The cap is raised to 88 lines / 5,080 bytes from that run.
+    # tests/scripts/io-mark.sh adds its header and ok line, 2 lines / 40
+    # bytes, to that run's 86 / 4,932: 88 / 4,972, the cap itself. Raised by
+    # the same margin as before to 90 lines / 5,120 bytes, until a CI run
+    # measures it.
     cmds:
       - |
         set -eu
-        bash ../rust-fs-core/scripts/tier.sh test:scripts scripts 88 5080 -- bash -c '
+        bash ../rust-fs-core/scripts/tier.sh test:scripts scripts 90 5120 -- bash -c '
           set -eu
           for t in tests/scripts/*.sh; do
             echo "== $t"
@@ -747,21 +751,31 @@ tasks:
       - cmd: 'echo "timeout: reclaiming the harness VM (spent $TIMEOUT)"'
       - cmd: '../fs-linux-test-harness/scripts/vm.sh down || true'
       - cmd: 'for g in $TIMEOUT_PGID; do kill -TERM -"$g" 2>/dev/null || true; done'
+    # Each `io-mark.sh` line says what the step before it wrote to the
+    # runner's disk (scripts/io-mark.sh), so the job log shows which tier
+    # writes what.
     cmds:
+      - 'rm -f tmp/io-mark.state && scripts/io-mark.sh "before the tiers"'
       - task: test:unit
+      - 'scripts/io-mark.sh test:unit'
       - scripts/tools.sh --check
       - 'scripts/build-fixtures.sh --check'
       - task: test:oracle
+      - 'scripts/io-mark.sh test:oracle'
       - task: test:kernel
+      - 'scripts/io-mark.sh test:kernel'
       - '[ ! -x ../fs-linux-test-harness/scripts/vm.sh ] || ../fs-linux-test-harness/scripts/vm.sh up'
       - 'CI_TEST_FLOOR=528 ../rust-fs-core/scripts/tier.sh "test:native (the rest, release)" suite 2310 147000 -- scripts/ci-test.sh $(scripts/test-targets.sh rest)'
+      - 'scripts/io-mark.sh "the rest, release"'
       - task: test:scripts
+      - 'scripts/io-mark.sh test:scripts'
       # The command-line tools, built and staged the way an install lays
       # them out, then tested as installed: found on PATH, doctor first.
       # A separate invocation because test:cli reads PATH, and the staged
       # directory has to be first on it.
       - task: cli:install
       - 'PATH="$(scripts/cli-install.sh --print-bin-dir):$PATH" "{{.CHORE_EXE}}" test:cli'
+      - 'scripts/io-mark.sh "cli:install and test:cli"'
       # THE LAST LINE: one number across the tiers, and where the detail is.
       - scripts/test-verdict.sh unit oracle kernel suite cli
 
