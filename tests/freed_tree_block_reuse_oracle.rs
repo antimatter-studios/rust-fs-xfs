@@ -1,7 +1,7 @@
 //! The kernel's recovery leaves a file given a block a shrunk tree freed as
 //! it was written (#664).
 //!
-//! `mkfs.xfs -b size=1024 -d agcount=1` makes the volume in the guest. This
+//! `mkfs.xfs -b size=1024 -d agcount=2` makes the volume in the guest. This
 //! driver grows the free-inode tree to two levels, shrinks it, and writes
 //! files until one is given the block that was its root
 //! (`tests/common/freed_tree_block.rs`). Nothing is unmounted: the volume is
@@ -32,7 +32,7 @@ fn the_kernel_replays_no_freed_tree_node_over_a_files_data() {
     let image = volume.guest();
     let built = kernel_run(&format!(
         r#"
-        mkfs.xfs -q -f -b size=1024 -d agcount=1 {image} 2>&1 && echo MKFS_OK
+        mkfs.xfs -q -f -b size=1024 -d agcount=2 {image} 2>&1 && echo MKFS_OK
         echo DONE
         "#
     ));
