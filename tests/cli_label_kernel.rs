@@ -95,7 +95,7 @@ fn relabel_is_read_everywhere(name: &str, label: &str) {
         .collect();
     let scratch = scratch_dir(&format!("label-{name}-{tag}"));
     let path = scratch.path().join(name);
-    std::fs::copy(fixture(name), &path).expect("copy the fixture");
+    common::scratch::sparse_copy(&fixture(name), &path).expect("copy the fixture");
     let image = path.to_str().expect("a UTF-8 scratch path");
 
     ok(tool("fs.xfs").args([image, "set", "label", label]));
@@ -139,7 +139,7 @@ fn a_label_of_exactly_twelve_bytes_fills_the_field() {
 fn refused_and_unchanged(name: &str, label: &str, says: &str) {
     let scratch = scratch_dir(&format!("label-refused-{name}"));
     let path = scratch.path().join(name);
-    std::fs::copy(fixture(name), &path).expect("copy the fixture");
+    common::scratch::sparse_copy(&fixture(name), &path).expect("copy the fixture");
     let before = Snapshot::of(&path);
     let out = tool("fs.xfs")
         .arg(&path)

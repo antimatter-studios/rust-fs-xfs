@@ -43,7 +43,7 @@ fn copy_of(src: &Path, name: &str) -> Option<Copy> {
     let dir = share().join("scratch");
     std::fs::create_dir_all(&dir).ok()?;
     let dst = dir.join(name);
-    std::fs::copy(src, &dst).ok()?;
+    common::scratch::sparse_copy(src, &dst).ok()?;
     Some(Copy(dst))
 }
 

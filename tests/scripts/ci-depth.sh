@@ -29,14 +29,21 @@ full = set(json.loads(aggregate["env"]["FULL_JOBS"]))
 assert full <= set(jobs), "the aggregate must not exempt nonexistent jobs"
 # The merge queue's full validation: fixtures, the x86_64 suite, the newer
 # kernel, the reference-oracle VM tier, arm64, macOS and the CLI.
-assert {"fixtures", "test", "test-kernel-new", "suite-in-vm",
+assert {"fixtures", "test", "test-kernel-new",
         "test-arm64", "test-darwin", "cli"} <= full, full
+# The in-guest suite is not run in CI at all: every test in it already
+# runs in the jobs above, and no workflow runs it a second time.
+assert "suite-in-vm" not in jobs
+assert not (Path(sys.argv[1]).parent / "guest-suite.yml").exists()
 assert set(jobs["ci-ok"]["needs"]) == set(jobs) - {"ci-ok"}
 
 scripts = jobs["scripts-darwin"]
-assert scripts["runs-on"] == "${{ needs.scripts-darwin-gate.outputs.runner }}"  # picked by the runner gate, as a macOS runner
-assert scripts["timeout-minutes"] <= 5
-assert not scripts.get("if") and scripts.get("needs") in ("scripts-darwin-gate", ["scripts-darwin-gate"]), "shell guards must run on every PR without fixtures"
+assert scripts["runs-on"] == "xcode-27", "the detach guards need the hosted macOS 27 image"
+assert scripts["timeout-minutes"] <= 12, "macOS 27 runners need up to 12 minutes for the scripts tier"
+# The draft switch (rust-fs-ext4#723) is the one condition allowed: false
+# only on a draft pull request, which runs nothing until it is ready.
+READY_PR = "github.event_name != 'pull_request' || !github.event.pull_request.draft"
+assert scripts.get("if") in (None, READY_PR) and not scripts.get("needs"), "shell guards must run on every PR without fixtures"
 scripts_step = next(step for step in scripts["steps"] if step.get("id") == "scripts")
 before_scripts = scripts["steps"][:scripts["steps"].index(scripts_step)]
 assert any("brew install --quiet ripgrep" in step.get("run", "")

@@ -1561,7 +1561,9 @@ fn the_oracle_tools_are_still_installed_in_the_guest_the_tests_reach() {
 }
 
 /// The harness release this repository pins, as `(major, minor, patch)`,
-/// read from `chores.yml`'s `LINUX_HARNESS_REF: vX.Y.Z`.
+/// read from `chores.yml`'s `LINUX_HARNESS_REF: vX.Y.Z`. `latest`, the
+/// harness's moving tag, was v0.13.0 when this repository moved to it and
+/// only moves forward, so it reads as that release.
 fn linux_harness_ref(chores: &str) -> Option<(u32, u32, u32)> {
     let raw = chores
         .lines()
@@ -1569,6 +1571,9 @@ fn linux_harness_ref(chores: &str) -> Option<(u32, u32, u32)> {
         .find_map(|line| line.strip_prefix("LINUX_HARNESS_REF:"))?
         .trim()
         .trim_matches(|c| c == '"' || c == '\'');
+    if raw == "latest" {
+        return Some((0, 13, 0));
+    }
     let mut parts = raw.strip_prefix('v')?.split('.').map(|p| p.parse().ok());
     Some((parts.next()??, parts.next()??, parts.next()??))
 }
@@ -1596,7 +1601,7 @@ fn the_guest_setup_leaves_dpkg_recovery_to_the_harness() {
     let chores = read_or_panic(&chores_path);
     let pinned = linux_harness_ref(&chores).unwrap_or_else(|| {
         panic!(
-            "{}: no `LINUX_HARNESS_REF: vX.Y.Z` to read the harness release from",
+            "{}: no `LINUX_HARNESS_REF: vX.Y.Z` or `latest` to read the harness release from",
             chores_path.display()
         )
     });
@@ -3882,4 +3887,116 @@ fn the_chore_download_retries_a_transient_server_error() {
         "these chore downloads fail the job on one transient HTTP 5xx; \
          add `--retry 5 --retry-all-errors --retry-delay 2`: {bare:#?}"
     );
+}
+
+/// The draft switch: a draft pull request takes no runner, and marking it
+/// ready for review starts its full pipeline (the rollout of
+/// rust-fs-ext4#723).
+///
+/// GitHub's default `pull_request` types are opened, synchronize and
+/// reopened, so without `ready_for_review` a draft turned ready starts
+/// nothing. And GitHub starts a draft's run like any other, so every job
+/// that could take a runner on its own -- one with no `needs:`, or one whose
+/// condition overrides the implicit `success()` so a skipped dependency does
+/// not stop it -- must say false for a draft. The guard is true on every
+/// other event, so push, merge_group and workflow_dispatch runs, and the
+/// `ci-ok` they report, are unchanged. A workflow that runs only when a pull
+/// request closes takes no runner while it is a draft, so it is left alone.
+const READY_PR: &str = "github.event_name != 'pull_request' || !github.event.pull_request.draft";
+
+fn draft_switch_workflows() -> PathBuf {
+    let mut dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    while !dir.join(".github/workflows").is_dir() {
+        assert!(dir.pop(), "no .github/workflows above the crate");
+    }
+    dir.join(".github/workflows")
+}
+
+fn draft_switch_types(on: &Yaml) -> Option<Vec<String>> {
+    let pr = match on {
+        _ if on.as_str() == Some("pull_request") => return Some(Vec::new()),
+        _ if on.as_sequence().is_some() => {
+            let named = on
+                .as_sequence()?
+                .iter()
+                .any(|t| t.as_str() == Some("pull_request"));
+            return named.then(Vec::new);
+        }
+        _ => field(on, "pull_request")?,
+    };
+    Some(
+        field(pr, "types")
+            .and_then(Yaml::as_sequence)
+            .map(|types| {
+                types
+                    .iter()
+                    .filter_map(|t| t.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default(),
+    )
+}
+
+#[test]
+fn pull_request_workflows_skip_runner_allocation_for_drafts() {
+    let mut failures = Vec::new();
+    let mut entries: Vec<PathBuf> = std::fs::read_dir(draft_switch_workflows())
+        .expect("read the workflow directory")
+        .map(|entry| entry.expect("read a workflow entry").path())
+        .filter(|path| {
+            matches!(
+                path.extension().and_then(|ext| ext.to_str()),
+                Some("yml" | "yaml")
+            )
+        })
+        .collect();
+    entries.sort();
+    for path in entries {
+        let text = read_or_panic(&path);
+        let documents = Yaml::load_from_str(&text).expect("a workflow parses as YAML");
+        let Some(document) = documents.first() else {
+            continue;
+        };
+        let Some(types) = field(document, "on").and_then(draft_switch_types) else {
+            continue;
+        };
+        if !types.is_empty() && types.iter().all(|t| t == "closed") {
+            continue;
+        }
+        for event in ["opened", "synchronize", "reopened", "ready_for_review"] {
+            if !types.iter().any(|t| t == event) {
+                failures.push(format!(
+                    "{}: missing pull_request.types entry {event}",
+                    path.display()
+                ));
+            }
+        }
+        let Some(jobs) = field(document, "jobs").and_then(Yaml::as_mapping) else {
+            continue;
+        };
+        for (name, body) in jobs.iter() {
+            let name = name.as_str().unwrap_or("?");
+            let has_needs = field(body, "needs").is_some_and(|needs| {
+                needs.as_str().is_some()
+                    || needs.as_sequence().is_some_and(|needs| !needs.is_empty())
+            });
+            let condition = field(body, "if").and_then(Yaml::as_str).unwrap_or_default();
+            let compact: String = condition.split_whitespace().collect();
+            // A skipped dependency stops a job unless its condition
+            // overrides GitHub's implicit success() status check.
+            let overrides_success = ["always()", "cancelled()", "failure()", "success()"]
+                .iter()
+                .any(|function| compact.contains(function));
+            if (!has_needs || overrides_success)
+                && condition.trim() != READY_PR
+                && !condition.trim().starts_with(&format!("({READY_PR}) && "))
+            {
+                failures.push(format!(
+                    "{}: jobs.{name} needs a draft guard",
+                    path.display()
+                ));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

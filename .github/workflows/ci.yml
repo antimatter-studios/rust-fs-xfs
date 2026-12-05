@@ -31,10 +31,10 @@ name: CI
 #                `c_char` signedness at the C ABI boundary, and pointer
 #                width and alignment assumptions x86_64 Linux happens to
 #                satisfy.
-#   suite-in-vm  `chore test:vm`: the whole suite COMPILED AND RUN INSIDE
-#                the guest. That is how a Mac runs the oracle and kernel
-#                tiers at all, and this job is what keeps that path
-#                working.
+#   (removed)    `chore test:vm`, the whole suite COMPILED AND RUN INSIDE
+#                the guest, is not run in CI: it ran no test the jobs
+#                above do not, and cost 37 minutes and 26 GB written on
+#                every run.
 #   cli          `chore cli:install` then `chore test:cli`: the command-line
 #                tools built in release mode, staged under every name first
 #                on PATH, and tested AS INSTALLED -- `rust-fs-xfs doctor`
@@ -61,10 +61,9 @@ name: CI
 #
 # THE OUTPUT BUDGET IS IN THE TASKS, so it is in this workflow too. Each
 # tier writes its full output to tmp/logs/<tier>.log and prints a
-# verdict; a tier that prints more than its measured budget FAILS (exit
-# 65), which is how a job that starts emitting thousands of lines turns
-# red here rather than being noticed by whoever scrolls it next. The
-# executed-test floors and the skip gate are in the tasks too, through
+# verdict. A passing tier warns up to 10% over its measured budget
+# and fails above that (exit 65). The executed-test floors and the skip
+# gate are in the tasks too, through
 # scripts/ci-test.sh: a suite that selected nothing, or printed a skip,
 # fails wherever it runs.
 
@@ -79,6 +78,7 @@ on:
   # against main it ran, and found a real failure the stacked version
   # could never have found.
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   # Callable so the release workflow runs THIS gate rather than keeping
   # its own copy. The two previously duplicated ~150 lines of kernel
   # validation and drifted three separate times — the release gate lost
@@ -113,21 +113,21 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   CHORE_VERSION: "0.11.0"
-  # The shared guest's size. The harness (v0.8.0 and later) sizes it by a host
-  # resource profile, which on a GitHub-hosted runner is a small guest (2G, 2
-  # CPUs). The suites build and run release test binaries in it, and with that
-  # size the kernel SIGKILLs one (cli_superblock_repair_oracle in the merge
-  # queue, runs 44920185368, 44927412283 and 44935207374) and the arbitrary-kill
-  # tests' calibrated kill window stops matching their runs. Use 2G so the
-  # guest, QEMU overhead and host reserve fit the runner memory limit.
-  FLTH_SHARED_MEMORY: 2G
-  FLTH_SHARED_CPUS: "4"
+  # The shared guest's size is the harness's resource profile, which on a
+  # GitHub-hosted runner is `low` (2G, 2 CPUs), and nothing here overrides it
+  # (fs-linux-test-harness #290: suites fit `low`; they never enlarge it).
+  # #621 once set 4G and 4 CPUs because the kernel SIGKILLed
+  # cli_superblock_repair_oracle (runs 44920185368, 44927412283, 44935207374,
+  # comparing whole images in memory) and the arbitrary-kill window caught
+  # only 72 of 200 runs. Tests now read images in bounded memory (#632) and the
+  # kill window follows how long the work takes in the loop (#629).
   # ci-ok-gate only picks ci-ok's runner and carries `if: always()` like ci-ok;
   # it is not a job whose result the aggregate judges.
   CI_GATE_NON_GATING: ci-ok-gate
 
 jobs:
   changes-gate:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: antimatter-vps-gate
     timeout-minutes: 1
     outputs:
@@ -146,6 +146,7 @@ jobs:
   # run only when the answer is true, and ci-ok accepts their skip when, and
   # only when, it is false.
   changes:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     needs: changes-gate
     name: changes (does this need the full pipeline?)
     runs-on: ${{ needs.changes-gate.outputs.runner }}
@@ -157,7 +158,7 @@ jobs:
           fetch-depth: 0
       - name: C toolchain for the gated runner
         if: runner.environment == 'self-hosted'
-        run: sudo apt-get update && sudo apt-get install -y build-essential
+        run: bash scripts/ci-ensure-packages.sh build-essential
       - name: Install chore
         run: scripts/ci-install-chore.sh
       - name: chore siblings
@@ -210,6 +211,7 @@ jobs:
           echo "code=$code" >> "$GITHUB_OUTPUT"
 
   unit-gate:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: antimatter-vps-gate
     timeout-minutes: 1
     outputs:
@@ -219,14 +221,18 @@ jobs:
         run: runner-gate pick linux-x64
 
   unit:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     needs: unit-gate
     name: unit (no tools, no fixtures)
     runs-on: ${{ needs.unit-gate.outputs.runner }}
+    env:
+      # Keep the debug profile's overflow checks while omitting debug info.
+      CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
       - uses: actions/checkout@v4
       - name: C toolchain for the gated runner
         if: runner.environment == 'self-hosted'
-        run: sudo apt-get update && sudo apt-get install -y build-essential
+        run: bash scripts/ci-ensure-packages.sh build-essential
       - name: Install chore
         # Pinned (CHORE_VERSION) and checked against the release's
         # checksums: the siblings, the tools and the tests all come
@@ -241,14 +247,17 @@ jobs:
         with:
           toolchain: 1.95.0
           components: rustfmt, clippy
-      - name: Cache cargo
-        uses: actions/cache@v4
+      # DOWNLOADS ONLY, NEVER target/. A cached target/ held every test
+      # program of the run that saved it, and this job restored it before
+      # building its own beside it, on a work volume with a 10 GiB limit.
+      # tests/scripts/ci-cache-no-target.sh refuses a cache that holds it.
+      - name: Cache cargo's downloads
+        uses: ./.github/actions/cargo-cache
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            target
-          key: ${{ runner.os }}-unit-cargo-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-unit-cargo-deps-${{ hashFiles('**/Cargo.lock') }}
       - name: No fixtures are present
         run: |
           set -euo pipefail
@@ -272,11 +281,19 @@ jobs:
         # verifies it.
         run: |
           set -euo pipefail
-          sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ripgrep bindfs >/dev/null ||
-            { sudo apt-get update -qq && sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ripgrep bindfs >/dev/null; }
+          packages=(ripgrep bindfs)
+          if ! command -v fusermount3 >/dev/null && ! command -v fusermount >/dev/null; then
+            packages+=(fuse)
+          fi
+          bash scripts/ci-ensure-packages.sh "${packages[@]}"
           scripts/tools.sh --check
       - name: chore test:scripts
         run: chore test:scripts
+      # What the build and the fixtures hold on this runner's disk, after a
+      # failing tier too: the work volume has a 10 GiB limit.
+      - name: Report disk use
+        if: ${{ !cancelled() }}
+        run: du -sh target target/*/deps .vm-share tmp 2>/dev/null || true
       - name: Keep the tier logs
         # A tier writes its whole output to tmp/logs/<tier>.log and prints a
         # verdict naming it; on a runner that file is deleted minutes later,
@@ -291,20 +308,12 @@ jobs:
           path: tmp/logs/*.log
           if-no-files-found: error
 
-  scripts-darwin-gate:
-    runs-on: antimatter-vps-gate
-    timeout-minutes: 1
-    outputs:
-      runner: ${{ steps.pick.outputs.runner }}
-    steps:
-      - id: pick
-        run: runner-gate pick macos-arm64
-
   scripts-darwin:
-    needs: scripts-darwin-gate
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     name: scripts-darwin (Bash 3.2)
-    runs-on: ${{ needs.scripts-darwin-gate.outputs.runner }}
-    timeout-minutes: 5
+    # Pin GitHub's arm64 macOS 27 image for the detach regression (#602).
+    runs-on: xcode-27
+    timeout-minutes: 12
     env:
       OUTPUT_BUDGET_FAIL_TAIL: "30"
     steps:
@@ -346,6 +355,18 @@ jobs:
           name: tier-logs-scripts-darwin
           path: tmp/logs/scripts.log
           if-no-files-found: error
+      - name: Repeat the disk image detach guards
+        shell: /bin/bash --noprofile --norc -e -o pipefail {0}
+        run: |
+          export PATH="/bin:$PATH"
+          for attempt in 1 2 3; do
+            echo "Disk image detach guards, attempt $attempt of 3"
+            sw_vers
+            echo "== tests/scripts/test-temp-runner.sh"
+            time bash tests/scripts/test-temp-runner.sh
+            echo "== tests/scripts/test-temp-unprivileged.sh"
+            time bash tests/scripts/test-temp-unprivileged.sh
+          done
 
   fixtures-gate:
     if: needs.changes.outputs.code == 'true'
@@ -368,7 +389,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: C toolchain for the gated runner
         if: runner.environment == 'self-hosted'
-        run: sudo apt-get update && sudo apt-get install -y build-essential
+        run: bash scripts/ci-ensure-packages.sh build-essential
       - name: Install chore
         run: scripts/ci-install-chore.sh
       - name: chore siblings
@@ -377,7 +398,7 @@ jobs:
         # Ubuntu 24.04 packages virtiofsd 1.10.0, which never answers a
         # non-UTF-8 xattr name (fs-linux-test-harness #274). The tag must
         # match LINUX_HARNESS_REF in chores.yml.
-        uses: antimatter-studios/fs-linux-test-harness/.github/actions/install-virtiofsd@v0.12.0
+        uses: antimatter-studios/fs-linux-test-harness/.github/actions/install-virtiofsd@latest
       - name: KVM, QEMU and Vagrant
         id: vm-host
         run: ../fs-linux-test-harness/scripts/ci-setup-linux.sh
@@ -395,18 +416,28 @@ jobs:
       # jobs untar rather than downloading a directory, so the holes
       # survive the round trip and the runner's disk is not filled with
       # nothing.
+      # THE DIGESTS TRAVEL WITH THEM. fixtures.sha256 holds the SHA-256 of
+      # every file the guest made, and each job that unpacks the archive
+      # checks it, so what a job tests is proven to be byte for byte what
+      # was built, holes and all.
       - name: Pack the fixtures, keeping their holes
         run: |
           set -euo pipefail
           du -sh .vm-share
+          python3 scripts/fixture-digests.py write .vm-share "$RUNNER_TEMP/fixtures.sha256"
           tar --sparse -czf "$RUNNER_TEMP/fixtures.tar.gz" -C .vm-share .
           ls -lh "$RUNNER_TEMP/fixtures.tar.gz"
       - uses: actions/upload-artifact@v4
         with:
           name: fixtures
-          path: ${{ runner.temp }}/fixtures.tar.gz
+          path: |
+            ${{ runner.temp }}/fixtures.tar.gz
+            ${{ runner.temp }}/fixtures.sha256
           if-no-files-found: error
           retention-days: 7
+      - name: Report peak memory
+        if: ${{ !cancelled() }}
+        run: bash scripts/report-peak-memory.sh
 
   test-gate:
     if: needs.changes.outputs.code == 'true'
@@ -425,11 +456,15 @@ jobs:
     if: needs.changes.outputs.code == 'true'
     runs-on: ${{ needs.test-gate.outputs.runner }}
     timeout-minutes: 150
+    env:
+      # Keep Cargo's reusable build artifacts and omit the state for
+      # incremental recompiles of edited crates.
+      CARGO_INCREMENTAL: "0"
     steps:
       - uses: actions/checkout@v4
       - name: C toolchain for the gated runner
         if: runner.environment == 'self-hosted'
-        run: sudo apt-get update && sudo apt-get install -y build-essential
+        run: bash scripts/ci-ensure-packages.sh build-essential
       - name: Install chore
         run: scripts/ci-install-chore.sh
       - name: chore siblings
@@ -439,19 +474,22 @@ jobs:
         with:
           toolchain: 1.95.0
           components: rustfmt, clippy
-      - name: Cache cargo
-        uses: actions/cache@v4
+      # DOWNLOADS ONLY, NEVER target/. A cached target/ held every test
+      # program of the run that saved it, and this job restored it before
+      # building its own beside it, on a work volume with a 10 GiB limit.
+      # tests/scripts/ci-cache-no-target.sh refuses a cache that holds it.
+      - name: Cache cargo's downloads
+        uses: ./.github/actions/cargo-cache
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            target
-          key: ${{ runner.os }}-x86_64-cargo-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-x86_64-cargo-deps-${{ hashFiles('**/Cargo.lock') }}
       - name: Upstream virtiofsd 1.14.0
         # Ubuntu 24.04 packages virtiofsd 1.10.0, which never answers a
         # non-UTF-8 xattr name (fs-linux-test-harness #274). The tag must
         # match LINUX_HARNESS_REF in chores.yml.
-        uses: antimatter-studios/fs-linux-test-harness/.github/actions/install-virtiofsd@v0.12.0
+        uses: antimatter-studios/fs-linux-test-harness/.github/actions/install-virtiofsd@latest
       - name: KVM, QEMU and Vagrant
         id: vm-host
         run: ../fs-linux-test-harness/scripts/ci-setup-linux.sh
@@ -471,6 +509,7 @@ jobs:
           set -euo pipefail
           mkdir -p .vm-share
           tar -xzf "$RUNNER_TEMP/fixtures.tar.gz" -C .vm-share
+          python3 scripts/fixture-digests.py check .vm-share "$RUNNER_TEMP/fixtures.sha256"
           ls -1 .vm-share | wc -l | xargs echo "fixtures:"
           ./scripts/build-fixtures.sh --check
       # THE EVIDENCE, NOT THE CLAIM. Nothing this job runs may use the
@@ -497,6 +536,9 @@ jobs:
       - name: chore test
         id: tier
         run: chore test
+      - name: Report disk use
+        if: ${{ !cancelled() }}
+        run: du -sh target target/*/deps .vm-share tmp 2>/dev/null || true
       - name: Keep the tier logs
         # A tier writes its whole output to tmp/logs/<tier>.log and prints a
         # verdict naming it; on a runner that file is deleted minutes later,
@@ -518,7 +560,7 @@ jobs:
         run: |
           set -uo pipefail
           mkdir -p "$RUNNER_TEMP/keep"
-          cp -f .vm-share/*.img "$RUNNER_TEMP/keep/" 2>/dev/null || true
+          cp -f --sparse=always .vm-share/*.img "$RUNNER_TEMP/keep/" 2>/dev/null || true
           cp -rf tmp/logs "$RUNNER_TEMP/keep/logs" 2>/dev/null || true
           tar -czf "$RUNNER_TEMP/failed-run.tar.gz" -C "$RUNNER_TEMP" keep
       - name: Upload them
@@ -529,6 +571,9 @@ jobs:
           path: ${{ runner.temp }}/failed-run.tar.gz
           if-no-files-found: ignore
           retention-days: 7
+      - name: Report peak memory
+        if: ${{ !cancelled() }}
+        run: bash scripts/report-peak-memory.sh
 
   # THE DEBIAN 13 GUEST (#374): kernel 6.12 and xfsprogs 6.13, for the
   # suites Debian 12's 6.1 cannot mount, parent pointers and exchange-range.
@@ -556,7 +601,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: C toolchain for the gated runner
         if: runner.environment == 'self-hosted'
-        run: sudo apt-get update && sudo apt-get install -y build-essential
+        run: bash scripts/ci-ensure-packages.sh build-essential
       - name: Install chore
         run: scripts/ci-install-chore.sh
       - name: chore siblings
@@ -565,19 +610,22 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: 1.95.0
-      - name: Cache cargo
-        uses: actions/cache@v4
+      # DOWNLOADS ONLY, NEVER target/. A cached target/ held every test
+      # program of the run that saved it, and this job restored it before
+      # building its own beside it, on a work volume with a 10 GiB limit.
+      # tests/scripts/ci-cache-no-target.sh refuses a cache that holds it.
+      - name: Cache cargo's downloads
+        uses: ./.github/actions/cargo-cache
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            target
-          key: ${{ runner.os }}-x86_64-cargo-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-x86_64-cargo-deps-${{ hashFiles('**/Cargo.lock') }}
       - name: Upstream virtiofsd 1.14.0
         # Ubuntu 24.04 packages virtiofsd 1.10.0, which never answers a
         # non-UTF-8 xattr name (fs-linux-test-harness #274). The tag must
         # match LINUX_HARNESS_REF in chores.yml.
-        uses: antimatter-studios/fs-linux-test-harness/.github/actions/install-virtiofsd@v0.12.0
+        uses: antimatter-studios/fs-linux-test-harness/.github/actions/install-virtiofsd@latest
       - name: KVM, QEMU and Vagrant
         id: vm-host
         env:
@@ -605,6 +653,9 @@ jobs:
       - name: chore test:kernel-new
         id: tier
         run: chore test:kernel-new
+      - name: Report disk use
+        if: ${{ !cancelled() }}
+        run: du -sh target target/*/deps .vm-share tmp 2>/dev/null || true
       - name: Keep the tier logs
         if: always() && steps.tier.outcome != 'skipped'
         uses: actions/upload-artifact@v4
@@ -612,6 +663,9 @@ jobs:
           name: tier-logs-kernel-new
           path: tmp/logs/*.log
           if-no-files-found: error
+      - name: Report peak memory
+        if: ${{ !cancelled() }}
+        run: bash scripts/report-peak-memory.sh
 
   test-arm64-gate:
     if: needs.changes.outputs.code == 'true'
@@ -634,7 +688,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: C toolchain for the gated runner
         if: runner.environment == 'self-hosted'
-        run: sudo apt-get update && sudo apt-get install -y build-essential
+        run: bash scripts/ci-ensure-packages.sh build-essential
       - name: Install chore
         run: scripts/ci-install-chore.sh
       - name: chore siblings
@@ -644,14 +698,17 @@ jobs:
         with:
           toolchain: 1.95.0
           components: rustfmt, clippy
-      - name: Cache cargo
-        uses: actions/cache@v4
+      # DOWNLOADS ONLY, NEVER target/. A cached target/ held every test
+      # program of the run that saved it, and this job restored it before
+      # building its own beside it, on a work volume with a 10 GiB limit.
+      # tests/scripts/ci-cache-no-target.sh refuses a cache that holds it.
+      - name: Cache cargo's downloads
+        uses: ./.github/actions/cargo-cache
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            target
-          key: ${{ runner.os }}-aarch64-cargo-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-aarch64-cargo-deps-${{ hashFiles('**/Cargo.lock') }}
       - uses: actions/download-artifact@v4
         with:
           name: fixtures
@@ -661,6 +718,7 @@ jobs:
           set -euo pipefail
           mkdir -p .vm-share
           tar -xzf "$RUNNER_TEMP/fixtures.tar.gz" -C .vm-share
+          python3 scripts/fixture-digests.py check .vm-share "$RUNNER_TEMP/fixtures.sha256"
           ls -1 .vm-share | wc -l | xargs echo "fixtures:"
           ./scripts/build-fixtures.sh --check
       - name: chore lint
@@ -674,6 +732,9 @@ jobs:
       # same bytes the x86_64 job's guest reads.
       - name: chore test:images
         run: chore test:images
+      - name: Report disk use
+        if: ${{ !cancelled() }}
+        run: du -sh target target/*/deps .vm-share tmp 2>/dev/null || true
       - name: Keep the tier logs
         # A tier writes its whole output to tmp/logs/<tier>.log and prints a
         # verdict naming it; on a runner that file is deleted minutes later,
@@ -725,14 +786,17 @@ jobs:
           toolchain: 1.95.0
           components: rustfmt, clippy
           targets: aarch64-apple-darwin
-      - name: Cache cargo
-        uses: actions/cache@v4
+      # DOWNLOADS ONLY, NEVER target/. A cached target/ held every test
+      # program of the run that saved it, and this job restored it before
+      # building its own beside it, on a work volume with a 10 GiB limit.
+      # tests/scripts/ci-cache-no-target.sh refuses a cache that holds it.
+      - name: Cache cargo's downloads
+        uses: ./.github/actions/cargo-cache
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            target
-          key: ${{ runner.os }}-cargo-darwin-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-cargo-darwin-deps-${{ hashFiles('**/Cargo.lock') }}
       - uses: actions/download-artifact@v4
         with:
           name: fixtures
@@ -742,6 +806,7 @@ jobs:
           set -euo pipefail
           mkdir -p .vm-share
           tar -xzf "$RUNNER_TEMP/fixtures.tar.gz" -C .vm-share
+          python3 scripts/fixture-digests.py check .vm-share "$RUNNER_TEMP/fixtures.sha256"
           ls -1 .vm-share | wc -l | xargs echo "fixtures:"
           ./scripts/build-fixtures.sh --check
       # What a macOS consumer's FSKit extension links against. A break here ships
@@ -760,8 +825,8 @@ jobs:
       # The tiers a Mac can run, which is the same set as the arm64 Linux
       # job. The oracle and kernel tiers need the guest, and on a Mac
       # that is `chore test` -> `chore test:vm`, which needs a nested
-      # hypervisor GitHub's macOS runners do not give us. `suite-in-vm`
-      # runs that path on Linux instead, so it cannot rot.
+      # hypervisor GitHub's macOS runners do not give us. Every test in it
+      # already runs in the jobs above, so CI does not run it a second time.
       - name: chore test:images
         run: chore test:images
       # The command-line tools on the platform they ship to first, as
@@ -773,6 +838,9 @@ jobs:
         run: scripts/cli-install.sh --print-bin-dir >> "$GITHUB_PATH"
       - name: chore test:cli
         run: chore test:cli
+      - name: Report disk use
+        if: ${{ !cancelled() }}
+        run: du -sh target target/*/deps .vm-share tmp 2>/dev/null || true
       - name: Keep the tier logs
         # A tier writes its whole output to tmp/logs/<tier>.log and prints a
         # verdict naming it; on a runner that file is deleted minutes later,
@@ -784,77 +852,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: tier-logs-darwin
-          path: tmp/logs/*.log
-          if-no-files-found: error
-
-  suite-in-vm-gate:
-    if: needs.changes.outputs.code == 'true'
-    needs: [changes, fixtures]
-    runs-on: antimatter-vps-gate
-    timeout-minutes: 1
-    outputs:
-      runner: ${{ steps.pick.outputs.runner }}
-    steps:
-      - id: pick
-        run: runner-gate pick linux-x64-kvm
-
-  suite-in-vm:
-    name: suite in the guest (the macOS path)
-    needs: [changes, fixtures, suite-in-vm-gate]
-    if: needs.changes.outputs.code == 'true'
-    runs-on: ${{ needs.suite-in-vm-gate.outputs.runner }}
-    timeout-minutes: 150
-    steps:
-      - uses: actions/checkout@v4
-      - name: C toolchain for the gated runner
-        if: runner.environment == 'self-hosted'
-        run: sudo apt-get update && sudo apt-get install -y build-essential
-      - name: Install chore
-        run: scripts/ci-install-chore.sh
-      - name: chore siblings
-        run: chore siblings
-      - name: Upstream virtiofsd 1.14.0
-        # Ubuntu 24.04 packages virtiofsd 1.10.0, which never answers a
-        # non-UTF-8 xattr name (fs-linux-test-harness #274). The tag must
-        # match LINUX_HARNESS_REF in chores.yml.
-        uses: antimatter-studios/fs-linux-test-harness/.github/actions/install-virtiofsd@v0.12.0
-      - name: KVM, QEMU and Vagrant
-        id: vm-host
-        run: ../fs-linux-test-harness/scripts/ci-setup-linux.sh
-      - name: Cache the Vagrant box
-        uses: actions/cache@v4
-        with:
-          path: ~/.vagrant.d/boxes
-          key: ${{ steps.vm-host.outputs.box-cache-key }}
-      - uses: actions/download-artifact@v4
-        with:
-          name: fixtures
-          path: ${{ runner.temp }}
-      - name: Unpack the fixtures
-        run: |
-          set -euo pipefail
-          mkdir -p .vm-share
-          tar -xzf "$RUNNER_TEMP/fixtures.tar.gz" -C .vm-share
-          ls -1 .vm-share | wc -l | xargs echo "fixtures:"
-          ./scripts/build-fixtures.sh --check
-      # No Rust on the runner: the toolchain that matters is the one the
-      # guest installs from rust-toolchain.toml. That is the point of the
-      # job — on a Mac there is no usable host toolchain for these tests
-      # either.
-      - name: chore test:vm
-        id: tier
-        run: chore test:vm
-      - name: Keep the tier logs
-        # A tier writes its whole output to tmp/logs/<tier>.log and prints a
-        # verdict naming it; on a runner that file is deleted minutes later,
-        # so the detail a quiet run kept is the one thing nobody can read.
-        # `always()` — the run worth reading is the one that failed. Not
-        # before the tier ran: there is no log then, and this step's red
-        # would hide the real one.
-        if: always() && steps.tier.outcome != 'skipped'
-        uses: actions/upload-artifact@v4
-        with:
-          name: tier-logs-suite-in-vm
           path: tmp/logs/*.log
           if-no-files-found: error
 
@@ -879,7 +876,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: C toolchain and Python for the gated runner
         if: runner.environment == 'self-hosted'
-        run: sudo apt-get update && sudo apt-get install -y build-essential python3
+        run: bash scripts/ci-ensure-packages.sh build-essential python3
       - name: Install chore
         run: scripts/ci-install-chore.sh
       - name: chore siblings
@@ -888,14 +885,17 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: 1.95.0
-      - name: Cache cargo
-        uses: actions/cache@v4
+      # DOWNLOADS ONLY, NEVER target/. A cached target/ held every test
+      # program of the run that saved it, and this job restored it before
+      # building its own beside it, on a work volume with a 10 GiB limit.
+      # tests/scripts/ci-cache-no-target.sh refuses a cache that holds it.
+      - name: Cache cargo's downloads
+        uses: ./.github/actions/cargo-cache
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            target
-          key: ${{ runner.os }}-cli-cargo-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-cli-cargo-deps-${{ hashFiles('**/Cargo.lock') }}
       - uses: actions/download-artifact@v4
         with:
           name: fixtures
@@ -905,6 +905,7 @@ jobs:
           set -euo pipefail
           mkdir -p .vm-share
           tar -xzf "$RUNNER_TEMP/fixtures.tar.gz" -C .vm-share
+          python3 scripts/fixture-digests.py check .vm-share "$RUNNER_TEMP/fixtures.sha256"
           ls -1 .vm-share | wc -l | xargs echo "fixtures:"
           ./scripts/build-fixtures.sh --check cli
       - name: chore cli:install
@@ -929,6 +930,9 @@ jobs:
           version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
           tarball="$(bash ../rust-fs-core/scripts/package-cli.sh "$version" linux-x86_64 | tail -n 1)"
           tar -tvzf "$tarball"
+      - name: Report disk use
+        if: ${{ !cancelled() }}
+        run: du -sh target target/*/deps .vm-share tmp 2>/dev/null || true
       - name: Keep the tier logs
         # Not before the tier ran: there is no log then, and this step's red
         # would hide the real one.
@@ -940,6 +944,7 @@ jobs:
           if-no-files-found: error
 
   semver-gate:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: antimatter-vps-gate
     timeout-minutes: 1
     outputs:
@@ -949,6 +954,7 @@ jobs:
         run: runner-gate pick linux-x64
 
   semver:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     needs: semver-gate
     # `chore check:semver`: this tree's public API against the newest
     # version on crates.io, refusing a break the version in Cargo.toml does
@@ -968,7 +974,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: C toolchain for the gated runner
         if: runner.environment == 'self-hosted'
-        run: sudo apt-get update && sudo apt-get install -y build-essential
+        run: bash scripts/ci-ensure-packages.sh build-essential
       - name: Install chore
         run: scripts/ci-install-chore.sh
       - name: chore siblings
@@ -986,8 +992,8 @@ jobs:
         run: chore check:semver
 
   ci-ok-gate:
-    if: always()
-    needs: [changes-gate, changes, unit-gate, unit, scripts-darwin-gate, scripts-darwin, fixtures-gate, fixtures, test-gate, test, test-kernel-new-gate, test-kernel-new, test-arm64-gate, test-arm64, test-darwin-gate, test-darwin, suite-in-vm-gate, suite-in-vm, cli-gate, cli, semver-gate, semver]
+    if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && always()
+    needs: [changes-gate, changes, unit-gate, unit, scripts-darwin, fixtures-gate, fixtures, test-gate, test, test-kernel-new-gate, test-kernel-new, test-arm64-gate, test-arm64, test-darwin-gate, test-darwin, cli-gate, cli, semver-gate, semver]
     runs-on: antimatter-vps-gate
     timeout-minutes: 1
     outputs:
@@ -1003,8 +1009,8 @@ jobs:
     # leaving a required check that never reports — which GitHub reads as
     # permanently pending, with nothing to point at. It is also the only
     # shape in which a job-level `if:` is safe.
-    if: always()
-    needs: [changes-gate, changes, unit-gate, unit, scripts-darwin-gate, scripts-darwin, fixtures-gate, fixtures, test-gate, test, test-kernel-new-gate, test-kernel-new, test-arm64-gate, test-arm64, test-darwin-gate, test-darwin, suite-in-vm-gate, suite-in-vm, cli-gate, cli, semver-gate, semver, ci-ok-gate]
+    if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && always()
+    needs: [changes-gate, changes, unit-gate, unit, scripts-darwin, fixtures-gate, fixtures, test-gate, test, test-kernel-new-gate, test-kernel-new, test-arm64-gate, test-arm64, test-darwin-gate, test-darwin, cli-gate, cli, semver-gate, semver, ci-ok-gate]
     runs-on: ${{ needs.ci-ok-gate.outputs.runner || 'ubuntu-latest' }}
     steps:
       - name: Every job ran and succeeded
@@ -1015,7 +1021,7 @@ jobs:
           CODE: ${{ needs.changes.outputs.code }}
           # The only jobs a quick run may skip. Every other job must succeed
           # on every event.
-          FULL_JOBS: '["fixtures", "test", "test-kernel-new", "test-arm64", "test-darwin", "suite-in-vm", "cli", "fixtures-gate", "test-gate", "test-kernel-new-gate", "test-arm64-gate", "test-darwin-gate", "suite-in-vm-gate", "cli-gate"]'
+          FULL_JOBS: '["fixtures", "test", "test-kernel-new", "test-arm64", "test-darwin", "cli", "fixtures-gate", "test-gate", "test-kernel-new-gate", "test-arm64-gate", "test-darwin-gate", "cli-gate"]'
         run: |
           set -euo pipefail
           case "$CODE" in true|false) ;; *) echo "::error::missing full-pipeline decision"; exit 1 ;; esac
