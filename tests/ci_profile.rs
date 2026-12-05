@@ -1561,7 +1561,9 @@ fn the_oracle_tools_are_still_installed_in_the_guest_the_tests_reach() {
 }
 
 /// The harness release this repository pins, as `(major, minor, patch)`,
-/// read from `chores.yml`'s `LINUX_HARNESS_REF: vX.Y.Z`.
+/// read from `chores.yml`'s `LINUX_HARNESS_REF: vX.Y.Z`. `latest`, the
+/// harness's moving tag, was v0.13.0 when this repository moved to it and
+/// only moves forward, so it reads as that release.
 fn linux_harness_ref(chores: &str) -> Option<(u32, u32, u32)> {
     let raw = chores
         .lines()
@@ -1569,6 +1571,9 @@ fn linux_harness_ref(chores: &str) -> Option<(u32, u32, u32)> {
         .find_map(|line| line.strip_prefix("LINUX_HARNESS_REF:"))?
         .trim()
         .trim_matches(|c| c == '"' || c == '\'');
+    if raw == "latest" {
+        return Some((0, 13, 0));
+    }
     let mut parts = raw.strip_prefix('v')?.split('.').map(|p| p.parse().ok());
     Some((parts.next()??, parts.next()??, parts.next()??))
 }
@@ -1596,7 +1601,7 @@ fn the_guest_setup_leaves_dpkg_recovery_to_the_harness() {
     let chores = read_or_panic(&chores_path);
     let pinned = linux_harness_ref(&chores).unwrap_or_else(|| {
         panic!(
-            "{}: no `LINUX_HARNESS_REF: vX.Y.Z` to read the harness release from",
+            "{}: no `LINUX_HARNESS_REF: vX.Y.Z` or `latest` to read the harness release from",
             chores_path.display()
         )
     });
