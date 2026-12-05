@@ -223,3 +223,97 @@ fn a_same_length_overwrite_on_v4_is_what_the_kernel_reads() {
     );
     repair::assert_agreed(&out, "a v4 volume after an overwrite in place");
 }
+
+/// `fs.xfs IMAGE write --atomic PATH` with `bytes` on stdin.
+fn write_atomic(image: &str, path: &str, bytes: &[u8]) -> std::process::Output {
+    use std::io::Write;
+    let mut child = tool("fs.xfs")
+        .args([image, "write", "--atomic", path])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn fs.xfs write --atomic");
+    child.stdin.take().unwrap().write_all(bytes).unwrap();
+    child.wait_with_output().unwrap()
+}
+
+/// `write --atomic` (#668): the replaced file is what the kernel reads,
+/// `xfs_repair -n` grades the volume before and after the kernel's mount,
+/// and the kernel replays the rename record a crash right after it would
+/// leave in the log.
+#[test]
+fn the_kernel_reads_what_write_atomic_replaced_and_replays_its_rename() {
+    use fs_core::FileDevice;
+    use fs_xfs::Filesystem;
+    use std::sync::Arc;
+
+    let copy = scratch::Volume::copy_of(
+        SUITE,
+        &fixture("xfscli-v5.img"),
+        &format!("{}-atomic-v5.img", std::process::id()),
+    );
+    let image = copy.path().to_str().unwrap();
+    wrote(image, "/swap", &pattern(70_000, 11));
+    let new = pattern(123_457, 12);
+    let out = write_atomic(image, "/swap", &new);
+    assert!(out.status.success(), "{}", stderr(&out));
+    graded(image, "write --atomic /swap");
+
+    // The crash the cut tests stop at last: the rename is in the log and
+    // the volume was never released. The kernel replays it.
+    let crashed = pattern(4097, 13);
+    {
+        let open = || Filesystem::mount_rw(Arc::new(FileDevice::open_rw(image).unwrap())).unwrap();
+        let fs = open();
+        let root = fs.superblock().rootino;
+        let (ino, _) = fs.create_file(root, b".stage", 0o100_644).unwrap();
+        fs.write_into_empty_file(ino, &crashed).unwrap();
+        fs.unmount().unwrap();
+        let fs = open();
+        fs.rename(root, b".stage", root, b"swap").unwrap();
+        drop(fs);
+    }
+    let dirty = stdout(&ok(tool("fs.xfs").args([image, "get", "dirty", "--text"])));
+    assert_eq!(dirty.trim(), "true", "the rename left nothing in the log");
+    let out = with_kernel(
+        image,
+        "sha256sum swap; ls -A | grep -c '^.stage$' | sed 's/^/STAGES /'",
+    );
+    assert!(
+        out.contains("MOUNT_OK"),
+        "the kernel would not mount it:\n{out}"
+    );
+    assert!(
+        out.contains(&format!("{}  swap", sha256_hex(&crashed))),
+        "the kernel's replay does not leave the renamed contents under the name:\n{out}"
+    );
+    assert!(
+        out.contains("STAGES 0"),
+        "the staged name survived the replay:\n{out}"
+    );
+    repair::assert_agreed(&out, "write --atomic's rename, replayed by the kernel");
+}
+
+/// On v4 `write --atomic` refuses with exit 3 and the image is unchanged.
+#[test]
+fn write_atomic_on_v4_refuses_and_changes_nothing() {
+    let copy = scratch::Volume::copy_of(
+        SUITE,
+        &fixture("xfscli-v4.img"),
+        &format!("{}-atomic-v4.img", std::process::id()),
+    );
+    let image = copy.path().to_str().unwrap();
+    let before = common::image::Snapshot::of(image);
+    let out = write_atomic(image, "/medium.bin", &pattern(262_144, 14));
+    assert_eq!(out.status.code(), Some(3), "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains(
+            "--atomic: this is an XFS v4 volume, where this driver cannot create the \
+             temporary file; nothing was written"
+        ),
+        "{}",
+        stderr(&out)
+    );
+    before.assert_unchanged(image, "write --atomic on v4");
+}

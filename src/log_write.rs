@@ -180,19 +180,53 @@ fn inode_alignment(sb: &Superblock) -> Option<u32> {
         .then_some(sb.inoalignmt - 1)
 }
 
-/// The group block of the chunk holding group-relative inode `agino`, from
-/// the group's inode B+tree records (`xfs_imap_lookup`): the record with the
-/// greatest start at or below it, if that chunk's 64 inodes reach it.
-pub(crate) fn chunk_block_of(
+/// The group block of the chunk holding group-relative inode `agino`, found
+/// as `xfs_imap_lookup` finds it: one descent of the group's inode B+tree to
+/// the record with the greatest start at or below the inode
+/// ([`crate::inode_btree::lookup`]), and `None` when that record's 64 inodes
+/// do not reach it. Linux refuses that case rather than look further, so this
+/// does not take another record that holds the inode (#677).
+///
+/// # Errors
+///
+/// As [`crate::inode_btree::lookup`], and
+/// [`crate::inode_btree::check_chunk_starts`] for a record that does not
+/// describe inodes in a group of `length` blocks.
+pub(crate) fn chunk_block_of<F>(
+    sb: &Superblock,
+    agi: &crate::ag::Agi,
+    length: u32,
+    agino: u32,
+    read_agblock: F,
+) -> Result<Option<u32>>
+where
+    F: FnMut(u32) -> Result<Vec<u8>>,
+{
+    let Some(chunk) = crate::inode_btree::lookup(sb, agi, agino, read_agblock)? else {
+        return Ok(None);
+    };
+    crate::inode_btree::check_chunk_starts(sb, agi.seqno, length, std::slice::from_ref(&chunk))?;
+    let reaches = agino
+        .checked_sub(chunk.startino)
+        .is_some_and(|n| n < u32::from(crate::inode_btree::INODES_PER_CHUNK));
+    Ok(reaches.then_some(chunk.startino >> sb.inopblog))
+}
+
+/// [`chunk_block_of`] over records already in memory: those of a group whose
+/// inode B+tree the current operation changes, as it leaves them (#681). The
+/// record with the greatest start at or below the inode, and `None` unless its
+/// 64 inodes reach it.
+pub(crate) fn chunk_block_in(
     sb: &Superblock,
     chunks: &[crate::inode_btree::InodeChunk],
     agino: u32,
 ) -> Option<u32> {
-    chunks
+    let chunk = chunks
         .iter()
-        .filter(|c| c.startino <= agino && agino - c.startino < 64)
-        .map(|c| c.startino >> sb.inopblog)
-        .max()
+        .filter(|c| c.startino <= agino)
+        .max_by_key(|c| c.startino)?;
+    (agino - chunk.startino < u32::from(crate::inode_btree::INODES_PER_CHUNK))
+        .then_some(chunk.startino >> sb.inopblog)
 }
 
 impl Filesystem {
@@ -211,8 +245,9 @@ impl Filesystem {
     /// [`Error::BadSuperblock`] for an inode in a group the volume does not
     /// have, a block past its group's end, a cluster that would run past the
     /// group's end (Linux refuses to map those too), or an unaligned inode no
-    /// chunk in the inode B+tree holds; and as [`crate::inode_btree::Trees::open`]
-    /// when that tree is read. Nothing is written in any of these cases.
+    /// chunk in the inode B+tree holds; and as [`chunk_block_of`] when that
+    /// tree is read, which reads the AGI and one path from the tree's root to
+    /// a leaf (#676). Nothing is written in any of these cases.
     pub fn inode_buffer(&self, ino: u64) -> Result<InodeBuffer> {
         self.inode_buffer_seeing(ino, None)
     }
@@ -248,10 +283,21 @@ impl Filesystem {
         } else {
             let agino = (agbno << sb.inopblog) | index;
             let found = match pending {
-                Some((group, chunks)) if group == ag => chunk_block_of(sb, chunks, agino),
+                Some((group, chunks)) if group == ag => chunk_block_in(sb, chunks, agino),
                 _ => {
-                    let trees = crate::inode_btree::Trees::open(sb, self.device(), ag)?;
-                    chunk_block_of(sb, trees.chunks(), agino)
+                    let agi = self.read_agi(ag)?;
+                    let start = sb.ag_offset(ag);
+                    let read = |agblock: u32| -> Result<Vec<u8>> {
+                        let mut raw = vec![0u8; sb.blocksize as usize];
+                        self.device().read_at(
+                            start + u64::from(agblock) * u64::from(sb.blocksize),
+                            &mut raw,
+                        )?;
+                        Ok(raw)
+                    };
+                    // At most `agblocks`, so it fits.
+                    let length = u32::try_from(length).unwrap_or(sb.agblocks);
+                    chunk_block_of(sb, &agi, length, agino, read)?
                 }
             };
             found.ok_or_else(|| {
@@ -1399,24 +1445,136 @@ mod tests {
         );
     }
 
+    /// The inode B+tree over `starts` (full chunks, in the order given),
+    /// laid out by the writer's own builder at group blocks from 1000 up, and
+    /// the AGI that points at it.
+    fn inode_tree(
+        sb: &Superblock,
+        starts: &[u32],
+    ) -> (crate::ag::Agi, std::collections::HashMap<u32, Vec<u8>>) {
+        use crate::inode_btree::{encode, encode_key, shape, InodeChunk, Which};
+        let shape = shape(Which::All, sb.is_v5());
+        let chunks: Vec<InodeChunk> = starts
+            .iter()
+            .map(|&startino| InodeChunk {
+                startino,
+                holemask: 0,
+                count: 64,
+                freecount: 0,
+                free: 0,
+            })
+            .collect();
+        let levels = crate::ag_btree::plan(shape, sb.blocksize, sb.is_v5(), chunks.len())
+            .expect("plan the tree");
+        let blocks: Vec<u32> = (1000..).take(levels.iter().sum()).collect();
+        let sparse = sb.has_sparse_inodes();
+        let built = crate::ag_btree::build(
+            sb,
+            shape,
+            0,
+            &chunks,
+            &blocks,
+            |buf, at, c| encode(buf, at, c, sparse),
+            |buf, at, below| encode_key(buf, at, &below[0]),
+        )
+        .expect("build the tree");
+        let agi = crate::ag::Agi {
+            seqno: 0,
+            length: sb.agblocks,
+            count: 64 * starts.len() as u32,
+            root: *blocks.last().unwrap(),
+            level: levels.len() as u32,
+            freecount: 0,
+            newino: starts[0],
+            free_root: 0,
+            free_level: 0,
+            unlinked: [u32::MAX; crate::ag::XFS_AGI_UNLINKED_BUCKETS],
+        };
+        (
+            agi,
+            built.into_iter().map(|b| (b.agblock, b.bytes)).collect(),
+        )
+    }
+
+    /// `chunk_block_of` over `tree`, and how many of its blocks it read.
+    fn looked_up(
+        sb: &Superblock,
+        (agi, tree): &(crate::ag::Agi, std::collections::HashMap<u32, Vec<u8>>),
+        agino: u32,
+    ) -> (Option<u32>, usize) {
+        let mut reads = 0;
+        let found = chunk_block_of(sb, agi, sb.agblocks, agino, |b| {
+            reads += 1;
+            Ok(tree[&b].clone())
+        })
+        .expect("look the inode up");
+        (found, reads)
+    }
+
     /// Where the alignment does not say where a chunk starts, the inode
     /// B+tree does: the record with the greatest start at or below the inode.
     #[test]
     fn the_chunk_of_an_unaligned_inode_comes_from_the_inode_tree() {
         let sb = unaligned_4k();
-        let chunk = |block: u32| crate::inode_btree::InodeChunk {
-            startino: block << sb.inopblog,
-            holemask: 0,
-            count: 64,
-            freecount: 0,
-            free: 0,
-        };
-        let chunks = [chunk(9), chunk(65), chunk(130)];
+        let tree = inode_tree(
+            &sb,
+            &[9 << sb.inopblog, 65 << sb.inopblog, 130 << sb.inopblog],
+        );
         let agino = (68 << sb.inopblog) | 3;
-        assert_eq!(chunk_block_of(&sb, &chunks, agino), Some(65));
-        assert_eq!(chunk_block_of(&sb, &chunks, 8 << sb.inopblog), None);
+        assert_eq!(looked_up(&sb, &tree, agino), (Some(65), 1));
+        assert_eq!(looked_up(&sb, &tree, 8 << sb.inopblog).0, None);
         // Past the chunk's 64 inodes: no record holds it.
-        assert_eq!(chunk_block_of(&sb, &chunks, (73 << sb.inopblog) | 1), None);
+        assert_eq!(looked_up(&sb, &tree, (73 << sb.inopblog) | 1).0, None);
+    }
+
+    /// The lookup reads one block per level of the tree, not the tree (#676),
+    /// and answers as the greatest start at or below the inode does. Three
+    /// levels on 1 KiB blocks: 7,300 chunks, every other 32-block stretch.
+    #[test]
+    fn an_unaligned_inode_is_found_by_reading_one_path_of_a_three_level_tree() {
+        let plan = crate::mkfs::plan(
+            512 * 1024 * 1024,
+            &crate::mkfs::Options {
+                block_size: 1024,
+                agcount: Some(1),
+                ..Default::default()
+            },
+        )
+        .expect("plan");
+        let mut sb = plan.superblock().clone();
+        sb.inoalignmt = 1;
+        let first = 2000 << sb.inopblog;
+        let starts: Vec<u32> = (0..7300).map(|k| first + k * 128).collect();
+        let tree = inode_tree(&sb, &starts);
+        assert_eq!(tree.0.level, 3, "the tree is three levels deep");
+        assert!(tree.1.len() > 100, "{} blocks", tree.1.len());
+
+        let expect = |agino: u32| {
+            starts
+                .iter()
+                .rev()
+                .find(|&&s| s <= agino)
+                .filter(|&&s| agino - s < 64)
+                .map(|&s| s >> sb.inopblog)
+        };
+        for agino in (first - 64..first + 7300 * 128 + 64).step_by(37) {
+            let (found, reads) = looked_up(&sb, &tree, agino);
+            assert_eq!(found, expect(agino), "inode {agino}");
+            assert_eq!(reads, 3, "inode {agino}: one block per level");
+        }
+    }
+
+    /// Linux takes the record its binary search stops at, the greatest start
+    /// at or below the inode on a block in order, and refuses when that one
+    /// does not hold the inode (#677). On a leaf out of order it stops at 64,
+    /// whose chunk ends at 127, so inode 200 is refused although the record
+    /// at 192 holds it; the old scan took 192.
+    #[test]
+    fn the_record_is_the_one_linux_stops_at_even_when_another_holds_the_inode() {
+        let sb = unaligned_4k();
+        let tree = inode_tree(&sb, &[64, 320, 192]);
+        assert_eq!(looked_up(&sb, &tree, 200), (None, 1));
+        assert_eq!(looked_up(&sb, &tree, 100), (Some(64 >> sb.inopblog), 1));
     }
 
     /// The published 0.14.2 call still builds and still answers as it did:
@@ -1439,6 +1597,42 @@ mod tests {
                 len: 32,
                 boffset: 15872
             }
+        );
+    }
+
+    /// The in-memory lookup a create uses for the records it is changing
+    /// (#681) answers as `xfs_imap_lookup` does: the greatest start at or
+    /// below the inode, and nothing when that record does not reach it, even
+    /// if an overlapping earlier one would.
+    #[test]
+    fn a_pending_record_is_found_as_linux_finds_it() {
+        let sb = unaligned_4k();
+        let chunk = |block: u32| crate::inode_btree::InodeChunk {
+            startino: block << sb.inopblog,
+            holemask: 0,
+            count: 64,
+            freecount: 64,
+            free: u64::MAX,
+        };
+        let chunks = [chunk(9), chunk(24), chunk(65)];
+        assert_eq!(chunk_block_in(&sb, &chunks, 24 << sb.inopblog), Some(24));
+        assert_eq!(
+            chunk_block_in(&sb, &chunks, (27 << sb.inopblog) | 5),
+            Some(24)
+        );
+        assert_eq!(chunk_block_in(&sb, &chunks, 8 << sb.inopblog), None);
+        assert_eq!(chunk_block_in(&sb, &chunks, 40 << sb.inopblog), None);
+        // Overlapping records, blocks 9..=16 and 12..=19: block 16 is in both,
+        // and the greatest start, 12, is the one taken. Block 18, after a record
+        // ending at 16 and before one starting at 20, is in neither.
+        let overlapping = [chunk(9), chunk(12)];
+        assert_eq!(
+            chunk_block_in(&sb, &overlapping, 16 << sb.inopblog),
+            Some(12)
+        );
+        assert_eq!(
+            chunk_block_in(&sb, &[chunk(9), chunk(20)], 18 << sb.inopblog),
+            None
         );
     }
 

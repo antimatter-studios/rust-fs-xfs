@@ -27,8 +27,10 @@ use fs_xfs::log::{BBSIZE, XLOG_HEADER_MAGIC};
 use fs_xfs::mkfs::{self, Options};
 use fs_xfs::superblock::{version_flags, Superblock};
 use fs_xfs::Filesystem;
+use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 /// Where this suite's scratch volume lives, under `.vm-share/scratch/` (#223).
 const SUITE: &str = "inode_log_cluster";
@@ -214,6 +216,111 @@ fn an_inode_whose_cluster_runs_past_the_last_group_is_refused_before_writing() {
     }
 }
 
+/// Clear the superblock's inode-alignment bit, so every chunk is looked up
+/// in the inode B+tree, as on `mkfs.xfs -i align=0`.
+fn clear_align_bit(dev: &dyn BlockDevice, sb: &Superblock) {
+    let mut primary = vec![0u8; usize::from(sb.sectsize)];
+    dev.read_at(0, &mut primary).expect("read the superblock");
+    let versionnum = u16::from_be_bytes([primary[100], primary[101]]) & !version_flags::ALIGNBIT;
+    primary[100..102].copy_from_slice(&versionnum.to_be_bytes());
+    fs_xfs::super_write::stamp_crc(&mut primary);
+    dev.write_at(0, &primary).expect("write the superblock");
+}
+
+/// Group 0's `agi_root` and `agi_level`, after magic, version, sequence,
+/// length and count.
+fn inode_tree_root(dev: &dyn BlockRead, sb: &Superblock) -> (u32, u32) {
+    let sector = u64::from(sb.sectsize);
+    let mut agi = vec![0u8; sb.sectsize as usize];
+    dev.read_at(2 * sector, &mut agi).expect("read the AGI");
+    (be32(&agi, 20), be32(&agi, 24))
+}
+
+/// A sparse in-memory device that counts the reads made through it: the
+/// volume below is made and filled thousands of times over, which on a file
+/// costs a minute of syncs and here costs none.
+struct Counted(Mutex<BTreeMap<u64, Box<[u8; 512]>>>, AtomicU64);
+
+const VOLUME: u64 = 300 * 1024 * 1024;
+
+impl BlockRead for Counted {
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> fs_core::Result<()> {
+        self.1.fetch_add(1, Ordering::Relaxed);
+        let sectors = self.0.lock().unwrap();
+        for (i, byte) in buf.iter_mut().enumerate() {
+            let at = offset + i as u64;
+            *byte = sectors
+                .get(&(at / 512))
+                .map_or(0, |s| s[(at % 512) as usize]);
+        }
+        Ok(())
+    }
+    fn size_bytes(&self) -> u64 {
+        VOLUME
+    }
+}
+
+impl BlockDevice for Counted {
+    fn write_at(&self, offset: u64, buf: &[u8]) -> fs_core::Result<()> {
+        common::sparse::write(&mut self.0.lock().unwrap(), 512, 0, offset, buf);
+        Ok(())
+    }
+    fn is_writable(&self) -> bool {
+        true
+    }
+}
+
+/// On a volume without the inode alignment, the cluster of a logged inode is
+/// found by reading the AGI and one path of the inode B+tree, root to leaf,
+/// not the whole of both inode trees (#676). Here the tree is two levels deep
+/// (4,000 inodes on 1 KiB blocks, 60 chunks to a leaf), and every answer is
+/// the one the alignment gives on the same volume before its bit is cleared.
+/// At most: what a cache above the device holds is not read again, and
+/// the exact count is `log_write`'s unit test on a three-level tree.
+#[test]
+fn an_unaligned_inode_is_found_by_reading_one_path_of_the_inode_tree() {
+    let dev = Arc::new(Counted(Mutex::new(BTreeMap::new()), AtomicU64::new(0)));
+    let options = Options {
+        block_size: BLOCK,
+        agcount: Some(1),
+        ..Options::default()
+    };
+    let sb = mkfs::format(dev.as_ref(), &options).expect("format");
+    let aligned: Vec<_> = {
+        let fs = Filesystem::mount_rw(dev.clone() as Arc<dyn BlockDevice>).expect("mount rw");
+        let inos: Vec<u64> = (0..4000)
+            .map(|i| {
+                fs.create_file(sb.rootino, format!("f{i}").as_bytes(), 0o644)
+                    .expect("create")
+                    .0
+            })
+            .collect();
+        let found = inos
+            .iter()
+            .step_by(97)
+            .map(|&ino| (ino, fs.inode_buffer(ino).expect("the aligned cluster")))
+            .collect();
+        fs.unmount().expect("unmount");
+        found
+    };
+    clear_align_bit(dev.as_ref(), &sb);
+    let (_, levels) = inode_tree_root(dev.as_ref(), &sb);
+    assert_eq!(levels, 2, "the inode B+tree this test depends on");
+
+    let fs = Filesystem::mount(dev.clone() as Arc<dyn BlockRead>).expect("mount");
+    assert!(aligned.len() > 40);
+    for (ino, want) in aligned {
+        dev.1.store(0, Ordering::Relaxed);
+        let got = fs.inode_buffer(ino).expect("the looked-up cluster");
+        assert_eq!(got, want, "inode {ino}");
+        let reads = dev.1.load(Ordering::Relaxed);
+        assert!(
+            reads <= 1 + u64::from(levels),
+            "inode {ino}: {reads} reads, more than the AGI and one block per level"
+        );
+    }
+}
+
 /// A write whose inode's cluster cannot be found writes nothing, not even the
 /// file's data (#674 review). On a volume without the inode alignment the
 /// chunk comes from the inode B+tree, and here that tree's root is broken,
@@ -244,19 +351,8 @@ fn a_write_whose_inode_cluster_cannot_be_found_leaves_the_image_unchanged() {
     // the inode B+tree the lookup reads.
     {
         let dev = FileDevice::open_rw(&path).expect("open read-write");
-        let sector = usize::from(sb.sectsize);
-        let mut primary = vec![0u8; sector];
-        dev.read_at(0, &mut primary).expect("read the superblock");
-        let versionnum =
-            u16::from_be_bytes([primary[100], primary[101]]) & !version_flags::ALIGNBIT;
-        primary[100..102].copy_from_slice(&versionnum.to_be_bytes());
-        fs_xfs::super_write::stamp_crc(&mut primary);
-        dev.write_at(0, &primary).expect("write the superblock");
-        // `agi_root`, after magic, version, sequence, length and count.
-        let mut agi = vec![0u8; sector];
-        dev.read_at(2 * sector as u64, &mut agi)
-            .expect("read the AGI");
-        let root = u32::from_be_bytes(agi[20..24].try_into().unwrap());
+        clear_align_bit(&dev, &sb);
+        let (root, _) = inode_tree_root(&dev, &sb);
         dev.write_at(u64::from(root) * u64::from(sb.blocksize), &[0u8; 4])
             .expect("break the inode B+tree root's magic");
         dev.flush().expect("flush");
