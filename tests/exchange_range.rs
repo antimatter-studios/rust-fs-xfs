@@ -11,7 +11,6 @@
 //! a volume with a reverse-mapping tree is `tests/exchange_range_oracle.rs`.
 
 use crate::common::volume::FileVolume;
-mod common;
 
 use fs_core::{BlockDevice, BlockRead, FileDevice};
 use fs_xfs::inode::Format;

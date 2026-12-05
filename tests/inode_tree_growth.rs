@@ -11,8 +11,6 @@
 //! the kernel and `xfs_repair` make of the grown tree is
 //! `tests/inode_tree_growth_oracle.rs`.
 
-mod common;
-
 use crate::common::volume::FileVolume;
 use fs_core::{BlockDevice, BlockRead};
 use fs_xfs::Filesystem;

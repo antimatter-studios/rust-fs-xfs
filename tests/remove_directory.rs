@@ -14,8 +14,6 @@
 //! What the kernel and `xfs_repair` make of a removal is
 //! `tests/rmdir_replay_oracle.rs`.
 
-mod common;
-
 use crate::common::volume::FileVolume;
 use fs_core::{BlockDevice, BlockRead, FileDevice};
 use fs_xfs::{Error, Filesystem};

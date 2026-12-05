@@ -14,8 +14,6 @@
 //! ones, so the two-level tree and what the kernel and `xfs_repair` make
 //! of all of it is `tests/node_directories_oracle.rs`.
 
-mod common;
-
 use crate::common::volume::FileVolume;
 use fs_core::{BlockDevice, BlockRead, FileDevice};
 use fs_xfs::Filesystem;

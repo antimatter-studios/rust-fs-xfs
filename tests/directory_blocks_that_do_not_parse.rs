@@ -15,8 +15,6 @@
 //! damage as `dir.unreadable`, which `tests/cli_fsck_oracle.rs` grades
 //! against `xfs_repair -n`.
 
-mod common;
-
 use crate::common::volume::FileVolume;
 use fs_core::{BlockDevice, BlockRead};
 use fs_xfs::Filesystem;

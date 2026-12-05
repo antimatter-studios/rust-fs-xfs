@@ -9,8 +9,6 @@
 //! `xfs_repair -n`, `xfs_db` and the kernel make of a repair is
 //! `tests/counter_repair_kernel.rs`.
 
-mod common;
-
 use crate::common::volume::FileVolume;
 use fs_core::{BlockDevice, BlockRead, FileDevice};
 use fs_xfs::check::Code;

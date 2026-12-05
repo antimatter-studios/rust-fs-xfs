@@ -10,8 +10,6 @@
 //! and no fixture. What `xfs_repair` and the kernel make of the same
 //! calls is `tests/capi_write_ops_oracle.rs`.
 
-mod common;
-
 use crate::common::volume::FileVolume;
 use fs_core::ffi::FsCoreDevice;
 use fs_core::{BlockDevice, BlockRead, FileDevice};
