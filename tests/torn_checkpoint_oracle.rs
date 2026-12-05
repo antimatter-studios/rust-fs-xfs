@@ -29,7 +29,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-mod common;
+use crate::common;
 use common::{kernel_run, oracle, repair, scratch};
 
 const SUITE: &str = "torn_checkpoint_oracle";
@@ -190,7 +190,6 @@ fn replay(volume: &scratch::Volume, what: &str, tag: &str, probe: &str) -> Strin
         r#"
         img=$(mktemp -u /tmp/oracle-XXXXXX.img)
         cp {image} "$img"
-        dmesg -C >/dev/null 2>&1
         m=$(mktemp -d)
         payload={payload_file}
         if mount -o loop,nouuid "$img" "$m"; then

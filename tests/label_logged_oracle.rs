@@ -27,7 +27,7 @@ use fs_core::FileDevice;
 use fs_xfs::Filesystem;
 use std::sync::Arc;
 
-mod common;
+use crate::common;
 use common::{guest_quote, kernel_run, repair, scratch};
 
 const SUITE: &str = "label_logged_oracle";

@@ -33,7 +33,7 @@
 //! capability is a test that can decide it has nothing to do, and this one
 //! covers a format the driver either reads or does not.
 
-mod common;
+use crate::common;
 
 use common::{parent_oracle, repair, Oracle};
 use fs_core::FileDevice;
@@ -115,7 +115,7 @@ fn build(tag: &str, args: &[&str]) -> (PathBuf, Vec<u8>) {
     // The pinned build, in the guest, and its report read as a verdict:
     // a clean exit beside "valuable metadata changes in a log" is the
     // tool declining to look, not this volume being sound (#124).
-    let out = parent_oracle("xfs_repair").arg("-n").arg(&img).output();
+    let out = parent_oracle("xfs_repair").arg("-n").arg(&img).repair();
     repair::assert_agreed(
         &out.repair_report(),
         "the fixture this oracle grades against",
@@ -721,7 +721,10 @@ fn keep_parent_pointers(tag: &str, img: &Path) {
 
     // No mount first: the unmount left a clean log (#439), so the pinned
     // tool grades the volume as the driver left it.
-    let report = parent_oracle("xfs_repair").arg("-n").arg(img).output();
+    let report = parent_oracle("xfs_repair")
+        .arg("-n")
+        .arg(img)
+        .repair_search(&["would"], true);
     let said = report.repair_report();
     repair::assert_agreed(&said, &format!("{tag}: the volume after namespace changes"));
     // `-n` reports what it would change, parent pointers included, and a

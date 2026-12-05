@@ -1,5 +1,5 @@
 //! Attribute writes must survive kernel recovery and independent repair.
-mod common;
+use crate::common;
 
 use common::{kernel_run, oracle, scratch};
 use fs_core::FileDevice;

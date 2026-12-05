@@ -30,7 +30,7 @@ use fs_core::{BlockRead, FileDevice};
 use fs_xfs::Filesystem;
 use std::sync::Arc;
 
-mod common;
+use crate::common;
 use common::{kernel_run, scratch};
 
 /// Where this suite's scratch volumes live: under

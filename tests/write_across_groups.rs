@@ -11,8 +11,7 @@
 //! What the kernel makes of a file placed across groups is
 //! `tests/write_across_groups_oracle.rs`.
 
-#[path = "common/sparse.rs"]
-mod sparse;
+use crate::common::sparse;
 
 use fs_core::{BlockDevice, BlockRead};
 use fs_xfs::alloc_btree::{walk_from_agf, Order};

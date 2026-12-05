@@ -12,8 +12,8 @@
 //! - a copy naming another filesystem, and two damaged copies: the repair
 //!   is refused (exit 4) and the volume is byte for byte what it was.
 
-mod cli_support;
-mod common;
+use crate::cli_support;
+use crate::common;
 
 use cli_support::*;
 use common::image::{first_difference_outside, Snapshot};
@@ -96,7 +96,7 @@ fn a_damaged_copy_under_a_reverse_mapping_btree_is_rewritten() {
     let image = volume.path().to_str().unwrap();
     let (code, said) = fsck_y(image);
     assert_eq!(code, Some(1), "fsck.xfs -y did not repair:\n{said}");
-    let after = oracle("xfs_repair").args(["-n", image]).output();
+    let after = oracle("xfs_repair").args(["-n", image]).repair();
     common::repair::assert_agreed(&after.repair_report(), "rmapbt: after fsck.xfs -y");
     assert_eq!(
         sb_field(image, 1, "logblocks"),
@@ -113,7 +113,7 @@ fn one_damaged_copy_is_rewritten_and_the_reference_agrees() {
     ] {
         let volume = damaged(name, &commands);
         let image = volume.path().to_str().unwrap();
-        let report = oracle("xfs_repair").args(["-n", image]).output();
+        let report = oracle("xfs_repair").args(["-n", image]).repair();
         assert!(
             !report.ok(),
             "{name}: xfs_repair -n finds nothing wrong after {commands:?}:\n{}",
@@ -123,7 +123,7 @@ fn one_damaged_copy_is_rewritten_and_the_reference_agrees() {
 
         let (code, said) = fsck_y(image);
         assert_eq!(code, Some(1), "{name}: fsck.xfs -y did not repair:\n{said}");
-        let after = oracle("xfs_repair").args(["-n", image]).output();
+        let after = oracle("xfs_repair").args(["-n", image]).repair();
         common::repair::assert_agreed(
             &after.repair_report(),
             &format!("{name}: after fsck.xfs -y"),
@@ -179,7 +179,7 @@ fn a_foreign_copy_or_two_damaged_copies_are_refused_and_nothing_is_written() {
     ] {
         let volume = damaged(name, &commands);
         let image = volume.path().to_str().unwrap();
-        let report = oracle("xfs_repair").args(["-n", image]).output();
+        let report = oracle("xfs_repair").args(["-n", image]).repair();
         assert_eq!(
             !report.ok(),
             reference_damage,

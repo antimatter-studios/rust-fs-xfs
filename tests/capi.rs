@@ -22,7 +22,7 @@
 //! `common::fixture` fails and names the task rather than letting the
 //! suite return early and report ok.
 
-mod common;
+use crate::common;
 
 use fs_xfs::capi::*;
 use std::ffi::{c_char, c_void, CStr, CString};

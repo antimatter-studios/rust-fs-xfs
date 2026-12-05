@@ -19,8 +19,8 @@
 //! `cli_write_kernel` gives: a loop mount of a file on the shared folder
 //! mixes two page caches, and `xfs_repair` gets ENOTDIR from it.
 
-mod cli_support;
-mod common;
+use crate::cli_support;
+use crate::common;
 
 use cli_support::*;
 use common::{guest_quote, kernel_run, repair, scratch};

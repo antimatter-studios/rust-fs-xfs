@@ -5,7 +5,7 @@
 //! is every record of the tree, decoded by xfsprogs. The salvage walk has to
 //! return the same records.
 
-mod common;
+use crate::common;
 
 use common::{fixture, oracle};
 use fs_core::FileDevice;

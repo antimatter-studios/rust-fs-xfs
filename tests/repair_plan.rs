@@ -12,8 +12,7 @@
 //! crate's own `mkfs` on a sparse in-memory device. What the reference
 //! tools say about real damage is `tests/cli_repair_plan_oracle.rs`.
 
-#[path = "common/sparse.rs"]
-mod sparse;
+use crate::common::sparse;
 
 use fs_core::{BlockDevice, BlockRead};
 use fs_xfs::check::{Code, Report};

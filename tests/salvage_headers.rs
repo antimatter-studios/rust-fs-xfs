@@ -9,7 +9,7 @@
 //! `tests/salvage_headers_oracle.rs` makes damage with `xfs_db` itself and
 //! asks `xfs_repair -n` to agree.
 
-mod common;
+use crate::common;
 
 use common::{fixture, fixtures_matching, scratch};
 use fs_core::FileDevice;

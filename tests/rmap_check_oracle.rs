@@ -22,8 +22,8 @@
 //! `xfs_repair -n` must find each one, or the case is not damage and the
 //! test says so; then `fsck.xfs` must exit 4 and report the code.
 
-mod cli_support;
-mod common;
+use crate::cli_support;
+use crate::common;
 
 use cli_support::*;
 use common::{kernel_run, oracle, scratch};
@@ -111,7 +111,7 @@ fn rmap_volume(tag: &str) -> scratch::Volume {
     // fault has to be finding the one it made.
     let baseline = oracle("xfs_repair")
         .args(["-n", volume.path().to_str().unwrap()])
-        .output()
+        .repair()
         .repair_report();
     common::repair::assert_agreed(&baseline, &format!("{tag}: the volume before any damage"));
     volume
@@ -141,7 +141,7 @@ fn damaged(source: &scratch::Volume, name: &str, commands: &[String]) -> scratch
 /// What `fsck.xfs --text` said, once it has reported `code`.
 fn assert_found(name: &str, volume: &scratch::Volume, code: &str) -> String {
     let image = volume.path().to_str().unwrap();
-    let repair = oracle("xfs_repair").args(["-n", image]).output();
+    let repair = oracle("xfs_repair").args(["-n", image]).repair();
     let report = repair.repair_report();
     assert!(
         !common::repair::was_blind(&report),

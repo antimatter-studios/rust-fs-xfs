@@ -1,6 +1,6 @@
 //! Recursive metadata against find on a Linux kernel mount, never our fixtures alone.
-mod cli_support;
-mod common;
+use crate::cli_support;
+use crate::common;
 
 use cli_support::*;
 use common::image::sha256_file;

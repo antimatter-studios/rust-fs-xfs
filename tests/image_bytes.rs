@@ -1,7 +1,7 @@
 //! The bounded-memory image helpers (`tests/common/image.rs`, #606): what they
 //! report is what the whole-file reads they replaced would have reported.
 
-mod common;
+use crate::common;
 
 use std::os::unix::fs::{FileExt, MetadataExt};
 

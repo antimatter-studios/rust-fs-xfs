@@ -12,8 +12,7 @@
 //! `xfs_repair` make of the same moves is
 //! `tests/cross_directory_rename_oracle.rs`.
 
-#[path = "common/sparse.rs"]
-mod sparse;
+use crate::common::sparse;
 
 use fs_core::{BlockDevice, BlockRead};
 use fs_xfs::{Error, Filesystem};

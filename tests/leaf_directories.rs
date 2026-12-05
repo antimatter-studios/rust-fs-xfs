@@ -14,8 +14,7 @@
 //! `xfs_repair` make of the same directories is
 //! `tests/leaf_directories_oracle.rs`.
 
-#[path = "common/sparse.rs"]
-mod sparse;
+use crate::common::sparse;
 
 use fs_core::{BlockDevice, BlockRead};
 use fs_xfs::Filesystem;

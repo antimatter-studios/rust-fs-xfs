@@ -16,7 +16,7 @@
 //! Safe, and a file larger than a group is ordinary rather than exotic —
 //! 75 MB groups and a 100 MB file is all it takes.
 
-mod common;
+use crate::common;
 use common::{kernel_run, scratch};
 
 /// Where this suite's scratch volumes live: under

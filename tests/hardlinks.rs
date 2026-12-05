@@ -10,8 +10,7 @@
 //! crate's own `mkfs` on an in-memory device. What the kernel and
 //! `xfs_repair` make of the same links is `tests/hardlinks_oracle.rs`.
 
-#[path = "common/sparse.rs"]
-mod sparse;
+use crate::common::sparse;
 
 use fs_core::{BlockDevice, BlockRead};
 use fs_xfs::{Error, Filesystem};

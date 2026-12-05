@@ -8,8 +8,7 @@
 //! written. What `xfs_db` and `xfs_repair -n` make of a repair is
 //! `tests/cli_superblock_repair_oracle.rs`.
 
-#[path = "common/sparse.rs"]
-mod sparse;
+use crate::common::sparse;
 
 use fs_core::{BlockDevice, BlockRead};
 use fs_xfs::check::Code;

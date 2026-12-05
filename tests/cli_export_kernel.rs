@@ -20,8 +20,8 @@
 //! reason `cli_write_kernel.rs` gives: a loop mount of a file on the
 //! shared folder mixes the guest's page cache with the host's view of it.
 
-mod cli_support;
-mod common;
+use crate::cli_support;
+use crate::common;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

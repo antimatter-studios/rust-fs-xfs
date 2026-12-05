@@ -35,7 +35,7 @@ use fs_core::FileDevice;
 use fs_xfs::Filesystem;
 use std::sync::Arc;
 
-mod common;
+use crate::common;
 use common::{kernel_run, repair, scratch, share};
 
 /// Where this suite's scratch volumes live: under
@@ -97,7 +97,6 @@ fn replay_case(case: &str) -> Option<()> {
         r#"
         img=$(mktemp -u /tmp/oracle-XXXXXX.img)
         cp {image} "$img"
-        dmesg -C >/dev/null 2>&1
         m=$(mktemp -d)
         if mount -o loop,nouuid "$img" "$m"; then
             echo "SIZE $(stat -c %s "$m/victim")"

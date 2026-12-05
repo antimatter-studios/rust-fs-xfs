@@ -1,8 +1,7 @@
 //! The final unlink of a written file frees its inode and every block it
 //! held, on 1 KiB and 4 KiB blocks (#384). Absorbed from the earlier #384
 //! branch; the kernel's verdict on the same is `hardlinks_oracle.rs`.
-#[path = "common/sparse.rs"]
-mod sparse;
+use crate::common::sparse;
 
 use fs_core::{BlockDevice, BlockRead};
 use fs_xfs::Filesystem;

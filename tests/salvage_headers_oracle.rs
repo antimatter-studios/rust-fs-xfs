@@ -8,7 +8,7 @@
 //! `xfs_repair -n` calls the same copy unclean, so the finding is about
 //! real damage and not about this crate's reading.
 
-mod common;
+use crate::common;
 
 use common::{fixture, oracle, scratch};
 use fs_core::FileDevice;
@@ -150,10 +150,10 @@ fn damaged_by_xfs_db(tag: &str, commands: &[&str]) -> scratch::Volume {
 }
 
 /// `xfs_repair -n` must call `image` unclean, and its report is returned.
-fn repair_calls_it_damaged(image: &Path, tag: &str) -> String {
+fn repair_calls_it_damaged(image: &Path, tag: &str, expected: &str) -> String {
     let out = oracle("xfs_repair")
         .args(["-n", image.to_str().unwrap()])
-        .output();
+        .repair_search(&[expected], true);
     let report = out.repair_report();
     assert!(
         !report.contains(common::repair::IGNORED_THE_LOG),
@@ -231,7 +231,8 @@ fn damage_xfs_db_makes_is_found_where_it_was_made() {
         let mut kinds: Vec<DamageKind> = all.iter().map(|d| d.kind).collect();
         kinds.dedup();
         assert_eq!(kinds, case.kinds, "{}: {all:#?}", case.tag);
-        let repair = repair_calls_it_damaged(copy.path(), case.tag).to_lowercase();
+        let repair =
+            repair_calls_it_damaged(copy.path(), case.tag, case.repair_names).to_lowercase();
         assert!(
             repair.contains(case.repair_names),
             "{}: xfs_repair -n does not name the {}:\n{repair}",

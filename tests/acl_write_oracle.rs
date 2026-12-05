@@ -16,7 +16,7 @@
 //!
 //! `xfs_repair -n` must call the volume clean afterwards.
 
-mod common;
+use crate::common;
 
 use common::{kernel_run, repair, scratch};
 use fs_core::{BlockDevice, FileDevice};

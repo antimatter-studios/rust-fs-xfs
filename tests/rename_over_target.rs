@@ -14,8 +14,7 @@
 //! the kernel's reading of every case, are
 //! `tests/rename_over_target_oracle.rs`.
 
-#[path = "common/sparse.rs"]
-mod sparse;
+use crate::common::sparse;
 
 use fs_core::{BlockDevice, BlockRead};
 use fs_xfs::{Error, Filesystem};

@@ -29,7 +29,7 @@
 //! Listings are compared by count and SHA-256 of the sorted names, so the
 //! output stays within its budget at a hundred thousand names and more.
 
-mod common;
+use crate::common;
 
 use common::unsynced::UnsyncedFile;
 use common::{kernel_run, repair, scratch};

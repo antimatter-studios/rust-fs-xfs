@@ -20,21 +20,25 @@
 //!   inside the time an uninterrupted one takes, leave every image
 //!   replayable and unmountable, with no partial file and clean
 //!   allocation counters; and the same holds for `fs.xfs write` (#581).
+//!   A full-size write is killed where the kernel holds it, not at a moment.
 //!
 //! EVERY GUEST STEP WORKS ON A COPY ON THE GUEST'S OWN DISK, for the
 //! reason `cli_write_kernel.rs` gives: a loop mount of a file on the
 //! shared folder mixes the guest's page cache with the host's view of it.
 
-mod cli_support;
-mod common;
-#[path = "common/kill_window.rs"]
-mod kill_window;
+use crate::cli_support;
+use crate::common;
+#[cfg(target_os = "linux")]
+use crate::common::held_writer;
+use crate::common::kill_window;
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
 use cli_support::*;
+#[cfg(target_os = "linux")]
+use common::oracle;
 use common::{fixture, guest_quote, kernel_run, repair, scratch};
 use kill_window::KillWindow;
 
@@ -255,6 +259,7 @@ fn an_import_that_runs_out_of_space_leaves_the_old_file_and_a_clean_volume() {
 /// log: the moment after `persist` (the volume released clean) and before
 /// `publish` (the rename). Read through a fresh read-only open, which never
 /// changes the image.
+#[cfg(target_os = "linux")]
 fn persisted_not_published(image: &str, len: u64) -> bool {
     let listing = tool("fs.xfs").args([image, "ls", "/"]).output();
     let dirty = tool("fs.xfs")
@@ -269,70 +274,213 @@ fn persisted_not_published(image: &str, len: u64) -> bool {
         && listing.contains(&format!("\"size\": {len},"))
 }
 
+/// Whether a thread of process `pid` waits in an open of `path` for reading alone.
+///
+/// The read-back opens its target that way, and a pipe makes it wait. `publish` opens it
+/// to read and write, which never waits on a pipe, so the two cannot be taken for each
+/// other.
+#[cfg(target_os = "linux")]
+fn waits_to_read(pid: u32, path: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::FileExt;
+    #[cfg(target_arch = "x86_64")]
+    const OPENAT: &str = "257";
+    #[cfg(not(target_arch = "x86_64"))]
+    const OPENAT: &str = "56";
+    const O_ACCMODE: u64 = 3;
+    let Ok(tasks) = std::fs::read_dir(format!("/proc/{pid}/task")) else {
+        return false;
+    };
+    tasks.filter_map(Result::ok).any(|task| {
+        // The call's number, then its arguments: the folder, the name, the flags.
+        let Ok(call) = std::fs::read_to_string(task.path().join("syscall")) else {
+            return false;
+        };
+        let words: Vec<&str> = call.split_whitespace().collect();
+        let number = |at: usize| {
+            let word = words.get(at)?.strip_prefix("0x")?;
+            u64::from_str_radix(word, 16).ok()
+        };
+        let (Some(name), Some(flags)) = (number(2), number(3)) else {
+            return false;
+        };
+        let want = path.as_os_str().as_bytes();
+        let mut got = vec![0; want.len() + 1];
+        words[0] == OPENAT
+            && flags & O_ACCMODE == 0
+            && std::fs::File::open(task.path().join("mem"))
+                .and_then(|mem| mem.read_exact_at(&mut got, name))
+                .is_ok()
+            && got[..want.len()] == *want
+            && got[want.len()] == 0
+    })
+}
+
+/// A folder that goes with its owner, however the test ends.
+#[cfg(target_os = "linux")]
+struct Folder(PathBuf);
+
+#[cfg(target_os = "linux")]
+impl Folder {
+    fn new(name: &str) -> Folder {
+        let name = format!("fs-xfs-kill-{}-{name}", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        std::fs::create_dir(&path).expect("a folder for the test");
+        Folder(path)
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A process that is killed and waited for, however the test ends.
+#[cfg(target_os = "linux")]
+struct Running(std::process::Child);
+
+#[cfg(target_os = "linux")]
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// Import `new` over `/victim.bin` of `volume`, and kill it between persist and publish.
+///
+/// THE IMPORT STOPS BY ITSELF THERE. It opens its target by name three times: to stage,
+/// to read back for --verify, and to publish. Once it has staged, the name is made a
+/// pipe, so the read-back waits for a writer and nothing after the swap can reach the
+/// volume. No moment has to be caught.
+#[cfg(target_os = "linux")]
+fn kill_between_persist_and_publish(volume: &Path, new: Vec<u8>) {
+    use std::io::{Read, Write};
+    use std::os::unix::process::ExitStatusExt;
+    const SIGKILL: i32 = 9;
+    let deadline = std::time::Instant::now() + Duration::from_secs(600);
+    let names = Folder::new(&new.len().to_string());
+    let (target, pipe) = (names.0.join("target.img"), names.0.join("pipe"));
+    std::os::unix::fs::symlink(volume, &target).expect("name the volume");
+    let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+    assert!(made.expect("mkfifo").success());
+    let child = tool("fs.xfs")
+        .args([
+            target.to_str().unwrap(),
+            "import",
+            "--replace",
+            "--verify",
+            "-",
+            "/victim.bin",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn fs.xfs import");
+    let mut running = Running(child);
+    let child = &mut running.0;
+
+    // Staging comes before the first read, and a pipe holds far less than `new`, so the
+    // import has staged when all but the last byte is sent. It cannot persist before
+    // that byte. Sent by a thread, so that an import that stops reading is noticed.
+    let mut stdin = child.stdin.take().expect("the import's input");
+    let (sent, all_but_one) = std::sync::mpsc::channel();
+    let (go, last_byte) = std::sync::mpsc::channel();
+    let sender = std::thread::spawn(move || -> std::io::Result<()> {
+        let (last, most) = new.split_last().expect("something to import");
+        stdin.write_all(most)?;
+        let _ = sent.send(());
+        match last_byte.recv() {
+            Ok(()) => stdin.write_all(&[*last]),
+            Err(_) => Ok(()),
+        }
+    });
+    // Read as it comes: a full pipe would stop the import.
+    let mut stderr = child.stderr.take().expect("the import's messages");
+    let messages = std::thread::spawn(move || {
+        let mut said = Vec::new();
+        let read = stderr.read_to_end(&mut said);
+        (read, String::from_utf8_lossy(&said).into_owned())
+    });
+    let mut swapped = false;
+    let stopped = loop {
+        if child.try_wait().expect("poll the import").is_some() {
+            break "it finished before its read-back";
+        }
+        if std::time::Instant::now() > deadline {
+            let _ = child.kill();
+            break "it was still running at the time limit";
+        }
+        if !swapped && all_but_one.try_recv().is_ok() {
+            std::fs::rename(&pipe, &target).expect("make the target's name a pipe");
+            go.send(()).expect("let the last byte go");
+            swapped = true;
+        }
+        if swapped && waits_to_read(child.id(), &target) {
+            child.kill().expect("kill the waiting import");
+            break "";
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    drop(go);
+    let status = child.wait().expect("wait for the import");
+    let said = messages.join().expect("the thread that reads the messages");
+    let input = sender.join().expect("the thread that sends the input");
+    assert!(
+        stopped.is_empty() && status.signal() == Some(SIGKILL),
+        "the import was not killed in its read-back; {stopped} ({status}): {said:?} (input: {input:?})"
+    );
+}
+
+/// Linux only: elsewhere nothing here tells the read-back's open from another one and
+/// leaves it waiting.
+#[cfg(target_os = "linux")]
 #[test]
 fn an_import_killed_between_persist_and_publish_leaves_the_old_file_and_a_clean_volume() {
     let base = copy(&fixture("xfscli-v5.img"), "kill-base");
     let old = pattern(70_000, 31);
-    let old_path = source("kill-old", &old);
+    let inputs = Folder::new("inputs");
+    let old_path = inputs.0.join("old");
+    std::fs::write(&old_path, &old).expect("write the old file");
     ok(tool("fs.xfs").args([
         base.path().to_str().unwrap(),
         "import",
         old_path.to_str().unwrap(),
         "/victim.bin",
     ]));
-    let new = pattern(160 << 20, 32);
-    let new_path = source("kill-new", &new);
-
-    // The window between persist and publish is the read-back of the whole
-    // staged file under --verify. It is found by watching the image, not by
-    // guessing a delay, and tried again when a run was too quick to catch.
-    for attempt in 1..=5 {
-        let victim = copy(base.path(), &format!("kill-{attempt}"));
+    // One piece of what the import gathers, and five of them across allocation groups.
+    for len in [4 << 20, 160 << 20] {
+        let victim = copy(base.path(), &format!("kill-{len}"));
+        kill_between_persist_and_publish(victim.path(), pattern(len, 32));
         let image = victim.path().to_str().unwrap();
-        let mut child = tool("fs.xfs")
-            .args([
-                image,
-                "import",
-                "--replace",
-                "--verify",
-                new_path.to_str().unwrap(),
-                "/victim.bin",
-            ])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("spawn fs.xfs import");
-        let deadline = std::time::Instant::now() + Duration::from_secs(60);
-        let mut caught = false;
-        while std::time::Instant::now() < deadline {
-            if child.try_wait().expect("poll the import").is_some() {
-                break;
-            }
-            if persisted_not_published(image, new.len() as u64) {
-                caught = true;
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        let _ = child.kill();
-        let status = child.wait().expect("wait for the killed import");
-        if !caught || status.code().is_some() {
-            eprintln!("attempt {attempt}: the import was past the window; trying again");
-            continue;
-        }
-
+        // The log as it was left, before fs.xfs or a mount touches the image, and not in
+        // this crate's words: "CLEAN" only when it ends in an unmount record.
+        let log = oracle("xfs_logprint").args(["-t", image]).output();
+        assert!(
+            log.stdout.contains("state: <CLEAN>"),
+            "{len}: xfs_logprint does not call the log clean:\n{}",
+            log.stdout
+        );
+        assert!(
+            persisted_not_published(image, len as u64),
+            "{len}: at the read-back the volume must be clean and hold the whole staged file"
+        );
         let graded = grade(image, &["/victim.bin"]);
         assert_eq!(
             graded.sum("/victim.bin"),
             sha256_hex(&old),
-            "an import killed between persist and publish changed the old file"
+            "{len}: an import killed between persist and publish changed the old file"
         );
-        for name in graded.staged() {
-            eprintln!("killed between persist and publish: staged name left, reported: {name}");
-        }
-        return;
+        assert_eq!(
+            graded.staged().len(),
+            1,
+            "{len}: staged names: {:?}",
+            graded.root
+        );
     }
-    panic!("no attempt caught the import between persist and publish");
 }
 
 /// Send the next part of stdin while keeping control of when EOF arrives.
@@ -350,6 +498,8 @@ fn feed(child: &mut std::process::Child, pipe: &mut std::process::ChildStdin, da
 enum Input<'a> {
     None,
     File(&'a Path),
+    // Linux kills a buffered write where it is held, with no timed window.
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
     Buffered(&'a [u8]),
 }
 
@@ -468,6 +618,140 @@ fn kill_loop(
         "{tag}: only {killed}/{attempts} runs were still going at the kill point \
          (window {timed_ms} ms when timed, {} ms at the end)",
         window.millis()
+    );
+}
+
+/// A `fs.xfs write` of `data` from standard input, held at each of its calls on `image`.
+///
+/// The CLI writes nothing before the end of its input, so it is held before that end is
+/// sent and misses no call. Its messages come back through the pipe.
+#[cfg(target_os = "linux")]
+fn held_write(
+    image: &Path,
+    args: &[&str],
+    data: &[u8],
+) -> (held_writer::HeldWriter, std::process::ChildStderr) {
+    let mut child = tool("fs.xfs")
+        .arg(image)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn fs.xfs");
+    let mut pipe = child.stdin.take().expect("piped fs.xfs stdin");
+    let messages = child.stderr.take().expect("piped fs.xfs stderr");
+    feed(&mut child, &mut pipe, data);
+    let held = held_writer::HeldWriter::new(child, image);
+    drop(pipe);
+    (held, messages)
+}
+
+/// Whether `image` holds the first `part` bytes of `data` at `at`, and after them what
+/// `base` has there: a write that was torn at `part`.
+#[cfg(target_os = "linux")]
+fn torn_at(image: &Path, base: &Path, at: u64, data: &[u8], part: u64) -> bool {
+    use std::os::unix::fs::FileExt;
+
+    let image = std::fs::File::open(image).expect("open the killed image");
+    let base = std::fs::File::open(base).expect("open the base image");
+    let part = part as usize;
+    let (mut got, mut old) = (vec![0; 1 << 16], vec![0; 1 << 16]);
+    let mut lost = false;
+    for (n, want) in data.chunks(1 << 16).enumerate() {
+        let (got, old) = (&mut got[..want.len()], &mut old[..want.len()]);
+        let start = n << 16;
+        image
+            .read_exact_at(got, at + start as u64)
+            .expect("read the killed image");
+        base.read_exact_at(old, at + start as u64)
+            .expect("read the base image");
+        let here = part.saturating_sub(start).min(want.len());
+        if got[..here] != want[..here] || got[here..] != old[here..] {
+            return false;
+        }
+        lost |= got[here..] != want[here..];
+    }
+    lost
+}
+
+/// SIGKILL `fs.xfs <copy> <args>`, fed `data`, where it is held: after part of its data
+/// write and at the start of other writes and flushes. One run that is left alone first
+/// says which calls there are.
+#[cfg(target_os = "linux")]
+fn kill_held_writes(base: &Path, tag: &str, args: &[&str], data: &[u8], attempts: usize) {
+    use std::io::Read;
+
+    let mut calls = Vec::new();
+    {
+        let volume = copy_for_kill_loop(base, &format!("{tag}-whole"));
+        let (mut held, mut messages) = held_write(volume.path(), args, data);
+        while let Some(call) = held.next_call() {
+            calls.push(call);
+            held.go_on();
+        }
+        let mut said = String::new();
+        let _ = messages.read_to_string(&mut said);
+        assert!(
+            held.status().is_some_and(|status| status.success()),
+            "{tag} whole run: {said}"
+        );
+    }
+    // The bytes go out in one write, and the writer was followed through all of it.
+    let data_write = calls.iter().max_by_key(|call| call.len).copied();
+    assert_eq!(
+        data_write.map(|call| call.len),
+        Some(data.len() as u64),
+        "{tag}: the calls seen hold no write of all the data: {calls:?}"
+    );
+    let seed = u64::from(std::process::id()) ^ 0x581;
+    let points = held_writer::kill_points(&calls, attempts, seed);
+    let mut killed = 0;
+    let (mut cut, mut torn) = (0, 0);
+    for (attempt, (number, part)) in points.into_iter().enumerate() {
+        let victim = copy_for_kill_loop(base, &format!("{tag}-{attempt}"));
+        let (mut held, mut messages) = held_write(victim.path(), args, data);
+        for (n, expected) in calls.iter().enumerate().take(number + 1) {
+            let Some(call) = held.next_call() else {
+                break;
+            };
+            assert_eq!(call, *expected, "{tag} attempt {attempt}: call {n}");
+            if n < number {
+                held.go_on();
+            } else if part > 0 {
+                held.cut_short(call, part);
+            }
+        }
+        let was_killed = held.kill();
+        killed += usize::from(was_killed);
+        let mut said = String::new();
+        let _ = messages.read_to_string(&mut said);
+        let status = held.status().expect("the writer ended");
+        assert!(
+            was_killed || status.success(),
+            "{tag} attempt {attempt}: fs.xfs exited unexpectedly before the kill: {status}: {said}"
+        );
+        if part > 0 {
+            cut += 1;
+            let at = calls[number].at;
+            torn += usize::from(torn_at(victim.path(), base, at, data, part));
+        }
+        grade_kill(victim.path(), tag, attempt, &[]);
+    }
+    eprintln!(
+        "{tag}: graded {attempts} images, including {killed} SIGKILLs, {torn} of them \
+         with the data write torn"
+    );
+    // The writer waits for its kill, so a single one that misses is a fault of this test.
+    assert_eq!(
+        killed,
+        attempts,
+        "{tag}: only {killed}/{attempts} runs were still going at the kill point ({} calls)",
+        calls.len()
+    );
+    assert!(
+        cut > 0 && torn == cut,
+        "{tag}: only {torn}/{cut} kills inside the data write left it torn"
     );
 }
 
@@ -624,6 +908,9 @@ fn arbitrary_kills_during_write_leave_a_replayable_volume() {
         |_, _| {},
     );
     let full = pattern(64 << 20, 43);
+    #[cfg(target_os = "linux")]
+    kill_held_writes(&base, "full-write", &args, &full, FULL_ATTEMPTS);
+    #[cfg(not(target_os = "linux"))]
     kill_loop(
         &base,
         "full-write",

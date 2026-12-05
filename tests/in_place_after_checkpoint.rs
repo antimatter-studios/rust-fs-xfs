@@ -24,7 +24,7 @@ use fs_xfs::write::AttrChange;
 use fs_xfs::Filesystem;
 use std::sync::Arc;
 
-mod common;
+use crate::common;
 use common::oracle;
 
 #[test]

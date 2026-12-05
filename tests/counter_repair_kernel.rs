@@ -10,8 +10,8 @@
 //! sound, or on a log that needs replay, refuses the repair and writes
 //! nothing.
 
-mod cli_support;
-mod common;
+use crate::cli_support;
+use crate::common;
 
 use cli_support::*;
 use common::{fixture, guest_quote, kernel_run, oracle, repair, scratch};
@@ -61,7 +61,7 @@ fn run_repair(image: &str) -> std::process::Output {
 }
 
 fn clean(image: &str, context: &str) {
-    let out = oracle("xfs_repair").args(["-n", image]).output();
+    let out = oracle("xfs_repair").args(["-n", image]).repair();
     repair::assert_agreed(&out.repair_report(), context);
     assert!(out.ok(), "{context}: {}{}", out.stdout, out.stderr);
 }

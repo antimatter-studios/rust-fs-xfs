@@ -4,7 +4,7 @@
 //! xfs_db reports the on-disk flags and block-sized hint independently of
 //! this parser. Plain, cleared and immutable files are negative controls.
 
-mod common;
+use crate::common;
 
 use common::{guest_quote, kernel_run, scratch};
 use fs_core::FileDevice;

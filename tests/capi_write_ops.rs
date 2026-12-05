@@ -10,8 +10,7 @@
 //! and no fixture. What `xfs_repair` and the kernel make of the same
 //! calls is `tests/capi_write_ops_oracle.rs`.
 
-#[path = "common/sparse.rs"]
-mod sparse;
+use crate::common::sparse;
 
 use fs_core::ffi::FsCoreDevice;
 use fs_core::{BlockDevice, BlockRead};

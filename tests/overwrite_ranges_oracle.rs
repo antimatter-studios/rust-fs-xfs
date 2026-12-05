@@ -21,7 +21,7 @@
 //! extent map and size must be what they were; `xfs_repair -n` must call
 //! the volume clean.
 
-mod common;
+use crate::common;
 
 use common::{kernel_run, repair, scratch};
 use fs_core::{BlockDevice, FileDevice};

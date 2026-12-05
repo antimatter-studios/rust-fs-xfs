@@ -25,7 +25,7 @@
 //! judges that each damage is corruption, and the driver has to refuse the
 //! operation that consumes the record before it asks the device to write.
 
-mod common;
+use crate::common;
 
 use common::{oracle, repair, scratch};
 use fs_core::{BlockDevice, BlockRead, FileDevice};
@@ -314,7 +314,7 @@ fn every_damaged_record_is_corruption_to_xfs_repair_and_refused_here() {
     // Graded by repair::assert_agreed rather than the exit status alone: a
     // clean exit beside a note that the log was ignored is the tool
     // declining to look (#124).
-    let judged = oracle("xfs_repair").arg("-n").arg(clean.path()).output();
+    let judged = oracle("xfs_repair").arg("-n").arg(clean.path()).repair();
     repair::assert_agreed(
         &judged.repair_report(),
         "the undamaged copy must be clean to xfs_repair -n, or nothing below means anything",
@@ -325,7 +325,7 @@ fn every_damaged_record_is_corruption_to_xfs_repair_and_refused_here() {
     for (i, d) in DAMAGES.iter().enumerate() {
         let volume = fresh_copy(&format!("oracle-{i}"));
         damage(volume.path(), &leaves, d);
-        let judged = oracle("xfs_repair").arg("-n").arg(volume.path()).output();
+        let judged = oracle("xfs_repair").arg("-n").arg(volume.path()).repair();
         // A complaint from a tool that ignored the log is not a verdict
         // either, so it cannot stand as the corruption this needs.
         if repair::was_blind(&judged.repair_report()) {
