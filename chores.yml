@@ -211,6 +211,26 @@ lifecycle:
     - '[ ! -x ../fs-linux-test-harness/scripts/vm.sh ] || ../fs-linux-test-harness/scripts/vm.sh reap'
 
 tasks:
+  prove:
+    desc: Run the Linux CI tiers in order and report every result with its log
+    cmds:
+      - >-
+        bash scripts/prove.sh
+        --not-covered "*-gate: GitHub runner selection"
+        --not-covered "changes: GitHub event and diff classification"
+        --not-covered "ci-ok: GitHub job aggregation"
+        --not-covered "scripts-darwin: macOS bash 3.2 run of the script tests"
+        --not-covered "test-darwin: Apple target build requires macOS"
+        --not-covered "test-arm64: native arm64 coverage requires an arm64 Linux host"
+        test:unit lint test:scripts fixtures tools test:images test test:kernel-new
+        test:vm test:staged-cli check:semver
+
+  test:staged-cli:
+    desc: Build and test the command-line tools from this checkout
+    cmds:
+      - task: cli:install
+      - 'PATH="$(scripts/cli-install.sh --print-bin-dir):$PATH" "{{.CHORE_EXE}}" test:cli'
+
   siblings:
     desc: Check out the sibling repos this crate builds and tests against, at their pinned refs
     # init + fetch-by-ref rather than clone: a pin may be a bare commit,

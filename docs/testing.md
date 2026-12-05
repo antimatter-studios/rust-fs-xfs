@@ -5,6 +5,8 @@ The test contract, the tiers, and how the fixtures the tests read are made.
 inside it`) is the short version for someone about to run them; this is the reasoning
 behind it.
 
+`chore prove` runs the Linux CI tiers in order with a verdict and log per task. The runner is `scripts/prove.sh`, ported from rust-fs-core #524, and `tests/scripts/test-prove-covers-ci.sh` fails when a Linux CI command has no task in it.
+
 ## Two layers
 
 Two layers, and the second is the one that matters.
