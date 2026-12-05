@@ -176,7 +176,10 @@ vars:
   # guest run gets a private disk-backed temporary directory.
   # v0.11.1: ci-setup-linux.sh leaves an already read-write /dev/kvm alone,
   # so a runner with no udev daemon passes setup.
-  LINUX_HARNESS_REF: v0.12.0
+  # latest: the harness's moving tag (v0.13.0 when this changed). Every repo
+  # follows it rather than pinning a release; the install-virtiofsd action refs
+  # in .github/workflows say @latest to match.
+  LINUX_HARNESS_REF: latest
 
 # The harness's consumer tasks, as `chore vm:<task>`. OPTIONAL because the
 # harness is a sibling that `chore siblings` itself checks out: without
@@ -285,7 +288,10 @@ tasks:
               echo "siblings: $name has uncommitted changes -- refusing to move it." >&2
               exit 1
             fi
-            git -C "$dir" fetch --quiet origin main "$ref"
+            # A tag is fetched over its local copy, so a moving tag (latest)
+            # names the commit it points at now, not where it pointed last time.
+            git -C "$dir" fetch --quiet --force origin main "+refs/tags/$ref:refs/tags/$ref" 2>/dev/null ||
+              git -C "$dir" fetch --quiet origin main "$ref"
             # THE PIN IS A FLOOR, NOT A TARGET, AND THE SIBLING STAYS ON A BRANCH.
             #
             # This used to compare HEAD with the pinned ref and check out the ref
