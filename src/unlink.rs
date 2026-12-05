@@ -46,6 +46,8 @@
 //!   the count moves;
 //! - inode trees more than one level deep, or a root with no room for
 //!   the chunk this may put back;
+//! - the last name of a real-time file, whose extents are on the
+//!   real-time device, with no group to go back to (#675);
 //! - a v4 filesystem.
 
 use crate::create::clock_now;
@@ -194,7 +196,16 @@ impl Filesystem {
     /// The inode-tree items that give inode `ino` back to its chunk: the
     /// chunk's free mask and count, both inode trees, and the group's
     /// header. Nothing is written.
-    pub(crate) fn freed_inode_items(&self, ino: u64) -> Result<Vec<crate::buf_write::BufferItem>> {
+    ///
+    /// Through the operation's own allocator for the group: a free-inode
+    /// tree that grows takes its block there, and the same record gives the
+    /// inode's blocks back. Call it before anything else of the record, so
+    /// the block a tree grows by is none the record gave back.
+    pub(crate) fn freed_inode_items<'a>(
+        &'a self,
+        allocations: &mut crate::group_write::Allocations<'a>,
+        ino: u64,
+    ) -> Result<Vec<crate::buf_write::BufferItem>> {
         let (agno, _, _) = self.sb.split_ino(ino);
 
         // ONE EDITOR FOR THE GROUP'S INODE TREES, at whatever depth they
@@ -229,7 +240,7 @@ impl Filesystem {
         let count = trees.agi().count;
         let freecount: u32 = trees.chunks().iter().map(|c| u32::from(c.freecount)).sum();
         trees.set_counts(count, freecount, None);
-        trees.into_items()
+        trees.into_items_in(allocations)
     }
 
     fn remove_name(&self, parent: u64, name: &[u8], target: Target) -> Result<(u64, u64)> {
@@ -276,6 +287,7 @@ impl Filesystem {
             None => self.lookup(&dir_inode, &dir_raw, name)?.ino,
         };
 
+        self.refuse_unnameable(ino)?;
         let (victim, victim_raw) = self.read_inode_raw(ino)?;
         match target {
             Target::File => {
@@ -290,6 +302,7 @@ impl Filesystem {
                 if !victim.is_dir() {
                     return Err(Error::NotADirectory);
                 }
+                self.refuse_elsewhere(&victim, &victim_raw, parent)?;
                 if !self.read_dir(&victim, &victim_raw)?.is_empty() {
                     return Err(Error::DirectoryNotEmpty);
                 }
@@ -307,6 +320,13 @@ impl Filesystem {
         // A file with another name keeps living, a link fewer (#384); its
         // last name, or a directory, frees it with everything it owns.
         let freed = target == Target::Directory || victim.nlink <= 1;
+        // A real-time file's extents are on the real-time device, which
+        // has no allocation groups to give them back to (#675).
+        if freed && victim.is_realtime() {
+            return Err(Error::UnsupportedFeature(format!(
+                "inode {ino} keeps its data on the real-time device"
+            )));
+        }
         if freed && victim.format == Format::Btree {
             return Err(Error::UnsupportedFeature(format!(
                 "inode {ino} keeps its extents in a B+tree, which freeing it here does not \
@@ -314,13 +334,13 @@ impl Filesystem {
             )));
         }
 
+        let mut allocations = crate::group_write::Allocations::new();
         let group_items = if freed {
-            self.freed_inode_items(ino)?
+            self.freed_inode_items(&mut allocations, ino)?
         } else {
             Vec::new()
         };
 
-        let mut allocations = crate::group_write::Allocations::new();
         let (fork, disk_fork, dir_flags, dir_format, dir_size, dir_blocks, dir_nextents, dir_items) =
             match (&parsed, in_blocks) {
                 (Some(p), _) => {
@@ -488,10 +508,8 @@ impl Filesystem {
         let logged_fork = disk_fork;
         // A remote value in a rebuilt attribute fork is on the device
         // before the record that maps it (#501).
-        if let Some(p) = &parents {
-            p.write_remote(self)?;
-        }
-        let lsn = self.commit_record(|tid| {
+        let remote = || parents.as_ref().map_or(Ok(()), |p| p.write_remote(self));
+        let lsn = self.commit_record_after(remote, |tid| {
             let mut ops = vec![
                 Op {
                     flags: XLOG_START_TRANS,

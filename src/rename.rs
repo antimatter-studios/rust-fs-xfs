@@ -21,9 +21,11 @@
 //! link the name was, and an inode left with none is freed in the same
 //! record: its slot goes back to its chunk, its extents to free space,
 //! its attribute fork's blocks with them (#495), and its quota with all
-//! of it. What POSIX forbids is refused before anything is
-//! written: a file over a directory ([`Error::NotAFile`], EISDIR), a
-//! directory over anything else ([`Error::NotADirectory`], ENOTDIR), a
+//! of it. Replacing the last name of a real-time file is refused
+//! (#675): its extents are on the real-time device, with no group to go
+//! back to. What POSIX forbids is refused before anything is written:
+//! a file over a directory ([`Error::NotAFile`], EISDIR), a directory
+//! over anything else ([`Error::NotADirectory`], ENOTDIR), a
 //! directory over one that is not empty ([`Error::DirectoryNotEmpty`]).
 //! Two names for the same inode is a rename that does nothing.
 
@@ -130,6 +132,10 @@ impl Filesystem {
             .entry_ino(&src, &src_raw, from)?
             .ok_or(Error::NotFound)?;
         let target = self.entry_ino(&dst, &dst_raw, to)?;
+        self.refuse_unnameable(moved_ino)?;
+        if let Some(target) = target {
+            self.refuse_unnameable(target)?;
+        }
         if same_dir && target.is_none() {
             return self.rename_in_directory(from_dir, from, to);
         }
@@ -143,6 +149,9 @@ impl Filesystem {
         let victim = match target {
             Some(t) => {
                 let (inode, raw) = self.read_inode_raw(t)?;
+                if is_dir && inode.is_dir() {
+                    self.refuse_elsewhere(&inode, &raw, to_dir)?;
+                }
                 match (is_dir, inode.is_dir()) {
                     (false, true) => return Err(Error::NotAFile),
                     (true, false) => return Err(Error::NotADirectory),
@@ -159,6 +168,19 @@ impl Filesystem {
         let victim_freed = victim
             .as_ref()
             .is_some_and(|(v, _)| v.is_dir() || v.nlink <= 1);
+        // A real-time file's extents are on the real-time device, which
+        // has no allocation groups to give them back to (#675). Reading
+        // them refuses the same way, but later, after the directories'
+        // edits are worked out; this says so before any of that.
+        if let Some((v, _)) = victim
+            .as_ref()
+            .filter(|(v, _)| victim_freed && v.is_realtime())
+        {
+            return Err(Error::UnsupportedFeature(format!(
+                "inode {} keeps its data on the real-time device",
+                v.ino
+            )));
+        }
         if let Some((v, _)) = victim
             .as_ref()
             .filter(|(v, _)| victim_freed && v.format == Format::Btree)
@@ -170,6 +192,9 @@ impl Filesystem {
             )));
         }
 
+        if is_dir && !same_dir {
+            self.refuse_elsewhere(&moved, &moved_raw, from_dir)?;
+        }
         if is_dir && !same_dir {
             // Up from the target to the root: the moved directory must not
             // be on the way.
@@ -199,6 +224,11 @@ impl Filesystem {
             ftype: dir::ftype_to_raw(moved.file_type()),
         };
         let mut allocations = Allocations::new();
+        // First, so a tree that grows takes a block nothing here gave back.
+        let freed_items = match victim.as_ref().filter(|_| victim_freed) {
+            Some((v, _)) => self.freed_inode_items(&mut allocations, v.ino)?,
+            None => Vec::new(),
+        };
         let (src_change, dst_change) = if same_dir {
             let change = self.change_directory(
                 &mut allocations,
@@ -238,10 +268,8 @@ impl Filesystem {
         };
 
         // The replaced inode: a link fewer, or freed with what it held.
-        let mut freed_items = Vec::new();
         let mut quota_changes = Vec::new();
         if let Some((v, raw)) = victim.as_ref().filter(|_| victim_freed) {
-            freed_items = self.freed_inode_items(v.ino)?;
             let extents = match v.format {
                 Format::Extents => self.data_extents(v, raw)?,
                 _ => Vec::new(),
@@ -489,10 +517,8 @@ impl Filesystem {
 
         // A remote value in a rebuilt attribute fork is on the device
         // before the record that maps it (#501).
-        for fork in &forks {
-            fork.write_remote(self)?;
-        }
-        let lsn = self.commit_record(|tid| {
+        let remote = || forks.iter().try_for_each(|fork| fork.write_remote(self));
+        let lsn = self.commit_record_after(remote, |tid| {
             let mut ops = vec![
                 Op {
                     flags: XLOG_START_TRANS,
@@ -580,6 +606,7 @@ impl Filesystem {
         if !dir.is_dir() {
             return Err(Error::NotADirectory);
         }
+        self.refuse_unnameable(ino)?;
         let (inode, raw) = self.read_inode_raw(ino)?;
         if inode.is_dir() {
             return Err(Error::UnsupportedFeature(format!(
@@ -679,10 +706,8 @@ impl Filesystem {
             + inode_ops.len();
         // A remote value in a rebuilt attribute fork is on the device
         // before the record that maps it (#501).
-        if let Some(p) = &parents {
-            p.write_remote(self)?;
-        }
-        let lsn = self.commit_record(|tid| {
+        let remote = || parents.as_ref().map_or(Ok(()), |p| p.write_remote(self));
+        let lsn = self.commit_record_after(remote, |tid| {
             let mut ops = vec![
                 Op {
                     flags: XLOG_START_TRANS,
@@ -743,6 +768,25 @@ impl Filesystem {
         Ok(lsn)
     }
 
+    /// Refuse a directory whose `..` is not `parent`, whose entry led to it:
+    /// another directory holds it too, and would be left naming what this
+    /// one removes or moves.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::BadSuperblock`] naming both parents.
+    pub(crate) fn refuse_elsewhere(&self, dir: &Inode, raw: &[u8], parent: u64) -> Result<()> {
+        let real = self.parent_of(dir, raw)?;
+        if real != parent {
+            return Err(Error::BadSuperblock(format!(
+                "directory inode {parent} names directory inode {}, whose `..` names inode \
+                 {real}",
+                dir.ino
+            )));
+        }
+        Ok(())
+    }
+
     /// The inode `..` names in directory `dir`.
     fn parent_of(&self, dir: &Inode, raw: &[u8]) -> Result<u64> {
         match dir.format {
@@ -750,7 +794,13 @@ impl Filesystem {
                 let (start, end) = dir.data_fork_range(usize::from(self.sb.inodesize));
                 Ok(dir::read_short_form(dir, &raw[start..end], &self.sb)?.parent_ino)
             }
-            _ => Ok(self.entries_in_blocks(dir, raw)?[1].ino),
+            _ => match self.entries_in_blocks(dir, raw)?.get(1) {
+                Some(up) if up.name == b".." => Ok(up.ino),
+                _ => Err(Error::BadSuperblock(format!(
+                    "directory inode {} has no `..`",
+                    dir.ino
+                ))),
+            },
         }
     }
 

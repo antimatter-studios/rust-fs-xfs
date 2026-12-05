@@ -126,6 +126,7 @@ impl Filesystem {
             return Ok(());
         }
         self.refuse_after_checkpoint()?;
+        self.refuse_internal_inode(inode.ino)?;
 
         // A symlink is excluded as well as the obvious non-files: a short
         // one lives inline in the inode, and a long one's target length
@@ -191,10 +192,100 @@ impl Filesystem {
         // write. Walking the same extents twice avoids a plan entry per block.
         let extents = self.data_extents(inode, raw)?;
         self.in_place_runs(inode, &extents, offset, end, |_, _| Ok(()))?;
+        let block_size = u64::from(self.sb.blocksize);
+        self.refuse_in_place(
+            inode.ino,
+            &extents,
+            offset / block_size,
+            (end - 1) / block_size,
+        )?;
         self.in_place_runs(inode, &extents, offset, end, |at, len| {
             write(device.as_ref(), at, len)
         })?;
         device.flush()?;
+        Ok(())
+    }
+
+    /// Refuse to write file blocks `first..=last` where `extents` maps them,
+    /// if one is not inode `ino`'s to write: it holds a structure of the
+    /// volume's own, or the reverse map gives it to another owner. What is
+    /// read is the parts of each group's trees that cover the range.
+    pub(crate) fn refuse_in_place(
+        &self,
+        ino: u64,
+        extents: &[extent::Extent],
+        first: u64,
+        last: u64,
+    ) -> Result<()> {
+        use crate::ag::agf_btree::RMAP;
+        use crate::alloc_btree::FreeExtent;
+        use std::collections::btree_map::Entry;
+
+        let mut groups = std::collections::BTreeMap::new();
+        for e in extents {
+            let (lo, hi) = (e.startoff.max(first), e.end_offset().min(last + 1));
+            if lo >= hi {
+                continue;
+            }
+            let (agno, agblock) =
+                crate::group_write::split_fsblock(&self.sb, e.startblock + (lo - e.startoff));
+            let range = FreeExtent {
+                startblock: agblock,
+                blockcount: (hi - lo) as u32,
+            };
+            let agf = self.read_agf(agno)?;
+            if !self.sb.has_rmapbt() || agf.levels[RMAP] == 0 {
+                let found = match groups.entry(agno) {
+                    Entry::Occupied(found) => found.into_mut(),
+                    Entry::Vacant(slot) => slot.insert(crate::structures::Structures::open(
+                        &self.sb,
+                        self.device(),
+                        agno,
+                    )?),
+                };
+                found.check(&format!("inode {ino} maps"), range)?;
+                continue;
+            }
+            let end = range.end();
+            let records = crate::ag_btree::walk_between(
+                &self.sb,
+                crate::rmap::shape(),
+                agno,
+                agf.roots[RMAP],
+                agf.levels[RMAP],
+                (agblock, (end - 1) as u32),
+                self.ag_block_reader(agno),
+                crate::rmap::decode,
+            )?;
+            let mut covered = 0;
+            for r in records {
+                let (r_start, r_end) = (
+                    u64::from(r.startblock),
+                    u64::from(r.startblock) + u64::from(r.blockcount),
+                );
+                let both = r_end
+                    .min(end)
+                    .saturating_sub(r_start.max(u64::from(agblock)));
+                if both == 0 {
+                    continue;
+                }
+                let of_data = r.flags() & !crate::rmap::OFF_UNWRITTEN == 0;
+                if r.owner != ino as i64 || !of_data {
+                    return Err(Error::BadSuperblock(format!(
+                        "AG {agno}: inode {ino} maps group blocks {agblock}..{end}, and the \
+                         reverse map gives {r_start}..{r_end} to {}",
+                        r.owner
+                    )));
+                }
+                covered += both;
+            }
+            if covered < u64::from(range.blockcount) {
+                return Err(Error::BadSuperblock(format!(
+                    "AG {agno}: inode {ino} maps group blocks {agblock}..{end}, and the reverse \
+                     map gives it {covered} of them"
+                )));
+            }
+        }
         Ok(())
     }
 
@@ -499,6 +590,7 @@ impl Filesystem {
     /// each says it here.
     pub fn truncate(&self, inode: &Inode, new_size: u64, when: Option<Timestamp>) -> Result<()> {
         self.writable_device()?;
+        self.refuse_internal_inode(inode.ino)?;
         if !inode.is_regular_file() {
             return Err(Error::NotAFile);
         }

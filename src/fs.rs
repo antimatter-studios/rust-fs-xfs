@@ -182,6 +182,41 @@ impl Filesystem {
         result
     }
 
+    /// Refuse to change the contents of an inode the volume keeps for
+    /// itself: the realtime bitmap and summary, and the quotas. They look
+    /// like regular files, and only a damaged entry names one.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::BadSuperblock`] naming which it is.
+    pub(crate) fn refuse_internal_inode(&self, ino: u64) -> Result<()> {
+        let sb = &self.sb;
+        let kept = [
+            (sb.rbmino, "the realtime bitmap"),
+            (sb.rsumino, "the realtime summary"),
+            (sb.uquotino, "the user quota"),
+            (sb.gquotino, "the group quota"),
+            (sb.pquotino, "the project quota"),
+        ];
+        match kept.iter().find(|(n, _)| *n == ino && *n != 0) {
+            Some((_, what)) => Err(Error::BadSuperblock(format!(
+                "inode {ino} is {what}, which the volume keeps for itself"
+            ))),
+            None => Ok(()),
+        }
+    }
+
+    /// The same for an inode whose name is about to be removed, replaced,
+    /// moved or added to: the root has no name either.
+    pub(crate) fn refuse_unnameable(&self, ino: u64) -> Result<()> {
+        if ino == self.sb.rootino {
+            return Err(Error::BadSuperblock(format!(
+                "an entry names inode {ino}, the root directory"
+            )));
+        }
+        self.refuse_internal_inode(ino)
+    }
+
     pub(crate) fn refuse_after_checkpoint(&self) -> Result<()> {
         if self
             .logged_anything
@@ -239,6 +274,21 @@ impl Filesystem {
     where
         F: FnOnce(u32) -> Vec<crate::log_write::Op>,
     {
+        self.commit_record_after(|| Ok(()), build)
+    }
+
+    /// [`Filesystem::commit_record`], with `data` written first: what an
+    /// operation puts on the device ahead of its record, a file's bytes or
+    /// an attribute's value. It runs once everything that can refuse the
+    /// record has been asked, so a refused change writes none of it.
+    pub(crate) fn commit_record_after<F>(
+        &self,
+        data: impl FnOnce() -> Result<()>,
+        build: F,
+    ) -> Result<u64>
+    where
+        F: FnOnce(u32) -> Vec<crate::log_write::Op>,
+    {
         let device = self.writable_device()?.clone();
         let mut head = match *self.next_head.lock().expect("next head poisoned") {
             Some(known) => known,
@@ -283,14 +333,41 @@ impl Filesystem {
         // records — leaving recovery to find a transaction that starts
         // after its own beginning, which it discards. So the space for
         // every record is found before any of them is written.
-        if crate::log_write::wraps_first(needed, head.free_blocks, tid) {
+        let wraps = crate::log_write::wraps_first(needed, head.free_blocks, tid);
+        // What can refuse the record, before anything is written: the data,
+        // or the pad a wrap leaves behind.
+        let total = head.block + head.free_blocks;
+        if wraps {
+            if needed > total {
+                return Err(Error::UnsupportedFeature(format!(
+                    "this checkpoint needs {needed} basic blocks and the whole log holds \
+                     {total}; a checkpoint larger than the log cannot be written"
+                )));
+            }
+            if head.cycle == u32::MAX {
+                return Err(Error::UnsupportedFeature(format!(
+                    "the log is in cycle {}, and wrapping would need one this log cannot \
+                     express",
+                    head.cycle
+                )));
+            }
+        }
+        // Where the first record goes: the head, or the start of the ring
+        // once the pad has filled the rest.
+        crate::log_write::check_placement(
+            &self.sb,
+            if wraps { 0 } else { head.block },
+            if wraps { head.free_blocks } else { 0 },
+            tid,
+        )?;
+        data()?;
+        if wraps {
             self.sync()?;
             // THE GAP AT THE END IS FILLED, NOT LEFT. A reader walks the
             // cycle number stamped in every block and expects one place
             // where it changes; blocks nothing ever wrote carry cycle zero,
             // and a reader that meets them gives up with "failed to locate
             // log tail". One empty record covers the remainder.
-            let total = head.block + head.free_blocks;
             let mut previous = head.prev_block;
             if head.free_blocks > 0 {
                 let pad_lsn = crate::log_write::lsn_of(&head);
@@ -308,26 +385,12 @@ impl Filesystem {
             }
             head = crate::log::Head {
                 block: 0,
-                cycle: head.cycle.checked_add(1).ok_or_else(|| {
-                    Error::UnsupportedFeature(format!(
-                        "the log is in cycle {}, and wrapping would need one this log \
-                         cannot express",
-                        head.cycle
-                    ))
-                })?,
+                cycle: head.cycle + 1,
                 prev_block: previous,
                 free_blocks: total,
                 iclog_size: head.iclog_size,
             };
             self.wraps.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        }
-
-        if needed > head.free_blocks {
-            return Err(Error::UnsupportedFeature(format!(
-                "this checkpoint needs {needed} basic blocks and the whole log holds \
-                 {}; a checkpoint larger than the log cannot be written",
-                head.free_blocks
-            )));
         }
 
         let mut oldest = self.oldest_record.lock().expect("oldest record poisoned");
@@ -487,9 +550,16 @@ impl Filesystem {
 
     /// Put every buffer a record carried into the overlay, so the next
     /// operation reads them rather than the disk (#89).
+    ///
+    /// A cancel among them lets go of its block instead, as
+    /// [`Filesystem::cancelled_buffers`] does: it carries no image (#664).
     pub(crate) fn logged_buffers(&self, items: &[crate::buf_write::BufferItem]) {
         for item in items {
-            self.logged_buffer(item.blkno() * 512, &item.image_as_written());
+            if item.is_cancel() {
+                self.cancelled_buffers(std::slice::from_ref(item));
+            } else {
+                self.logged_buffer(item.blkno() * 512, &item.image_as_written());
+            }
         }
     }
 
@@ -911,7 +981,7 @@ impl Filesystem {
     ///
     /// The closure the tree walkers want: they never assume a block is
     /// where a cache would put it.
-    fn ag_block_reader(&self, agno: u32) -> impl FnMut(u32) -> Result<Vec<u8>> + '_ {
+    pub(crate) fn ag_block_reader(&self, agno: u32) -> impl FnMut(u32) -> Result<Vec<u8>> + '_ {
         let block = u64::from(self.sb.blocksize);
         let ag_start = u64::from(agno) * u64::from(self.sb.agblocks) * block;
         move |agblock: u32| {

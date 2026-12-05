@@ -88,6 +88,7 @@ impl Filesystem {
                 "truncating writes v5 metadata; a v4 filesystem is not supported".into(),
             ));
         }
+        self.refuse_internal_inode(ino)?;
         let (file, raw) = self.read_inode_raw(ino)?;
         if !file.is_regular_file() {
             return Err(Error::NotAFile);
@@ -119,6 +120,9 @@ impl Filesystem {
             }
             _ => (self.data_extents(&file, &raw)?, Vec::new()),
         };
+        // `data_extents` checks its own; the B+tree branch reads the fork
+        // itself, so it is checked here, as in `truncate_to_zero` (#92).
+        self.check_extents_in_bounds(ino, &extents)?;
         let written_at = |fb: u64| -> Option<u64> {
             extents
                 .iter()
@@ -139,6 +143,9 @@ impl Filesystem {
                 "inode {ino} has reflinked extents, and zeroing the part of its last block \
                  past {edge} in place could change what another file reads"
             )));
+        }
+        if zero_tail.is_some() {
+            self.refuse_in_place(ino, &extents, edge / bs, edge / bs)?;
         }
 
         // What stays, and what goes.
@@ -291,23 +298,26 @@ impl Filesystem {
         let buffer =
             InodeBuffer::containing(self.inode_offset(ino)?, self.sb.inode_cluster_bytes());
 
-        // Every refusal is behind us. The tail goes down first, the record
-        // last, as the kernel zeroes before it changes the size.
-        if let Some((phys, from)) = zero_tail {
-            device.write_at(
-                self.sb.fsblock_offset(phys) + from,
-                &vec![0u8; (bs - from) as usize],
-            )?;
-            device.flush()?;
-        }
-
         let dsize = fork.len();
         let mut fork_op = fork.clone();
         fork_op.resize(dsize.div_ceil(OP_ALIGN) * OP_ALIGN, 0);
         let item_ops = allocation_items.iter().map(|i| i.op_count()).sum::<usize>()
             + quota_items.iter().map(|i| i.op_count()).sum::<usize>()
             + if map_changes { 3 } else { 2 };
-        let lsn = self.commit_record(|tid| {
+        // Every refusal is behind us once this runs. The tail goes down
+        // first, the record last, as the kernel zeroes before it changes
+        // the size.
+        let zero = || -> Result<()> {
+            if let Some((phys, from)) = zero_tail {
+                device.write_at(
+                    self.sb.fsblock_offset(phys) + from,
+                    &vec![0u8; (bs - from) as usize],
+                )?;
+                device.flush()?;
+            }
+            Ok(())
+        };
+        let lsn = self.commit_record_after(zero, |tid| {
             let mut ops = vec![
                 Op {
                     flags: XLOG_START_TRANS,
