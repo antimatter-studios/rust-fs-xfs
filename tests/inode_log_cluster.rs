@@ -262,13 +262,7 @@ impl BlockRead for Counted {
 
 impl BlockDevice for Counted {
     fn write_at(&self, offset: u64, buf: &[u8]) -> fs_core::Result<()> {
-        let mut sectors = self.0.lock().unwrap();
-        for (i, &byte) in buf.iter().enumerate() {
-            let at = offset + i as u64;
-            sectors
-                .entry(at / 512)
-                .or_insert_with(|| Box::new([0; 512]))[(at % 512) as usize] = byte;
-        }
+        common::sparse::write(&mut self.0.lock().unwrap(), 512, 0, offset, buf);
         Ok(())
     }
     fn is_writable(&self) -> bool {
