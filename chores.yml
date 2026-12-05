@@ -375,8 +375,12 @@ tasks:
     # Budget: 828 lines / 50,167 bytes measured on rust-fs-core v0.3.8 (run
     # 38030776962), every test passing; half as much again, so 1250 lines /
     # 76,000 bytes.
+    # Remeasured at 1260 lines / 75,281 bytes in run 47440102927 (job
+    # 145415524293) on rust-fs-core v0.5.1, every test passing, once the
+    # write --atomic, spool and inode-log tests joined the tier; half as
+    # much again, so 1890 lines / 113,000 bytes.
     cmds:
-      - 'EXPECT_OVERFLOW_CHECKS=1 ../rust-fs-core/scripts/tier.sh test:unit unit 1250 76000 -- scripts/with-test-temp.sh cargo test --locked --features cli $(scripts/test-targets.sh unit) -- --nocapture'
+      - 'EXPECT_OVERFLOW_CHECKS=1 ../rust-fs-core/scripts/tier.sh test:unit unit 1890 113000 -- scripts/with-test-temp.sh cargo test --locked --features cli $(scripts/test-targets.sh unit) -- --nocapture'
       # Unknown inode flag preservation adds one case (#517).
       # The fsck help regression adds two more (#526).
       - 'scripts/ci-test.sh --gate 384 tmp/logs/unit.log "the debug unit tier"'
