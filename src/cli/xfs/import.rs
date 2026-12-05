@@ -152,6 +152,22 @@ impl Sink {
     }
 }
 
+/// Publish the staged name `stage` under `name`, both in directory `dir`:
+/// one journalled rename, which replaces an existing `name` in that same
+/// record, so a crash leaves the old file or the new one under `name`,
+/// never neither. `import` and `write --atomic` both publish through it.
+pub(super) fn rename_into_place(
+    fs: &Filesystem,
+    dir: u64,
+    stage: &[u8],
+    name: &[u8],
+    what: &[u8],
+) -> Result<(), CliError> {
+    fs.rename(dir, stage, dir, name)
+        .map(|_| ())
+        .map_err(|e| state_write_error(what, e))
+}
+
 /// A name the library can store: not empty, no `/` or NUL, at most 255 bytes.
 fn checked_name(name: &[u8]) -> Result<(), CliError> {
     if name.is_empty() || name == b"." || name == b".." {
@@ -342,9 +358,9 @@ impl FileSink for Sink {
             }
             _ => {}
         }
-        if let Err(e) = fs.rename(dir, &stage, dir, &name) {
+        if let Err(e) = rename_into_place(&fs, dir, &stage, &name, &what) {
             self.rw = Some(fs);
-            return Err(state_write_error(&what, e));
+            return Err(e);
         }
         self.staged = None;
         release_clean(fs, &what)?;
