@@ -20,8 +20,7 @@
 //! flush. What the kernel makes of the result is
 //! `tests/torn_checkpoint_oracle.rs`.
 
-#[path = "common/sparse.rs"]
-mod sparse;
+use crate::common::sparse;
 
 use fs_core::{BlockDevice, BlockRead};
 use fs_xfs::{Error, Filesystem};

@@ -10,8 +10,7 @@
 //! nothing wrong. What `xfs_repair -n` and `xfs_db` make of an exchange on
 //! a volume with a reverse-mapping tree is `tests/exchange_range_oracle.rs`.
 
-#[path = "common/sparse.rs"]
-mod sparse;
+use crate::common::sparse;
 
 use fs_core::{BlockDevice, BlockRead};
 use fs_xfs::inode::Format;

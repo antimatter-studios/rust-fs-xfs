@@ -7,8 +7,7 @@
 //! kernel and `xfs_repair -n` make of every kind of directory repair is
 //! `tests/cli_directory_repair_kernel.rs`.
 
-#[path = "common/sparse.rs"]
-mod sparse;
+use crate::common::sparse;
 
 use fs_core::{BlockDevice, BlockRead};
 use fs_xfs::repair::{apply, plan, Exclusive, Status};

@@ -15,8 +15,7 @@
 //! extents, which only the kernel makes, and the kernel's own reading of
 //! every case are `tests/write_holes_oracle.rs`.
 
-#[path = "common/sparse.rs"]
-mod sparse;
+use crate::common::sparse;
 
 use fs_core::{BlockDevice, BlockRead};
 use fs_xfs::alloc_btree::{walk_from_agf, Order};

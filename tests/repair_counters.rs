@@ -9,8 +9,7 @@
 //! `xfs_repair -n`, `xfs_db` and the kernel make of a repair is
 //! `tests/counter_repair_kernel.rs`.
 
-#[path = "common/sparse.rs"]
-mod sparse;
+use crate::common::sparse;
 
 use fs_core::{BlockDevice, BlockRead};
 use fs_xfs::check::Code;

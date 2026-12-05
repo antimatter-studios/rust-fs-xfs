@@ -14,8 +14,7 @@
 //! ones, so the two-level tree and what the kernel and `xfs_repair` make
 //! of all of it is `tests/node_directories_oracle.rs`.
 
-#[path = "common/sparse.rs"]
-mod sparse;
+use crate::common::sparse;
 
 use fs_core::{BlockDevice, BlockRead};
 use fs_xfs::Filesystem;

@@ -13,8 +13,7 @@
 //! What the kernel and `xfs_repair` make of a removal is
 //! `tests/rmdir_replay_oracle.rs`.
 
-#[path = "common/sparse.rs"]
-mod sparse;
+use crate::common::sparse;
 
 use fs_core::{BlockDevice, BlockRead};
 use fs_xfs::{Error, Filesystem};

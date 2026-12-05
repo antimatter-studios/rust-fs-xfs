@@ -8,8 +8,7 @@
 //! record. What `xfs_repair -n` and `xfs_logprint` make of it is
 //! `tests/clean_unmount_oracle.rs`.
 
-#[path = "common/sparse.rs"]
-mod sparse;
+use crate::common::sparse;
 
 use fs_core::{BlockDevice, BlockRead};
 use fs_xfs::log::LogState;
