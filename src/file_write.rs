@@ -69,7 +69,7 @@ use crate::extent::{Extent, BLOCKCOUNT_MAX};
 use crate::fs::Filesystem;
 use crate::inode::Format;
 use crate::log_write::{
-    inode_log_format_with_fork, log_dinode_from_disk, trans_header, InodeBuffer, Op, XFS_ILOG_CORE,
+    inode_log_format_with_fork, log_dinode_from_disk, trans_header, Op, XFS_ILOG_CORE,
     XFS_TRANS_CHECKPOINT, XLOG_COMMIT_TRANS, XLOG_START_TRANS,
 };
 
@@ -225,6 +225,13 @@ impl Filesystem {
             }],
         )?;
 
+        // The logged core and the inode's cluster, both of which can refuse,
+        // before the file's data goes down.
+        let core = filled_core(&raw, size, blocks);
+        let logged = log_dinode_from_disk(&core)
+            .map_err(|why| Error::UnsupportedFeature(format!("inode {ino}: {why}")))?;
+        let buffer = self.inode_buffer(ino)?;
+
         // Reject unsupported log headers before writing file data. The
         // checkpoint would otherwise discover this after the data write.
         let head = crate::log::head(device.as_ref(), &self.sb)?;
@@ -272,12 +279,6 @@ impl Filesystem {
         let dsize = fork.len();
         let mut fork_op = fork;
         fork_op.resize(dsize.div_ceil(OP_ALIGN) * OP_ALIGN, 0);
-
-        let core = filled_core(&raw, size, blocks);
-        let logged = log_dinode_from_disk(&core)
-            .map_err(|why| Error::UnsupportedFeature(format!("inode {ino}: {why}")))?;
-        let buffer =
-            InodeBuffer::containing(self.inode_offset(ino)?, self.sb.inode_cluster_bytes());
 
         // Three operations for the inode this time — format, core and
         // extent list — where a truncate logs two.

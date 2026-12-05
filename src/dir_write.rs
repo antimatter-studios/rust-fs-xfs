@@ -43,8 +43,8 @@ use crate::format::log_items::inode_log_format::{XFS_ILOG_CORE, XFS_ILOG_DDATA};
 use crate::fs::Filesystem;
 use crate::inode::{stamp_change, Changed, Format};
 use crate::log_write::{
-    inode_log_format_with_fork, log_dinode_from_disk, trans_header, InodeBuffer, Op,
-    XFS_TRANS_CHECKPOINT, XLOG_COMMIT_TRANS, XLOG_START_TRANS,
+    inode_log_format_with_fork, log_dinode_from_disk, trans_header, Op, XFS_TRANS_CHECKPOINT,
+    XLOG_COMMIT_TRANS, XLOG_START_TRANS,
 };
 
 /// Log operations round up to this; the data they carry does not.
@@ -245,9 +245,8 @@ impl Filesystem {
         let moved_logged = log_dinode_from_disk(&moved_core)
             .map_err(|why| Error::UnsupportedFeature(format!("inode {moved_ino}: {why}")))?;
 
-        let cluster = self.sb.inode_cluster_bytes();
-        let dir_buf = InodeBuffer::containing(self.inode_offset(dir_ino)?, cluster);
-        let moved_buf = InodeBuffer::containing(self.inode_offset(moved_ino)?, cluster);
+        let dir_buf = self.inode_buffer(dir_ino)?;
+        let moved_buf = self.inode_buffer(moved_ino)?;
         let (moved_afork, moved_afields) = parents
             .as_ref()
             .map_or((&[][..], 0), |p| (p.fork.as_slice(), p.fields));

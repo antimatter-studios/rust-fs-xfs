@@ -73,8 +73,8 @@ use crate::fs::Filesystem;
 use crate::inode::{offsets as inode_offsets, stamp_change, Changed, Format, Timestamp};
 use crate::inode_btree::{choose_free_inode, InodeChunk, Taken};
 use crate::log_write::{
-    inode_log_format, inode_log_format_with_fork, log_dinode_from_disk, trans_header, InodeBuffer,
-    Op, XFS_ILOG_CORE, XFS_TRANS_CHECKPOINT, XLOG_COMMIT_TRANS, XLOG_START_TRANS,
+    inode_log_format, inode_log_format_with_fork, log_dinode_from_disk, trans_header, Op,
+    XFS_ILOG_CORE, XFS_TRANS_CHECKPOINT, XLOG_COMMIT_TRANS, XLOG_START_TRANS,
 };
 
 /// An operation's payload is padded to four bytes; a fork's own length
@@ -1163,9 +1163,10 @@ impl Filesystem {
         let new_logged = log_dinode_from_disk(&new_core)
             .map_err(|why| Error::UnsupportedFeature(format!("inode {ino}: {why}")))?;
 
-        let cluster = self.sb.inode_cluster_bytes();
-        let dir_buf = InodeBuffer::containing(self.inode_offset(parent)?, cluster);
-        let new_buf = InodeBuffer::containing(self.inode_offset(ino)?, cluster);
+        // The new inode's chunk may be one this create adds, which the
+        // device does not hold yet (#681).
+        let dir_buf = self.inode_buffer_seeing(parent, Some((agno, &chunks)))?;
+        let new_buf = self.inode_buffer_seeing(ino, Some((agno, &chunks)))?;
 
         let dsize = fork.len();
         let mut fork_op = fork;

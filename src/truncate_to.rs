@@ -37,8 +37,8 @@ use crate::fs::Filesystem;
 use crate::group_write::{split_fsblock, Allocations};
 use crate::inode::{stamp_change, Changed, Format};
 use crate::log_write::{
-    inode_log_format, inode_log_format_with_fork, log_dinode_from_disk, trans_header, InodeBuffer,
-    Op, XFS_ILOG_CORE, XFS_TRANS_CHECKPOINT, XLOG_COMMIT_TRANS, XLOG_START_TRANS,
+    inode_log_format, inode_log_format_with_fork, log_dinode_from_disk, trans_header, Op,
+    XFS_ILOG_CORE, XFS_TRANS_CHECKPOINT, XLOG_COMMIT_TRANS, XLOG_START_TRANS,
 };
 
 /// An operation's payload is padded to four bytes; the fork's own length
@@ -288,8 +288,7 @@ impl Filesystem {
         stamp_change(&mut core, clock_now(), Changed::Contents);
         let logged = log_dinode_from_disk(&core)
             .map_err(|why| Error::UnsupportedFeature(format!("inode {ino}: {why}")))?;
-        let buffer =
-            InodeBuffer::containing(self.inode_offset(ino)?, self.sb.inode_cluster_bytes());
+        let buffer = self.inode_buffer(ino)?;
 
         // Every refusal is behind us. The tail goes down first, the record
         // last, as the kernel zeroes before it changes the size.

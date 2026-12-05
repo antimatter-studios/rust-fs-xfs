@@ -164,7 +164,9 @@ fn the_cluster_buffer_matches_what_the_kernel_recorded() {
             let Ok(at) = fs.inode_offset(*ino) else {
                 continue;
             };
-            let ours = InodeBuffer::containing(at, cluster);
+            let ours = fs.inode_buffer(*ino).unwrap_or_else(|e| {
+                panic!("{name}: inode {ino}, which the kernel logged, was refused: {e}")
+            });
             assert_eq!(
                 ours, *buffer,
                 "{name}: inode {ino} at {at:#x} — this driver places its cluster at \

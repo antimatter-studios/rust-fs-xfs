@@ -36,7 +36,7 @@ use crate::fs::Filesystem;
 use crate::group_write::Allocations;
 use crate::inode::{stamp_change, Changed, Format, Inode};
 use crate::log_write::{
-    inode_log_format_with_fork, log_dinode_from_disk, trans_header, InodeBuffer, Op, XFS_ILOG_CORE,
+    inode_log_format_with_fork, log_dinode_from_disk, trans_header, Op, XFS_ILOG_CORE,
     XFS_TRANS_CHECKPOINT, XLOG_COMMIT_TRANS, XLOG_START_TRANS,
 };
 
@@ -426,10 +426,9 @@ impl Filesystem {
             crate::quota::accounting_items(self, &quota_changes)?
         };
 
-        let cluster = self.sb.inode_cluster_bytes();
         let mut inode_ops = Vec::new();
         for l in &logged {
-            let buf = InodeBuffer::containing(self.inode_offset(l.ino)?, cluster);
+            let buf = self.inode_buffer(l.ino)?;
             let core = log_dinode_from_disk(&l.core)
                 .map_err(|why| Error::UnsupportedFeature(format!("inode {}: {why}", l.ino)))?;
             match &l.fork {
@@ -657,9 +656,8 @@ impl Filesystem {
             crate::quota::accounting_items(self, &quota_changes)?
         };
 
-        let cluster = self.sb.inode_cluster_bytes();
-        let dir_buf = InodeBuffer::containing(self.inode_offset(dir_ino)?, cluster);
-        let inode_buf = InodeBuffer::containing(self.inode_offset(ino)?, cluster);
+        let dir_buf = self.inode_buffer(dir_ino)?;
+        let inode_buf = self.inode_buffer(ino)?;
         let dir_logged = log_dinode_from_disk(&dir_core)
             .map_err(|why| Error::UnsupportedFeature(format!("inode {dir_ino}: {why}")))?;
         let inode_logged = log_dinode_from_disk(&inode_core)
