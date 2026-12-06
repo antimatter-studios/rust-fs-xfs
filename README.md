@@ -431,6 +431,12 @@ Linux guest from
 the same on a developer's machine and in CI. A test that cannot reach the tool, fixture
 or VM it needs fails rather than skipping, and the parsers are fuzzed.
 
+CI does not run the whole suite inside the guest (`chore test:vm`): every test it
+runs already runs in CI's own jobs, so a second in-guest run repeated them. Its
+`guest-smoke` job boots the guest and checks the guest tooling answers — the
+xfsprogs, a writable share, a loop device and a command's exit status — and a
+developer on a Mac runs the whole suite in the guest themselves.
+
 ```sh
 chore siblings     # ../rust-fs-core and ../fs-linux-test-harness at their pinned refs
 chore test:unit    # no tool, no fixture, no VM

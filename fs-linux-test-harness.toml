@@ -21,6 +21,9 @@ script = "scripts/vm-setup.sh"
 
 [test]
 # Runs INSIDE the guest, from /repo (this repository, mounted there).
+# CI does not run it: every test it runs already runs in CI's own jobs, and a
+# developer on a Mac runs the whole suite here as `chore test:vm`. CI's
+# `guest-smoke` job runs `chore test:guest-smoke` instead.
 guest_command = "scripts/guest-suite.sh"
 
 [share]
