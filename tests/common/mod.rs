@@ -822,7 +822,7 @@ pub mod scratch {
 
     impl WriteAt for std::fs::File {
         fn write_at(&mut self, bytes: &[u8], at: u64) -> std::io::Result<()> {
-            std::os::unix::fs::FileExt::write_all_at(self, bytes, at)
+            super::image::write_all_at(self, bytes, at)
         }
     }
 

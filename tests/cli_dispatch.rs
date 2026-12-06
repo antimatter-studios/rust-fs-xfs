@@ -197,9 +197,11 @@ fn fsck_on_a_path_that_does_not_exist_is_an_error_naming_it_with_status_8() {
             "fsck.xfs {mode} on a missing path\nstdout:\n{}\nstderr:\n{err}",
             stdout(&out)
         );
+        // As JSON writes it: a Windows path's backslashes are escaped.
+        let named = missing.replace('\\', "\\\\");
         assert!(
             err.starts_with("{\"error\": \"")
-                && err.contains(missing)
+                && err.contains(&named)
                 && err.trim_end().ends_with("\"code\": 8}"),
             "fsck.xfs {mode}: no structured error naming {missing} on stderr\n\
              stdout:\n{}\nstderr:\n{err}",
@@ -254,12 +256,48 @@ fn doctor(dirs: &[&Path]) -> (Option<i32>, String) {
     (out.status.code(), stdout(&out))
 }
 
-/// An executable script at `path` that prints `line` for `--version`.
-fn impostor(path: &Path, line: &str) {
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(path, format!("#!/bin/sh\necho '{line}'\n")).unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+/// Another program installed as `name` in `dir`, which prints `line` for
+/// `--version`; the file doctor finds, returned.
+///
+/// On Unix an executable script. Windows runs only executables found on
+/// PATH as `<name>.exe`, so there it is a two-line Rust program, compiled
+/// by the rustc that is building these tests.
+fn impostor(dir: &Path, name: &str, line: &str) -> std::path::PathBuf {
+    std::fs::create_dir_all(dir).unwrap();
+    let path = dir.join(program_file(name));
+    #[cfg(unix)]
+    {
+        std::fs::write(&path, format!("#!/bin/sh\necho '{line}'\n")).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    #[cfg(not(unix))]
+    {
+        let source = dir.join(format!("{name}-impostor.rs"));
+        std::fs::write(
+            &source,
+            format!("fn main() {{ println!(\"{{}}\", {line:?}); }}\n"),
+        )
+        .unwrap();
+        // The file name is not a crate name (a dot), so the crate is named.
+        let out = std::process::Command::new("rustc")
+            .args(["--crate-name", "impostor", "-o"])
+            .arg(&path)
+            .arg(&source)
+            .output()
+            .expect("run rustc to build the impostor");
+        assert!(
+            out.status.success(),
+            "rustc: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    path
+}
+
+/// `path` as it appears inside a JSON string: Windows' backslashes escaped.
+fn json_path(path: &Path) -> String {
+    path.display().to_string().replace('\\', "\\\\")
 }
 
 #[test]
@@ -277,39 +315,43 @@ fn doctor_passes_when_every_name_on_path_is_ours() {
 fn doctor_names_a_shadowing_program_and_says_which_path_entry_to_move() {
     let scratch = scratch_dir("foreign");
     let theirs = scratch.path();
-    impostor(&theirs.join("fs.xfs"), "fs.xfs from somewhere else 1.0");
+    let foreign = impostor(theirs, "fs.xfs", "fs.xfs from somewhere else 1.0");
     let (code, json) = doctor(&[theirs, names_dir()]);
     assert_eq!(code, Some(1), "{json}");
     assert!(json.contains("\"ok\": false"), "{json}");
     assert!(json.contains("\"status\": \"foreign\""), "{json}");
     assert!(
-        json.contains(&format!(
-            "\"path\": \"{}\"",
-            theirs.join("fs.xfs").display()
-        )),
+        json.contains(&format!("\"path\": \"{}\"", json_path(&foreign))),
         "{json}"
     );
     assert!(
         json.contains(&format!(
             "put {} before {} on PATH",
-            names_dir().display(),
-            theirs.display()
+            json_path(names_dir()),
+            json_path(theirs)
         )),
         "{json}"
     );
     // Ours is still found, later, and listed as not run.
     assert!(
-        json.contains(&names_dir().join("fs.xfs").display().to_string()),
+        json.contains(&json_path(&names_dir().join(program_file("fs.xfs")))),
         "{json}"
     );
 }
 
+/// Homebrew links a formula's programs into `bin` from its Cellar, which
+/// doctor follows to name the formula. There is no Homebrew on Windows,
+/// and no symlinks an ordinary account may make.
+#[cfg(unix)]
 #[test]
 fn doctor_names_the_homebrew_formula_to_unlink() {
     let scratch = scratch_dir("brew");
     let prefix = scratch.path();
-    let real = prefix.join("Cellar/some-xfs-tools/2.0.0/bin/fs.xfs");
-    impostor(&real, "some-xfs-tools 2.0.0");
+    let real = impostor(
+        &prefix.join("Cellar/some-xfs-tools/2.0.0/bin"),
+        "fs.xfs",
+        "some-xfs-tools 2.0.0",
+    );
     let bin_dir = prefix.join("bin");
     std::fs::create_dir_all(&bin_dir).unwrap();
     std::os::unix::fs::symlink(&real, bin_dir.join("fs.xfs")).unwrap();
@@ -337,7 +379,7 @@ fn doctor_reports_a_missing_name_with_how_to_install_it() {
 fn doctor_reports_our_program_at_another_version_as_stale() {
     let scratch = scratch_dir("stale");
     let old = scratch.path();
-    impostor(&old.join("fs.xfs"), &format!("fs.xfs ({CRATE}) 0.0.1"));
+    impostor(old, "fs.xfs", &format!("fs.xfs ({CRATE}) 0.0.1"));
     let (code, json) = doctor(&[old, names_dir()]);
     assert_eq!(code, Some(1), "{json}");
     assert!(json.contains("\"status\": \"stale\""), "{json}");
@@ -351,7 +393,7 @@ fn doctor_reports_our_program_at_another_version_as_stale() {
 fn doctor_text_is_for_a_person_and_keeps_the_fix() {
     let scratch = scratch_dir("text");
     let theirs = scratch.path();
-    impostor(&theirs.join("fs.xfs"), "something else entirely");
+    impostor(theirs, "fs.xfs", "something else entirely");
     let path = std::env::join_paths([theirs, names_dir()]).unwrap();
     let out = entry()
         .args(["doctor", "--text"])

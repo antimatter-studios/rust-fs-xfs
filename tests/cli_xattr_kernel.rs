@@ -7,8 +7,6 @@ use cli_support::*;
 use common::image::{sha256_file, small_file};
 use common::{guest_quote, kernel_run, oracle, scratch};
 use std::collections::BTreeMap;
-use std::ffi::OsString;
-use std::os::unix::ffi::OsStringExt;
 
 fn unhex(hex: &str) -> Vec<u8> {
     assert!(hex.len().is_multiple_of(2), "odd hex: {hex}");
@@ -129,7 +127,7 @@ PY
         for (name, value) in &expected {
             let out = ok(tool("fs.xfs")
                 .args([img, "xattr", &path])
-                .arg(OsString::from_vec(name.clone())));
+                .arg(byte_arg(name)));
             assert!(out.stderr.is_empty(), "{}", stderr(&out));
             assert_eq!(&out.stdout, value, "{shape}: {name:?}");
         }

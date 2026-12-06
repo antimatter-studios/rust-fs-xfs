@@ -34,11 +34,64 @@ pub fn entry() -> Command {
 
 /// The program as a user runs it under `name`: argv[0] is what an
 /// installed symlink hands it, and what it dispatches on.
+#[cfg(unix)]
 pub fn tool(name: &str) -> Command {
     use std::os::unix::process::CommandExt;
     let mut cmd = Command::new(BIN.expect(NO_BIN));
     cmd.arg0(name);
     cmd
+}
+
+/// The program as a user runs it under `name`. Windows has no argv[0] of
+/// its own: a process is named by the file it was started from, which is
+/// how an install there exposes each name (`fs.xfs.exe`), and rust-fs-core
+/// drops the `.exe` before dispatching. So the tool is started from its
+/// file in [`names_dir`].
+#[cfg(not(unix))]
+pub fn tool(name: &str) -> Command {
+    let link = names_dir().join(program_file(name));
+    if !link.is_file() {
+        link_program(&link);
+    }
+    Command::new(link)
+}
+
+/// A command-line argument holding exactly `bytes`, as an XFS name is bytes.
+///
+/// On Unix any bytes. A Windows argument is UTF-16, so only a name that is
+/// UTF-8 can be one there; the suites that pass other names drive the Linux
+/// guest's kernel, which a Windows host does not run.
+pub fn byte_arg(bytes: &[u8]) -> std::ffi::OsString {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStringExt;
+        std::ffi::OsString::from_vec(bytes.to_vec())
+    }
+    #[cfg(not(unix))]
+    {
+        std::str::from_utf8(bytes)
+            .unwrap_or_else(|_| {
+                panic!("{bytes:?} is not UTF-8, so no Windows argument can hold it")
+            })
+            .into()
+    }
+}
+
+/// The file a program called `name` is installed as: `name`, or on Windows
+/// `name.exe`, as rust-fs-core's doctor looks for it on PATH.
+pub fn program_file(name: &str) -> String {
+    format!("{name}{}", std::env::consts::EXE_SUFFIX)
+}
+
+/// Install the binary at `file`, as an install does: a symlink to the
+/// build, or on Windows a hard link (symlinks there need a privilege an
+/// ordinary account lacks), or a copy when the build is on another volume.
+fn link_program(file: &Path) {
+    #[cfg(unix)]
+    let linked = std::os::unix::fs::symlink(bin(), file);
+    #[cfg(not(unix))]
+    let linked = std::fs::hard_link(bin(), file).or_else(|_| std::fs::copy(bin(), file).map(drop));
+    linked.unwrap_or_else(|e| panic!("link {}: {e}", file.display()));
 }
 
 /// A fresh directory for one test's scratch files, under the temporary
@@ -81,7 +134,7 @@ fn fresh_dir(tag: &str) -> PathBuf {
 
 /// A directory holding the binary under every name it answers to, as an
 /// install links it: `rust-fs-xfs` and each dotted name, symlinks to
-/// cargo's build.
+/// cargo's build (hard links named `<name>.exe` on Windows).
 pub fn names_dir() -> &'static Path {
     static DIR: OnceLock<PathBuf> = OnceLock::new();
     DIR.get_or_init(|| {
@@ -91,8 +144,7 @@ pub fn names_dir() -> &'static Path {
         let mut names = dotted_names();
         names.push("rust-fs-xfs".to_string());
         for name in names {
-            std::os::unix::fs::symlink(bin(), dir.join(&name))
-                .unwrap_or_else(|e| panic!("link {name}: {e}"));
+            link_program(&dir.join(program_file(&name)));
         }
         dir
     })

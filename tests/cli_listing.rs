@@ -125,3 +125,33 @@ fn recursive_listing_reached_bounds_keep_the_prefix_and_exact_fits_succeed() {
     ]));
     assert_eq!(stdout(&empty).trim(), "[]");
 }
+
+/// On Windows an argument is UTF-16, and one holding an unpaired surrogate
+/// is not valid Unicode, so it can name nothing on the volume. It is refused
+/// as a usage error; it used to become the empty path, and the verb went
+/// ahead on that.
+#[cfg(windows)]
+#[test]
+fn a_path_that_is_not_unicode_is_refused_not_read_as_an_empty_path() {
+    use std::os::windows::ffi::OsStringExt;
+    let scratch = scratch_dir("listing-not-unicode");
+    let image = scratch.path().join("listing.img");
+    let image = image.to_str().unwrap();
+    ok(tool("mkfs.xfs").args(["--size", "320M", image]));
+    // "/a" then a lone high surrogate.
+    let path = std::ffi::OsString::from_wide(&[0x2f, 0x61, 0xd800]);
+    for verb in ["ls", "stat", "rm"] {
+        let out = tool("fs.xfs")
+            .args([image, verb])
+            .arg(&path)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2), "{verb}: {}", stderr(&out));
+        assert!(
+            stderr(&out).contains("not valid Unicode"),
+            "{verb}: {}",
+            stderr(&out)
+        );
+        assert!(out.stdout.is_empty(), "{verb}: {}", stdout(&out));
+    }
+}

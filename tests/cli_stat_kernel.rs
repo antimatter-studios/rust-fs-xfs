@@ -182,11 +182,10 @@ fn agrees(name: &str, options: &str, creation: bool, bigtime: bool) {
     assert!(file.contains("\"SYNC\""), "{file}");
     assert_eq!(file.contains("\"BIGTIME\""), bigtime, "{file}");
     let raw_name = std::ffi::OsStr::new(img);
-    use std::os::unix::ffi::OsStrExt;
     let raw = stdout(&ok(tool("fs.xfs")
         .arg(raw_name)
         .arg("stat")
-        .arg(std::ffi::OsStr::from_bytes(b"/bad-\xff"))));
+        .arg(byte_arg(b"/bad-\xff"))));
     assert_eq!(json_field(&raw, "path_hex"), "2f6261642dff", "{raw}");
     assert_eq!(json_field(&raw, "inode"), json_field(&file, "inode"));
     let link = stdout(&ok(tool("fs.xfs").args([img, "stat", "/link"])));

@@ -23,8 +23,6 @@ use cli_support::*;
 use common::image::Snapshot;
 use common::{guest_quote, kernel_run, repair, scratch};
 use std::collections::BTreeMap;
-use std::ffi::OsStr;
-use std::os::unix::ffi::OsStrExt;
 
 const SUITE: &str = "cli_mv_kernel";
 
@@ -199,8 +197,8 @@ fn mv_leaves_the_tree_the_kernel_leaves_on_a_twin() {
         let report = stdout(&ok(tool("fs.xfs")
             .arg(&img)
             .arg("mv")
-            .arg(OsStr::from_bytes(from))
-            .arg(OsStr::from_bytes(to))));
+            .arg(byte_arg(from))
+            .arg(byte_arg(to))));
         assert_eq!(json_field(&report, "moved"), "true", "{report}");
         if std::str::from_utf8(to).is_err() {
             let hex: String = to.iter().map(|b| format!("{b:02x}")).collect();
