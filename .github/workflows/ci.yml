@@ -100,13 +100,15 @@ on:
   workflow_dispatch:
 
 # A newer push to a pull request cancels the run still going on the older one,
-# except while the pull request's title starts "red:". Such a pull request
-# holds only its failing test, and its run is the red evidence: it gets a group
-# of its own commit and is never cancelled, so the push that adds the fix, made
-# after the title loses "red:", cannot cancel it either. Keyed by the commit
-# because GitHub keeps one pending run per group even with cancelling off: a
-# second push sharing the group would replace the red run while it waits.
-# tests/scripts/test-red-runs-uncancelled.sh fails if that stops being so.
+# except while the pull request's title starts "red:". That title is how the
+# red run is KEPT, and it is all the title does: every pull request runs the
+# full pipeline, and "red:" no longer decides that. Such a pull request gets a
+# group of its own commit and is never cancelled, so the push that adds the
+# fix, made after the title loses "red:", cannot cancel it either. Keyed by
+# the commit because GitHub keeps one pending run per group even with
+# cancelling off: a second push sharing the group would replace the red run
+# while it waits. tests/scripts/test-red-runs-uncancelled.sh fails if that
+# stops being so.
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}${{ startsWith(github.event.pull_request.title, 'red:') && format('-red-{0}', github.event.pull_request.head.sha) || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' && !startsWith(github.event.pull_request.title, 'red:') }}
@@ -148,7 +150,8 @@ jobs:
   # (before to after); a tag, a call from the release workflow or a push it
   # cannot diff runs everything. The fixtures and every VM job after them
   # run only when the answer is true, and ci-ok accepts their skip when, and
-  # only when, it is false.
+  # only when, it is false. So a pull request runs the whole pipeline, and
+  # only a change to documentation alone is sent to the quick jobs.
   changes:
     needs: changes-gate
     name: changes (does this need the full pipeline?)
@@ -171,27 +174,31 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           REF: ${{ github.ref }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
           MQ_BASE: ${{ github.event.merge_group.base_sha }}
           MQ_HEAD: ${{ github.event.merge_group.head_sha }}
           PUSH_BEFORE: ${{ github.event.before }}
           PUSH_AFTER: ${{ github.event.after }}
-          TITLE: ${{ github.event.pull_request.title }}
         run: |
           set -euo pipefail
-          # Pull requests, every stack layer included, run the quick jobs
-          # only; the merge queue runs the full pipeline on the tree it is
-          # about to land. Any other or unknown event runs everything.
-          # A pull request titled "red:" runs everything too: it holds a
-          # failing test, and its run is the red evidence, which a test in
-          # a VM tier cannot give from the quick jobs (#581).
+          # THE DIFF DECIDES, and every event above has one. A pull request
+          # is the diff its head sha brings to its base, every stack layer
+          # included; the merge queue group is its base_sha to its head_sha,
+          # the tree it is about to land; a push to a branch is before to
+          # after. Only a change that cannot be diffed -- a tag, a call from
+          # the release workflow, a branch creation -- runs everything.
+          #
+          # A PULL REQUEST RUNS THE FULL PIPELINE, and is not sent to the
+          # quick jobs (owner rule 2026-12-02, #581). A failing test that
+          # only the VM tiers can see cannot be graded by a quick run at all,
+          # so a pull request titled "red:" used to be the only way to ask
+          # for one; a ready pull request now always runs them, and a change
+          # to documentation alone is still the one skip, through
+          # code-changed.sh below.
           range=
-          code=
           case "$EVENT" in
-            pull_request)
-              case "$TITLE" in
-                red:*) code=true ;;
-                *) code=false ;;
-              esac ;;
+            pull_request) [ -z "$PR_BASE" ] || [ -z "$PR_HEAD" ] || range="$PR_BASE...$PR_HEAD" ;;
             merge_group) [ -z "$MQ_BASE" ] || [ -z "$MQ_HEAD" ] || range="$MQ_BASE...$MQ_HEAD" ;;
             push)
               case "$REF" in
@@ -202,9 +209,7 @@ jobs:
                   fi ;;
               esac ;;
           esac
-          if [ -n "$code" ]; then
-            :
-          elif [ -n "$range" ]; then
+          if [ -n "$range" ]; then
             git diff --name-only "$range" | tee changed.txt
             code="$(bash ../rust-fs-core/scripts/code-changed.sh < changed.txt)"
           else
@@ -263,8 +268,9 @@ jobs:
       - name: chore test:unit
         id: tier
         run: chore test:unit
-      # The quick pull-request run has no `test` job, so lint and the shell
-      # guards run here too.
+      # The `test` job needs the fixtures, so it is not the place for lint
+      # and the shell guards on a change that has none: they run on every
+      # event, and this job is the one with no fixture and no VM.
       - name: chore lint
         run: chore lint
       - name: Shell guard tools (ripgrep and rootless FUSE)
