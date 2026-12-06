@@ -15,7 +15,8 @@ assert os.path.realpath(sys.argv[1]) == sys.argv[1], 'refusing cleanup through a
 PY
             rm -f "$SANDBOX/sudo" "$SANDBOX/sudo-called" "$SANDBOX/output" \
                 "$SANDBOX/touch" "$SANDBOX/hdiutil" "$SANDBOX/bindfs" "$SANDBOX/fusermount3" "$SANDBOX/fusermount" \
-                "$SANDBOX/attach.plist" "$SANDBOX/events" "$SANDBOX/detach-refused"
+                "$SANDBOX/attach.plist" "$SANDBOX/events" "$SANDBOX/detach-refused" \
+                "$SANDBOX/diskutil" "$SANDBOX/eject-refused" "$SANDBOX/fail-complete"
             rmdir "$SANDBOX"
             ;;
         *) echo "FAIL  refusing cleanup outside the mount-test sandbox: $SANDBOX" >&2; return 1 ;;
@@ -36,7 +37,7 @@ chmod +x "$SANDBOX/sudo"
 
 export NO_SUDO_CALLED="$SANDBOX/sudo-called"
 export MOUNT_TRACE="$SANDBOX/events" ATTACH_CAPTURE="$SANDBOX/attach.plist"
-export DETACH_REFUSED="$SANDBOX/detach-refused"
+export DETACH_REFUSED="$SANDBOX/detach-refused" EJECT_REFUSED="$SANDBOX/eject-refused" FAIL_COMPLETE="$SANDBOX/fail-complete"
 REAL_TOUCH="$(command -v touch)"
 export REAL_TOUCH
 cat > "$SANDBOX/touch" <<'TOUCH'
@@ -70,6 +71,10 @@ with open(sys.argv[2], 'a') as trace:
     print(json.dumps(dict(op='attach', device=entity['dev-entry'], mount=entity['mount-point'])), file=trace)
 PY
 elif [[ "$1" == detach ]]; then
+    if [[ "${FAIL_DETACH_ALL:-}" == 1 && ! -e "$FAIL_COMPLETE" ]]; then
+        echo 'injected persistent detach failure' >&2
+        exit 87
+    fi
     if [[ "${FAIL_DETACH_ONCE:-}" == 1 && ! -e "$DETACH_REFUSED" ]]; then
         : > "$DETACH_REFUSED"
         echo 'injected first-detach failure' >&2
@@ -87,6 +92,25 @@ else
 fi
 HDIUTIL
         chmod +x "$SANDBOX/hdiutil"
+        REAL_DISKUTIL="$(command -v diskutil)"
+        export REAL_DISKUTIL
+        cat > "$SANDBOX/diskutil" <<'DISKUTIL'
+#!/usr/bin/env bash
+if [[ "${FAIL_DETACH_ALL:-}" == 1 && ! -e "$FAIL_COMPLETE" ]]; then
+    if [[ "$1" == eject ]]; then
+        if [[ -e "$EJECT_REFUSED" ]]; then
+            # Allow the EXIT trap's next cleanup to detach the real image.
+            : > "$FAIL_COMPLETE"
+        else
+            : > "$EJECT_REFUSED"
+        fi
+    fi
+    echo 'injected diskutil failure' >&2
+    exit 87
+fi
+exec "$REAL_DISKUTIL" "$@"
+DISKUTIL
+        chmod +x "$SANDBOX/diskutil"
         ;;
     Linux)
         REAL_MOUNT="$(command -v bindfs)"
@@ -176,8 +200,23 @@ fi
 assert_balanced_mounts 1
 
 : > "$MOUNT_TRACE"
+if [[ "$(uname -s)" == Darwin ]]; then
+    # A transient error must recover; all subsequent mounts are still checked.
+    PATH="$SANDBOX:$PATH" GITHUB_ACTIONS=false FAIL_DETACH_ONCE=1 \
+        bash "$REPO/tests/scripts/test-temp-runner.sh" > "$SANDBOX/output" 2>&1 || {
+        cat "$SANDBOX/output" >&2
+        echo "FAIL  a transient detach failure did not recover" >&2
+        exit 1
+    }
+    [[ -e "$DETACH_REFUSED" ]] || { echo "FAIL  detach failure was not injected" >&2; exit 1; }
+    assert_balanced_mounts 2
+    : > "$MOUNT_TRACE"
+    failure_injection=FAIL_DETACH_ALL=1
+else
+    failure_injection=FAIL_DETACH_ONCE=1
+fi
 set +e
-PATH="$SANDBOX:$PATH" GITHUB_ACTIONS=false FAIL_DETACH_ONCE=1 \
+env PATH="$SANDBOX:$PATH" GITHUB_ACTIONS=false "$failure_injection" \
     bash "$REPO/tests/scripts/test-temp-runner.sh" > "$SANDBOX/output" 2>&1
 STATUS=$?
 set -e
