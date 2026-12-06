@@ -471,6 +471,13 @@ one is documentation (`*.md`, `LICENSE*`, `.claude/**`) it says `false`, and
 `fixtures` and every job after it are skipped. `ci-ok` needs `changes` and
 accepts those skips then, and only then. `unit` and `semver` always run.
 
+**Every other change runs everything, a pull request included.** A pull request
+is diffed — its base sha to its head sha — exactly like the queue's group and a
+push to `main`, so a change to documentation alone is the only one that skips
+the VM. `red:` in a pull request's title keeps only its concurrency meaning
+(the run is never cancelled while the title holds it); it is not what asks for
+the full pipeline, and it no longer decides anything in `changes`.
+
 **`main` merges through a merge queue.** A green pull request goes in with
 `gh pr merge --squash`; the queue runs `ci.yml` once on `main` plus the queued
 pull requests, in order (the `merge_group` event), and squash-merges each only

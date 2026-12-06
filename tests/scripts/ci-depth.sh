@@ -22,8 +22,8 @@ planner = planner_step["run"]
 # GitHub sets every declared step variable, empty when its expression is, so
 # the planner runs here with exactly the declared names and nothing inherited.
 planner_env = {k: "" for k in planner_step.get("env", {})}
-assert {"EVENT", "REF", "MQ_BASE", "MQ_HEAD", "PUSH_BEFORE", "PUSH_AFTER",
-        "TITLE"} <= set(planner_env), planner_env
+assert {"EVENT", "REF", "PR_BASE", "PR_HEAD", "MQ_BASE", "MQ_HEAD",
+        "PUSH_BEFORE", "PUSH_AFTER"} <= set(planner_env), planner_env
 aggregate = next(s for s in jobs["ci-ok"]["steps"] if "NEEDS" in s.get("env", {}))
 full = set(json.loads(aggregate["env"]["FULL_JOBS"]))
 assert full <= set(jobs), "the aggregate must not exempt nonexistent jobs"
@@ -82,7 +82,10 @@ def plan(cwd, event, ref, **declared):
 
 with tempfile.TemporaryDirectory() as tmp:
     for event, ref, decision in [
-        ("pull_request", "refs/pull/1/merge", "false"),
+        # A pull request is the diff its head sha brings to its base, so it
+        # runs the full pipeline; without both SHAs it cannot be diffed and
+        # runs everything, which is the same answer.
+        ("pull_request", "refs/pull/1/merge", "true"),
         ("merge_group", "refs/heads/gh-readonly-queue/main/pr-1", "true"),
         ("workflow_call", "refs/tags/v1.0.0", "true"),
         ("workflow_dispatch", "refs/heads/ci/oracle-red", "true"),
@@ -91,19 +94,12 @@ with tempfile.TemporaryDirectory() as tmp:
         ("unexpected", "", "true"),
     ]:
         assert plan(tmp, event, ref) == ["code=" + decision], (event, ref)
-    # A red pull request is the red evidence, so it runs the VM tiers too;
-    # any other title, "red:" anywhere but the start included, does not.
-    for title, decision in [
-        ("red: a kill is graded after replay", "true"),
-        ("fix: a kill is graded after replay", "false"),
-        ("fix: red: not a prefix", "false"),
-    ]:
-        assert plan(tmp, "pull_request", "refs/pull/1/merge", TITLE=title) == \
-            ["code=" + decision], title
+    # A pull request no longer answers to its title: "red:" keeps only its
+    # concurrency meaning (tests/scripts/test-red-runs-uncancelled.sh).
 
-# A real merge group: a temporary repository with a documentation-only commit
-# and a code commit on top, beside the real rust-fs-core sibling the step
-# reads as ../rust-fs-core, so the planner diffs actual base and head SHAs.
+# A real change: a temporary repository with a documentation-only commit and
+# a code commit on top, beside the real rust-fs-core sibling the step reads
+# as ../rust-fs-core, so the planner diffs actual base and head SHAs.
 with tempfile.TemporaryDirectory() as tmp:
     work = Path(tmp) / "repo"
     work.mkdir()
@@ -125,26 +121,32 @@ with tempfile.TemporaryDirectory() as tmp:
     docs = commit("README.md", "docs\n")
     code = commit("src/lib.rs", "// changed\n")
     queue = "refs/heads/gh-readonly-queue/main/pr-1"
-    for mq_base, mq_head, decision, paths in [
-        (base, docs, "false", ["README.md"]),
-        (docs, code, "true", ["src/lib.rs"]),
-        (base, code, "true", ["README.md", "src/lib.rs"]),
+    # The same two trees through every event that can be diffed: the merge
+    # queue's group (its base_sha to its head_sha), a push to a branch
+    # (before to after), and a pull request (its base to its head). So a
+    # pull request runs the full pipeline unless its own diff is
+    # documentation alone, and "red:" is not what decides it.
+    for event, ref, before, after in [
+        ("merge_group", queue, "MQ_BASE", "MQ_HEAD"),
+        ("push", "refs/heads/main", "PUSH_BEFORE", "PUSH_AFTER"),
+        ("pull_request", "refs/pull/1/merge", "PR_BASE", "PR_HEAD"),
     ]:
-        assert plan(work, "merge_group", queue, MQ_BASE=mq_base, MQ_HEAD=mq_head) == \
-            ["code=" + decision], (mq_base, mq_head)
-        changed = (work / "changed.txt").read_text().splitlines()
-        assert changed == paths, (mq_base, mq_head, changed)
-        (work / "changed.txt").unlink()
-        # A push to main diffs the same way; a pull request never does.
-        assert plan(work, "push", "refs/heads/main", PUSH_BEFORE=mq_base,
-                    PUSH_AFTER=mq_head) == ["code=" + decision]
-        (work / "changed.txt").unlink()
-        assert plan(work, "pull_request", "refs/pull/1/merge", MQ_BASE=mq_base,
-                    MQ_HEAD=mq_head, PUSH_BEFORE=mq_base, PUSH_AFTER=mq_head) == ["code=false"]
-        assert not (work / "changed.txt").exists(), "a pull request must not diff"
+        for head, decision, paths in [
+            (docs, "false", ["README.md"]),
+            (code, "true", ["README.md", "src/lib.rs"]),
+        ]:
+            declared = {before: base, after: head}
+            assert plan(work, event, ref, **declared) == ["code=" + decision], \
+                (event, base, head)
+            changed = (work / "changed.txt").read_text().splitlines()
+            assert changed == paths, (event, head, changed)
+            (work / "changed.txt").unlink()
     # Half a range, an unknown before or a branch creation is never a skip.
     for declared in [dict(MQ_BASE=base), dict(MQ_HEAD=docs)]:
         assert plan(work, "merge_group", queue, **declared) == ["code=true"], declared
+    for before in ["PR_BASE", "PR_HEAD"]:
+        assert plan(work, "pull_request", "refs/pull/1/merge", **{before: base}) == \
+            ["code=true"], before
     for before in ["0" * 40, "f" * 40]:
         assert plan(work, "push", "refs/heads/main", PUSH_BEFORE=before,
                     PUSH_AFTER=docs) == ["code=true"], before
