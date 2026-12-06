@@ -119,7 +119,7 @@ fn an_in_place_write_survives_the_kernel_and_the_checker() {
         r#"
         set -e
         img=$(mktemp -u /tmp/oracle-XXXXXX.img)
-        cp {source} "$img"
+        cp --reflink=auto --sparse=always -- {source} "$img"
         echo "REPAIR_BEGIN"
         xfs_repair -n "$img" 2>&1 || true
         echo "REPAIR_END"
@@ -269,7 +269,7 @@ fn an_attribute_change_survives_the_kernel_and_the_checker() {
         r#"
         set -e
         img=$(mktemp -u /tmp/oracle-XXXXXX.img)
-        cp {source} "$img"
+        cp --reflink=auto --sparse=always -- {source} "$img"
         echo "REPAIR_BEGIN"
         xfs_repair -n "$img" 2>&1 || true
         echo "REPAIR_END"
@@ -396,7 +396,7 @@ fn a_truncate_survives_the_kernel_and_the_checker() {
         r#"
         set -e
         img=$(mktemp -u /tmp/oracle-XXXXXX.img)
-        cp {source} "$img"
+        cp --reflink=auto --sparse=always -- {source} "$img"
         echo "REPAIR_BEGIN"
         xfs_repair -n "$img" 2>&1 || true
         echo "REPAIR_END"

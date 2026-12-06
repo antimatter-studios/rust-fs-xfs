@@ -84,7 +84,7 @@ fn a_create_under_a_default_acl_inherits_it_as_the_kernels_own_create_does() {
         if ! umount "$m"; then sleep 2; umount "$m" || echo UMOUNT_FAILED; fi
         rmdir "$m"
         img=$(mktemp -u /tmp/oracle-XXXXXX.img)
-        cp {name} "$img"
+        cp --reflink=auto --sparse=always -- {name} "$img"
         {repair}
         rm -f "$img"
         echo DONE
@@ -136,7 +136,7 @@ fn a_create_under_a_default_acl_inherits_it_as_the_kernels_own_create_does() {
     let replayed = kernel_run(&format!(
         r#"
         img=$(mktemp -u /tmp/oracle-XXXXXX.img)
-        cp {name} "$img"
+        cp --reflink=auto --sparse=always -- {name} "$img"
         m=$(mktemp -d)
         if mount -o loop,nouuid "$img" "$m"; then
             {checks}

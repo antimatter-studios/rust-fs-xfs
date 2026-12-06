@@ -63,8 +63,12 @@ for args in '--max-depth 2' '--limit 2' '-R --limit nope' '-R --max-depth -1'; d
     check "ls $args prints no report" test ! -s "$SANDBOX/usage.out"
     jq_check "ls $args has a structured usage error" '.code==2' "$SANDBOX/usage.err"
 done
-{ head -c 1048576 /dev/zero; cat "$img"; } >"$SANDBOX/embedded.img"
-fs.xfs --offset 1048576 "$SANDBOX/embedded.img" ls -R /sub >"$SANDBOX/offset.json" 2>/dev/null
+disk="$SANDBOX/embedded.img"
+if ! copy_embedded_image "$img" "$disk"; then
+    fail "could not prepare the embedded image"
+    finish
+fi
+fs.xfs --offset 1048576 "$disk" ls -R /sub >"$SANDBOX/offset.json" 2>/dev/null
 check "--offset still locates the filesystem" test $? -eq 0
 check "--offset retains recursive metadata" cmp -s "$SANDBOX/tree.json" "$SANDBOX/offset.json"
 check "refused commands leave the image unchanged" cmp -s "$img" "$SANDBOX/before.img"

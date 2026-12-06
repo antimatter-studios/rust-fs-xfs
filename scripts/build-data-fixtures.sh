@@ -236,7 +236,7 @@ rm -f "$work"
 # work on a file in the shared folder, where it wants the host
 # filesystem's geometry and gets ENOTDIR from 9p.
 check=$(mktemp -u -t repair-check-XXXXXX.img)
-cp "$img" "$check"
+cp --reflink=auto --sparse=always -- "$img" "$check"
 xfs_repair -n "$check" > xfsdirty.repair 2>&1 || true
 rm -f "$check"
 if grep -qi 'valuable metadata changes in a log\|needs to be replayed\|log which needs' xfsdirty.repair; then

@@ -163,7 +163,7 @@ fn base_image() -> scratch::Volume {
         ),
     )
     .unwrap();
-    let image = scratch::Volume::empty(SUITE, "base.img", 300 * 1024 * 1024);
+    let image = scratch::Volume::replay_empty(SUITE, "base.img", 300 * 1024 * 1024);
     let out = oracle("mkfs.xfs")
         .args(["-q", "-f", "-p"])
         .arg(&proto)
@@ -177,7 +177,7 @@ fn base_image() -> scratch::Volume {
 /// Returns the copy, how many operations completed, and whether the
 /// device died at all.
 fn crash_at(base: &Path, n: u64) -> (scratch::Volume, usize, bool) {
-    let volume = scratch::Volume::copy_of(SUITE, base, &format!("crash-{n}.img"));
+    let volume = scratch::Volume::replay_copy(SUITE, base, &format!("crash-{n}.img"));
     let dev = Arc::new(DiesAtFlush {
         inner: FileDevice::open_rw(volume.path().to_str().unwrap()).unwrap(),
         flushes: AtomicU64::new(0),
@@ -194,11 +194,10 @@ fn crash_at(base: &Path, n: u64) -> (scratch::Volume, usize, bool) {
 /// What the kernel finds after replaying `volume`, checked by
 /// `xfs_repair -n`.
 fn replayed(volume: &scratch::Volume, what: &str) -> Vec<String> {
-    let image = volume.guest();
+    let prepare = volume.guest_replay_script();
     let out = kernel_run(&format!(
         r#"
-        img=$(mktemp -u /tmp/oracle-XXXXXX.img)
-        cp {image} "$img"
+        {prepare}
         m=$(mktemp -d)
         if mount -o loop,nouuid "$img" "$m"; then
             {PROBE}
@@ -207,11 +206,9 @@ fn replayed(volume: &scratch::Volume, what: &str) -> Vec<String> {
             echo MOUNT_FAILED
             dmesg | tail -12
         fi
-        rmdir "$m" 2>/dev/null
         echo "REPAIR_BEGIN"
         xfs_repair -n "$img" 2>&1 && echo "REPAIR_RC=0" || echo "REPAIR_RC=$?"
         echo "REPAIR_END"
-        rm -f "$img"
         echo DONE
         "#
     ));

@@ -153,7 +153,7 @@ fn the_kernel_replays_a_record_this_driver_wrote() {
     let script = format!(
         r#"
         img=$(mktemp -u /tmp/oracle-XXXXXX.img)
-        cp {source} "$img"
+        cp --reflink=auto --sparse=always -- {source} "$img"
         dmesg -C >/dev/null 2>&1
         mnt=$(mktemp -d)
         if mount -o loop,nouuid "$img" "$mnt"; then

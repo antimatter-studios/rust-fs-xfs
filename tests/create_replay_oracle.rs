@@ -144,7 +144,7 @@ fn create_and_replay(case: &str, names: &[&str]) {
     let script = format!(
         r#"
         img=$(mktemp -u /tmp/oracle-XXXXXX.img)
-        cp {image} "$img"
+        cp --reflink=auto --sparse=always -- {image} "$img"
         dmesg -C >/dev/null 2>&1
         m=$(mktemp -d)
         if mount -o loop,nouuid "$img" "$m"; then
@@ -388,7 +388,7 @@ fn chunk_case(case: &str) {
         # The checker runs on a copy on local storage: it wants the host
         # filesystem's geometry and gets ENOTDIR from the share.
         img=$(mktemp -u /tmp/oracle-XXXXXX.img)
-        cp {image} "$img"
+        cp --reflink=auto --sparse=always -- {image} "$img"
         # RETRY IF THE LOG DID NOT GO IN. Mounting replays it; when that
         # does not happen, xfs_repair describes an unreplayed log instead
         # and warns that what follows is spurious --
@@ -520,7 +520,7 @@ fn the_kernel_uses_a_directory_this_driver_made() {
     let script = format!(
         r#"
         img=$(mktemp -u /tmp/oracle-XXXXXX.img)
-        cp {image} "$img"
+        cp --reflink=auto --sparse=always -- {image} "$img"
         dmesg -C >/dev/null 2>&1
         m=$(mktemp -d)
         if mount -o loop,nouuid "$img" "$m"; then
@@ -767,7 +767,7 @@ fn the_kernel_uses_a_directory_this_driver_converted() {
     let script = format!(
         r#"
         img=$(mktemp -u /tmp/oracle-XXXXXX.img)
-        cp {image} "$img"
+        cp --reflink=auto --sparse=always -- {image} "$img"
         dmesg -C >/dev/null 2>&1
         m=$(mktemp -d)
         if mount -o loop,nouuid "$img" "$m"; then

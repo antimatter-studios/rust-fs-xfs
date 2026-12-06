@@ -96,7 +96,7 @@ fn case(name: &str) {
                 mounted=$((mounted + 1))
             fi
             check=$(mktemp -u /tmp/repair-XXXXXX.img)
-            cp {image} "$check"
+            cp --reflink=auto --sparse=always -- {image} "$check"
             out=$(xfs_repair -n "$check" 2>&1) && rc=0 || rc=$?
             rm -f "$check"
             case "$out" in

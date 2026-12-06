@@ -60,7 +60,7 @@ fn a_label_logged_after_a_create_is_replayed_by_the_kernel() {
     let script = format!(
         r#"
         img=$(mktemp -u /tmp/oracle-XXXXXX.img)
-        cp {image} "$img"
+        cp --reflink=auto --sparse=always -- {image} "$img"
         # Each copy's own fname: `label` reads the primary and warns about
         # every secondary that differs, which before the replay is all of
         # them, since only the primary waits in the log.

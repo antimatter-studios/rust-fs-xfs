@@ -17,6 +17,7 @@
 
 mod common;
 
+use common::unsynced::UnsyncedFile;
 use common::{kernel_run, repair, scratch};
 use fs_core::{BlockDevice, FileDevice};
 use fs_xfs::Filesystem;
@@ -43,8 +44,8 @@ fn the_kernel_lists_directories_moved_into_leaf_form_and_back() {
 
     let mut want: Vec<(&str, BTreeSet<String>)> = Vec::new();
     {
-        let dev = FileDevice::open_rw(volume.path().to_str().unwrap()).expect("open");
-        let fs = Filesystem::mount_rw(Arc::new(dev) as Arc<dyn BlockDevice>).expect("mount_rw");
+        let dev = Arc::new(UnsyncedFile::open(volume.path().to_str().unwrap()));
+        let fs = Filesystem::mount_rw(dev.clone() as Arc<dyn BlockDevice>).expect("mount_rw");
         let root = fs.superblock().rootino;
         for (dir_name, keep) in [("big", 300), ("shrunk", 10), ("kept", 200)] {
             let (dir, _) = fs
@@ -67,6 +68,11 @@ fn the_kernel_lists_directories_moved_into_leaf_form_and_back() {
             names.insert(renamed);
             want.push((dir_name, names));
         }
+        assert!(
+            dev.requested() >= 1296,
+            "each directory change requests a save"
+        );
+        dev.flush_for_real();
     }
     // The directories' inode numbers, read through a mount that replays the
     // driver's log in memory, for xfs_db to look at in the guest.
@@ -90,7 +96,7 @@ fn the_kernel_lists_directories_moved_into_leaf_form_and_back() {
     let out = kernel_run(&format!(
         r#"
         img=$(mktemp -u /tmp/oracle-XXXXXX.img)
-        cp {image} "$img"
+        cp --reflink=auto --sparse=always -- {image} "$img"
         m=$(mktemp -d)
         if mount -o loop,nouuid "$img" "$m"; then
             for d in big shrunk kept; do

@@ -4,16 +4,43 @@ mod common;
 use common::{kernel_run, oracle, scratch};
 use fs_core::FileDevice;
 use fs_xfs::{attr_write::XattrMode, Filesystem};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
+
+const SUITE: &str = "xattr_write_oracle";
 
 fn fresh(name: &str) -> scratch::Volume {
-    let volume = scratch::Volume::empty("xattr_write_oracle", name, 300 << 20);
-    let made = oracle("mkfs.xfs")
-        .args(["-q", "-f", "-m", "rmapbt=1"])
-        .arg(volume.path())
-        .output();
-    assert!(made.ok(), "{}{}", made.stdout, made.stderr);
+    static SEED: OnceLock<scratch::Seed> = OnceLock::new();
+    let seed = SEED.get_or_init(|| {
+        let volume = scratch::Volume::replay_empty(SUITE, "rmap-seed.img", 300 << 20);
+        let made = oracle("mkfs.xfs")
+            .args(["-q", "-f", "-m", "rmapbt=1"])
+            .arg(volume.path())
+            .output();
+        assert!(made.ok(), "{}{}", made.stdout, made.stderr);
+        scratch::Seed::open(volume.path()).expect("open the xattr geometry seed")
+    });
+    let volume = scratch::Volume::replay_empty(SUITE, name, 0);
+    seed.copy_to(volume.path())
+        .expect("copy the xattr geometry seed");
     volume
+}
+
+/// The guest can retain its replayed private volume. A native run has to
+/// copy the kernel's edits back from the guest disk for the next operation.
+fn kernel_image(volume: &scratch::Volume) -> (String, String) {
+    let source = common::guest_quote(&volume.guest());
+    if scratch::is_guest_replay_image(volume.path()) {
+        (format!("img={source}"), String::new())
+    } else {
+        (
+            format!(
+                r#"img=$(mktemp /var/tmp/xattr-389-XXXXXX.img)
+                staged_image=$img
+                cp --sparse=always -- {source} "$img""#
+            ),
+            format!(r#"cp --sparse=always -- "$img" {source}"#),
+        )
+    }
 }
 
 fn check_kernel(volume: &scratch::Volume, attrs: &[fs_xfs::attr::Xattr], edit: &str) {
@@ -24,11 +51,13 @@ fn check_kernel(volume: &scratch::Volume, attrs: &[fs_xfs::attr::Xattr], edit: &
         .map(|a| format!("[\"{}\",\"{}\"]", hex(&a.name), hex(&a.value)))
         .collect();
     std::fs::write(&expected, format!("[{}]", entries.join(","))).unwrap();
+    let cleanup = scratch::REPLAY_CLEANUP;
+    let (prepare, save) = kernel_image(volume);
     kernel_run(&format!(
         r#"
         set -eu
-        img=$(mktemp /var/tmp/xattr-389-XXXXXX.img)
-        cp --sparse=always {source} "$img"
+        {cleanup}
+        {prepare}
         m=$(mktemp -d)
         mount -o loop,nouuid "$img" "$m"
         python3 - "$m" {expected} <<'PY'
@@ -40,12 +69,9 @@ assert actual == expected, [(n, len(v)) for n, v in actual.items()]
 {edit}
 PY
         umount "$m" || {{ sleep 2; umount "$m" || {{ echo UMOUNT_FAILED; exit 1; }}; }}
-        cp --sparse=always "$img" {source}
-        rm "$img"
-        rmdir "$m"
+        {save}
         echo DONE
     "#,
-        source = volume.guest(),
         expected = common::guest_quote(expected.to_str().unwrap())
     ));
     common::assert_xfs_repair_clean(volume.path().to_str().unwrap(), "attribute transition");
@@ -422,7 +448,7 @@ fn device_inodes_can_own_remote_attributes() {
 
 #[test]
 fn written_attributes_survive_kernel_recovery() {
-    let volume = scratch::Volume::empty("xattr_write_oracle", "roundtrip.img", 300 << 20);
+    let volume = scratch::Volume::replay_empty(SUITE, "roundtrip.img", 300 << 20);
     let made = oracle("mkfs.xfs")
         .args(["-q", "-f"])
         .arg(volume.path())
@@ -440,21 +466,20 @@ fn written_attributes_survive_kernel_recovery() {
             Some(b"value".to_vec())
         );
     }
+    let cleanup = scratch::REPLAY_CLEANUP;
+    let (prepare, save) = kernel_image(&volume);
     let output = kernel_run(&format!(
         r#"
         set -eu
-        img=$(mktemp /var/tmp/xattr-389-XXXXXX.img)
-        cp --sparse=always {source} "$img"
+        {cleanup}
+        {prepare}
         m=$(mktemp -d)
         mount -o loop,nouuid "$img" "$m"
         test "$(getfattr --only-values -n user.test "$m" 2>/dev/null)" = value
         umount "$m" || {{ sleep 2; umount "$m" || {{ echo UMOUNT_FAILED; exit 1; }}; }}
-        cp --sparse=always "$img" {source}
-        rm "$img"
-        rmdir "$m"
+        {save}
         echo DONE
-    "#,
-        source = volume.guest()
+    "#
     ));
     assert!(output.contains("DONE"));
     common::assert_xfs_repair_clean(volume.path().to_str().unwrap(), "written attributes");
@@ -463,15 +488,16 @@ fn written_attributes_survive_kernel_recovery() {
 #[test]
 fn remote_attribute_blocks_are_charged_and_released_by_quota() {
     let volume = fresh("quota.img");
+    let cleanup = scratch::REPLAY_CLEANUP;
     kernel_run(&format!(
         r#"
         set -eu
+        {cleanup}
         m=$(mktemp -d)
         mount -o loop,nouuid,uquota {source} "$m"
         touch "$m/file"
         chown 65534 "$m/file"
         umount "$m"
-        rmdir "$m"
         echo DONE
     "#,
         source = volume.guest()
@@ -491,11 +517,11 @@ fn remote_attribute_blocks_are_charged_and_released_by_quota() {
         let report = kernel_run(&format!(
             r##"
             set -eu
+            {cleanup}
             m=$(mktemp -d)
             mount -o loop,nouuid,uquota {source} "$m"
             xfs_quota -x -c 'report -u -b -n' "$m" | awk '$1 == "#65534" {{print "BLOCKS", $2}}'
             umount "$m"
-            rmdir "$m"
             echo DONE
         "##,
             source = volume.guest()

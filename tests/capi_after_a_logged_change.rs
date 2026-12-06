@@ -12,49 +12,59 @@
 //! Every case uses an entry point the header already declares; the
 //! volume is made by this crate's own `mkfs` in a temporary file.
 
+mod cli_support;
+mod common;
+
+use cli_support::{scratch_dir, Scratch};
+use common::scratch::Seed;
 use fs_core::{BlockDevice, FileDevice};
 use fs_xfs::capi::*;
 use fs_xfs::Filesystem;
 use std::ffi::CString;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 const BYTES: u64 = 300 * 1024 * 1024;
 
-/// A volume in a temporary file, removed when dropped.
-struct Image(PathBuf);
+/// A private copy of the clean formatter-built seed.
+struct Image {
+    path: PathBuf,
+    _scratch: Scratch,
+}
 
 impl Image {
     fn new(tag: &str) -> Image {
-        let path = std::env::temp_dir().join(format!(
-            "fs-xfs-capi-logged-{}-{tag}.img",
-            std::process::id()
-        ));
-        std::fs::File::create(&path)
-            .and_then(|f| f.set_len(BYTES))
-            .expect("make the image file");
-        let dev = FileDevice::open_rw(path.to_str().unwrap()).expect("open");
-        fs_xfs::mkfs::format(&dev, &fs_xfs::mkfs::Options::default()).expect("mkfs");
-        // One file to change, written in place before anything is logged.
-        let fs = Filesystem::mount_rw(Arc::new(dev) as Arc<dyn BlockDevice>).expect("mount_rw");
-        let root = fs.superblock().rootino;
-        let (ino, _) = fs.create_file(root, b"f", 0o644).expect("create");
-        fs.write(ino, 0, b"hello").expect("write");
-        fs.unmount().expect("unmount");
-        Image(path)
+        static SEED: OnceLock<Seed> = OnceLock::new();
+        let seed = SEED.get_or_init(|| {
+            let scratch = scratch_dir("capi-logged-seed");
+            let path = scratch.path().join("seed.img");
+            std::fs::File::create(&path)
+                .and_then(|f| f.set_len(BYTES))
+                .expect("make the seed file");
+            let dev = FileDevice::open_rw(&path).expect("open seed");
+            fs_xfs::mkfs::format(&dev, &fs_xfs::mkfs::Options::default()).expect("mkfs");
+            // One file to change, written in place before anything is logged.
+            let fs = Filesystem::mount_rw(Arc::new(dev) as Arc<dyn BlockDevice>).expect("mount_rw");
+            let root = fs.superblock().rootino;
+            let (ino, _) = fs.create_file(root, b"f", 0o644).expect("create");
+            fs.write(ino, 0, b"hello").expect("write");
+            fs.unmount().expect("unmount");
+            Seed::open(&path).expect("keep the sealed seed")
+        });
+        let scratch = scratch_dir(&format!("capi-logged-{tag}"));
+        let path = scratch.path().join("volume.img");
+        seed.copy_to(&path).expect("copy the seed");
+        Image {
+            path,
+            _scratch: scratch,
+        }
     }
 
     fn mount(&self) -> *mut fs_xfs_fs {
-        let p = CString::new(self.0.to_str().unwrap()).unwrap();
+        let p = CString::new(self.path.to_str().unwrap()).unwrap();
         let fs = unsafe { fs_xfs_mount_rw(p.as_ptr()) };
         assert!(!fs.is_null(), "mount_rw: errno {}", fs_xfs_last_errno());
         fs
-    }
-}
-
-impl Drop for Image {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
     }
 }
 
@@ -158,7 +168,7 @@ fn a_released_handle_leaves_a_log_a_writable_mount_takes() {
     let fs = image.mount();
     log_something(fs);
     unsafe { fs_xfs_umount(fs) };
-    let dev = FileDevice::open_rw(image.0.to_str().unwrap()).expect("open");
+    let dev = FileDevice::open_rw(&image.path).expect("open");
     let again = Filesystem::mount_rw(Arc::new(dev) as Arc<dyn BlockDevice>);
     assert!(
         again.is_ok(),
