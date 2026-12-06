@@ -40,6 +40,13 @@ chore_min_version: 0.10.0
 #                      images loop-mounted and our log records replayed by
 #                      Linux, in the guest
 #   chore test:vm      the whole suite compiled and run INSIDE the guest
+#                      (local, and NOT a CI job: every test it runs already
+#                      runs in CI's own jobs)
+#   chore test:guest-smoke
+#                      the guest boots and its tooling answers: the tools,
+#                      the share, a loop device and an exit status. This,
+#                      and not the whole suite, is what CI's `guest-smoke`
+#                      job runs
 #   chore test         everything, exactly as CI runs it
 #
 # WHERE THINGS RUN, and why.
@@ -223,7 +230,7 @@ tasks:
         --not-covered "test-darwin: Apple target build requires macOS"
         --not-covered "test-arm64: native arm64 coverage requires an arm64 Linux host"
         test:unit lint test:scripts fixtures tools test:images test test:kernel-new
-        test:vm test:staged-cli check:semver
+        test:vm test:guest-smoke test:staged-cli check:semver
 
   test:staged-cli:
     desc: Build and test the command-line tools from this checkout
@@ -565,6 +572,12 @@ tasks:
 
   test:vm:
     desc: 'The whole suite, compiled and run INSIDE the harness VM (how a Mac runs the Linux tests)'
+    # LOCAL, AND NOT A CI JOB. Every test it runs already runs in CI's own
+    # jobs, so an in-guest run in CI repeated them and was removed; a
+    # developer on a Mac runs it themselves. CI's `guest-smoke` job runs
+    # `test:guest-smoke` below, the thin check that this path still works,
+    # and that task is not this one.
+    #
     # scripts/guest-suite.sh, through the harness's [test] guest_command.
     # The toolchain and the build directory live on the VM's own disk, so
     # the first run pays a full build and later runs are incremental.
@@ -648,6 +661,24 @@ tasks:
         # cli_xattr_transfer_kernel adds an export and an import case (#532).
         CI_TEST_FLOOR=551 ../rust-fs-core/scripts/tier.sh test:vm vm 6314 512000 -- \
           ../fs-linux-test-harness/scripts/vm.sh guest-test $guest_args
+
+  test:guest-smoke:
+    desc: 'The harness guest boots and its tooling answers: the tools, the share, a loop device, an exit status'
+    # WHAT CI's `guest-smoke` JOB RUNS, and not the suite. `test:vm` runs
+    # every test the other jobs run, so CI no longer runs it; what it cannot
+    # see on its own is the in-guest path rotting -- a guest that boots
+    # without its xfsprogs, a share that is read-only, a loop device that
+    # cannot be allocated, or an exit status that is lost. scripts/
+    # guest-smoke.sh checks those four and fails naming the one that stopped
+    # answering. Not `test:vm` again: the whole suite in the guest is the
+    # developer's run, not CI's.
+    #
+    # It boots the harness guest, so it needs the KVM this host may not have
+    # (CI runs it on a KVM runner), and `chore prove` runs it beside the
+    # other Linux CI tiers. It is not a tier of the suite: it runs no test,
+    # and its log is one verdict.
+    cmds:
+      - bash scripts/guest-smoke.sh
 
   test:scripts:
     desc: The shell tests (tests/scripts/*.sh), every one by glob

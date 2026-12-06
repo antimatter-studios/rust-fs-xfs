@@ -29,7 +29,7 @@ full = set(json.loads(aggregate["env"]["FULL_JOBS"]))
 assert full <= set(jobs), "the aggregate must not exempt nonexistent jobs"
 # The merge queue's full validation: fixtures, the x86_64 suite, the newer
 # kernel, the reference-oracle VM tier, arm64, macOS and the CLI.
-assert {"fixtures", "test", "test-kernel-new", "suite-in-vm",
+assert {"fixtures", "test", "test-kernel-new", "guest-smoke",
         "test-arm64", "test-darwin", "cli"} <= full, full
 assert set(jobs["ci-ok"]["needs"]) == set(jobs) - {"ci-ok"}
 

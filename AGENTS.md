@@ -335,18 +335,19 @@ Every tier is a chore task, and every job in `.github/workflows/ci.yml` runs tho
 tasks, so a green `chore test` here is the same evidence as a green run there.
 
 ```sh
-chore siblings        # ../rust-fs-core and ../fs-linux-test-harness at their pinned refs
-chore tools           # what the HOST needs: ripgrep, and the VM. NOT xfsprogs
-chore fixtures        # the .vm-share images, built by the kernel in the guest
-chore test:unit       # no tool, no fixture, no VM — debug profile, overflow checks on
-chore test:images     # reads a fixture, needs no VM
-chore test:oracle     # the driver writes, xfsprogs reads back
-chore test:kernel     # the driver writes, the real kernel reads back
-chore test:kernel-new # the same on the Debian 13 guest (kernel 6.12), for what 6.1 cannot mount
-chore test:vm         # the whole suite compiled and run inside the guest
-chore test:scripts    # the shell tests, tests/scripts/*.sh, by glob
-chore test            # all of it but test:kernel-new, exactly as CI's x86_64 job runs it
-chore lint            # cargo fmt --check, clippy -D warnings and fuzz/Cargo.lock current, as CI runs them
+chore siblings         # ../rust-fs-core and ../fs-linux-test-harness at their pinned refs
+chore tools            # what the HOST needs: ripgrep, and the VM. NOT xfsprogs
+chore fixtures         # the .vm-share images, built by the kernel in the guest
+chore test:unit        # no tool, no fixture, no VM — debug profile, overflow checks on
+chore test:images      # reads a fixture, needs no VM
+chore test:oracle      # the driver writes, xfsprogs reads back
+chore test:kernel      # the driver writes, the real kernel reads back
+chore test:kernel-new  # the same on the Debian 13 guest (kernel 6.12), for what 6.1 cannot mount
+chore test:vm          # the whole suite compiled and run inside the guest (local; CI does not run it)
+chore test:guest-smoke # the guest boots and its tooling answers (what CI's guest-smoke job runs)
+chore test:scripts     # the shell tests, tests/scripts/*.sh, by glob
+chore test             # all of it but test:kernel-new, exactly as CI's x86_64 job runs it
+chore lint             # cargo fmt --check, clippy -D warnings and fuzz/Cargo.lock current, as CI runs them
 ```
 
 A tier prints a verdict and writes everything it saw to `tmp/logs/<tier>.log`; add
@@ -451,10 +452,18 @@ reason they moved rather than being re-learned by the next repository:
 ## What gates a merge
 
 **One required check: `ci-ok`.** It carries `if: always()`, `needs:` every other
-job in `ci.yml` — `unit`, `fixtures`, `test`, the aarch64 tiers and the in-guest
-suite — and fails when any of them failed, was cancelled or was **skipped**,
+job in `ci.yml` — `unit`, `fixtures`, `test`, the aarch64 tiers and the guest
+smoke — and fails when any of them failed, was cancelled or was **skipped**,
 with one exception below. It runs no tests of its own: it is a claim about the
 other jobs, so it must not pass work of its own off as theirs.
+
+**CI does not run `chore test:vm`.** Every test it runs already runs in CI's
+own jobs, so a second in-guest run repeated them; it cost 37 minutes and
+26 GB written per run. A developer on a Mac runs the whole suite in the guest
+themselves, and the `guest-smoke` job (`chore test:guest-smoke`,
+`scripts/guest-smoke.sh`) is what notices that path rotting: it boots the
+guest and checks its tools, the share, a loop device and one command's exit
+status, failing and naming the check that stopped answering.
 
 **A change to documentation alone skips the VM.** The `changes` job runs
 `../rust-fs-core/scripts/code-changed.sh` over the change's paths; when every

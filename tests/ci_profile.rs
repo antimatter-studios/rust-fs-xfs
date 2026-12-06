@@ -1483,6 +1483,76 @@ fn the_pull_request_gate_still_runs_the_whole_suite_against_the_oracles() {
     );
 }
 
+/// THE GUEST SMOKE REPLACES THE DUPLICATE IN-GUEST SUITE, and it must
+/// not quietly become that suite again.
+///
+/// `chore test:vm` compiles and runs the WHOLE suite inside the guest,
+/// and every test it ran already ran in the jobs above it, so the job that
+/// ran it there repeated them: 37 minutes and 26 GB written per run
+/// (#666). What no other job can see is the in-guest path itself rotting
+/// -- a guest that boots without its xfsprogs, a share that is read-only,
+/// a loop device that cannot be allocated, an exit status that is lost --
+/// which is why CI keeps the thin `guest-smoke` job and the whole suite in
+/// the guest stays a developer's own run (`chore test:vm`).
+///
+/// What this hides when it is absent: a job that went back to `chore
+/// test:vm` spends the whole cost of the duplicate run again while still
+/// reporting green, and nothing in the workflow would say so.
+#[test]
+fn the_guest_smoke_replaces_the_duplicate_in_guest_suite() {
+    let path = ci_yml();
+    let workflow = read_or_panic(&path);
+    let wf = parse_workflow(&workflow);
+    assert!(
+        !wf.jobs.is_empty(),
+        "control: {} must parse into at least one job",
+        path.display()
+    );
+
+    assert!(
+        !wf.jobs.iter().any(|job| job.id == "suite-in-vm"),
+        "{}: `jobs.suite-in-vm` compiles and runs the whole suite in the guest, \
+         and every test it runs already runs in the jobs above it, so it \
+         repeated them (#666). The path it protected is `guest-smoke`'s, and a \
+         developer on a Mac runs the whole suite themselves.",
+        path.display()
+    );
+
+    let smoke = wf
+        .jobs
+        .iter()
+        .find(|job| job.id == "guest-smoke")
+        .unwrap_or_else(|| {
+            panic!(
+                "{}: no job `guest-smoke`. It is what notices the in-guest path \
+                 rotting -- the guest's tools, a writable share, a loop device and \
+                 a command's exit status -- which no other job reaches.",
+                path.display()
+            )
+        });
+
+    assert!(
+        smoke
+            .steps
+            .iter()
+            .any(|step| !runs_chore_task(&step.run, "test:guest-smoke").is_empty()),
+        "{}: `guest-smoke` must run `chore test:guest-smoke`, which boots the \
+         harness guest and fails naming the check that stopped answering. Without \
+         it the job runs something else and the smoke is a claim.",
+        path.display()
+    );
+    assert!(
+        !smoke
+            .steps
+            .iter()
+            .any(|step| !runs_chore_task(&step.run, "test:vm").is_empty()),
+        "{}: `guest-smoke` must NOT run `chore test:vm`. The whole suite in the \
+         guest runs every test the jobs above it run, which is the duplicate \
+         #666 removed; only the thin check belongs here.",
+        path.display()
+    );
+}
+
 /// THE ORACLE TOOLS ARE INSTALLED WHERE THE TESTS REACH THEM.
 ///
 /// This is the direct successor of #208's "still installs its tool".
