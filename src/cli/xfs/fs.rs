@@ -6,7 +6,8 @@
 //! answers `not implemented` with exit status 3, so a script moved between
 //! filesystems fails loudly instead of meaning something else.
 
-use std::collections::HashSet;
+use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::io::{self, Read, Seek, Write};
 use std::sync::{Arc, Mutex};
@@ -199,7 +200,10 @@ fn command() -> Cmd {
                      fixed chunks to a staged file beside PATH, the volume is released \
                      clean, and only then is the staged file renamed to PATH, so PATH is \
                      never half written. An existing PATH is refused unless --replace, \
-                     which replaces it in the one rename. A failed import removes the \
+                     which replaces it in the one rename. --replace refuses (exit 3), \
+                     before the image is opened for writing, a file with more than one \
+                     name: renaming over one would leave the others on the old contents. \
+                     A failed import removes the \
                      staged file and leaves PATH as it was. With --recursive every item \
                      is reported as completed, skipped, refused or failed. --preserve=times,links \
                      keeps times, hard links and symbolic links. v5 only; sparse files \
@@ -590,6 +594,26 @@ fn os_bytes(s: &OsString) -> Result<&[u8], CliError> {
             s.to_string_lossy()
         ))
     })
+}
+
+/// Refuse, with exit 3, to replace a file that has more than one name.
+/// `import --replace` replaces by renaming a new file over one name, so the
+/// file's other names would keep the old contents: names that shared one
+/// file would silently hold two. `how` is the option that asked for the
+/// replacement.
+pub(super) fn refuse_more_than_one_name(
+    how: &str,
+    path: &[u8],
+    nlink: u32,
+) -> Result<(), CliError> {
+    if nlink > 1 {
+        return Err(CliError::refused(format!(
+            "{how}: {} has {nlink} names; replacing one would leave the others on \
+             the old contents; nothing was written",
+            show(path),
+        )));
+    }
+    Ok(())
 }
 
 pub(super) fn show(bytes: &[u8]) -> String {
@@ -1347,6 +1371,18 @@ fn write(target: &OsString, offset: u64, path: &[u8]) -> Result<Outcome, CliErro
         None => {
             fs.single_extent_write_blocks(want)
                 .map_err(|e| write_error(path, e))?;
+            // The whole change, tried where it changes nothing: the create
+            // alone can succeed, and then the fill be refused.
+            let trial = preview(target, offset, path)?;
+            let (ino, _) = trial
+                .create_file(parent_ino, name, FILE_MODE)
+                .map_err(|e| write_error(path, e))?;
+            if want != 0 {
+                trial
+                    .check_write_into_empty_file(ino, want)
+                    .map_err(|e| write_error(path, e))?;
+            }
+            release_clean(trial, path)?;
             let (ino, _) = fs
                 .create_file(parent_ino, name, FILE_MODE)
                 .map_err(|e| write_error(path, e))?;
@@ -1716,9 +1752,7 @@ fn mkdir_parents(target: &OsString, offset: u64, path: &[u8]) -> Result<Outcome,
         if fs.was_replayed() {
             return Err(super::device::dirty_log(&target.to_string_lossy()));
         }
-        drop(fs);
-        let fs = super::device::mount_rw(target, offset)?;
-        let created = (|| {
+        let create = |fs: &Filesystem| {
             for directory in &missing {
                 let (parent_path, name) = split_path(directory)?;
                 let parent = fs
@@ -1728,7 +1762,14 @@ fn mkdir_parents(target: &OsString, offset: u64, path: &[u8]) -> Result<Outcome,
                     .map_err(|e| state_write_error(directory, e))?;
             }
             Ok::<_, CliError>(())
-        })();
+        };
+        // The whole chain, tried where it changes nothing: each directory is
+        // a change of its own, and a later one can be refused.
+        let trial = preview_of(fs, path)?;
+        create(&trial)?;
+        release_clean(trial, path)?;
+        let fs = super::device::mount_rw(target, offset)?;
+        let created = create(&fs);
         // Even a later allocation or I/O failure must release any earlier
         // creates clean, with both errors reported if release also fails.
         if let Err(error) = created {
@@ -1761,23 +1802,60 @@ fn mkdir_parents(target: &OsString, offset: u64, path: &[u8]) -> Result<Outcome,
 }
 
 /// A private, writable view of a read-only mount. Running the library's
-/// truncate and clean release here checks its allocation, quota and log
-/// limits too, without copying the image or opening it for writing.
-struct TruncatePreview {
+/// change and clean release here checks its allocation, quota and log
+/// limits too, without copying the image or opening it for writing. It
+/// holds the sectors the change writes, which is metadata: no file data is
+/// written to it.
+struct Preview {
     source: Filesystem,
-    writes: Mutex<Vec<(u64, Vec<u8>)>>,
+    sectors: Mutex<HashMap<u64, Box<[u8; PREVIEW_SECTOR]>>>,
 }
 
-impl BlockRead for TruncatePreview {
+const PREVIEW_SECTOR: usize = 512;
+
+/// Mount the volume on a [`Preview`].
+fn preview(target: &OsString, offset: u64, path: &[u8]) -> Result<Filesystem, CliError> {
+    let source = super::device::mount(target, offset)?;
+    if source.was_replayed() {
+        return Err(super::device::dirty_log(&target.to_string_lossy()));
+    }
+    preview_of(source, path)
+}
+
+fn preview_of(source: Filesystem, path: &[u8]) -> Result<Filesystem, CliError> {
+    Filesystem::mount_rw(Arc::new(Preview {
+        source,
+        sectors: Mutex::new(HashMap::new()),
+    }))
+    .map_err(|e| state_write_error(path, e))
+}
+
+/// `buf.len()` bytes at `offset`, as `(sector, within it, bytes of it)`.
+fn sectors_of(offset: u64, len: usize) -> impl Iterator<Item = (u64, usize, usize)> {
+    let end = offset + len as u64;
+    let mut at = offset;
+    std::iter::from_fn(move || {
+        if at >= end {
+            return None;
+        }
+        let within = (at % PREVIEW_SECTOR as u64) as usize;
+        let n = ((end - at) as usize).min(PREVIEW_SECTOR - within);
+        let sector = at / PREVIEW_SECTOR as u64;
+        at += n as u64;
+        Some((sector, within, n))
+    })
+}
+
+impl BlockRead for Preview {
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> fs_core::Result<()> {
         self.source.device().read_at(offset, buf)?;
-        for (at, bytes) in self.writes.lock().expect("preview poisoned").iter() {
-            let start = offset.max(*at);
-            let end = (offset + buf.len() as u64).min(*at + bytes.len() as u64);
-            if start < end {
-                buf[(start - offset) as usize..(end - offset) as usize]
-                    .copy_from_slice(&bytes[(start - at) as usize..(end - at) as usize]);
+        let sectors = self.sectors.lock().expect("preview poisoned");
+        let mut done = 0;
+        for (sector, within, n) in sectors_of(offset, buf.len()) {
+            if let Some(bytes) = sectors.get(&sector) {
+                buf[done..done + n].copy_from_slice(&bytes[within..within + n]);
             }
+            done += n;
         }
         Ok(())
     }
@@ -1787,7 +1865,7 @@ impl BlockRead for TruncatePreview {
     }
 }
 
-impl BlockDevice for TruncatePreview {
+impl BlockDevice for Preview {
     fn write_at(&self, offset: u64, buf: &[u8]) -> fs_core::Result<()> {
         let size = self.size_bytes();
         if offset > size || buf.len() as u64 > size - offset {
@@ -1797,10 +1875,22 @@ impl BlockDevice for TruncatePreview {
                 size,
             });
         }
-        self.writes
-            .lock()
-            .expect("preview poisoned")
-            .push((offset, buf.to_vec()));
+        let mut sectors = self.sectors.lock().expect("preview poisoned");
+        let mut done = 0;
+        for (sector, within, n) in sectors_of(offset, buf.len()) {
+            let bytes = match sectors.entry(sector) {
+                Entry::Occupied(held) => held.into_mut(),
+                Entry::Vacant(slot) => {
+                    let mut bytes = Box::new([0; PREVIEW_SECTOR]);
+                    let at = sector * PREVIEW_SECTOR as u64;
+                    let have = (size - at).min(PREVIEW_SECTOR as u64) as usize;
+                    self.source.device().read_at(at, &mut bytes[..have])?;
+                    slot.insert(bytes)
+                }
+            };
+            bytes[within..within + n].copy_from_slice(&buf[done..done + n]);
+            done += n;
+        }
         Ok(())
     }
 
@@ -1828,11 +1918,7 @@ fn truncate(target: &OsString, offset: u64, path: &[u8], size: u64) -> Result<Ou
         return Err(state_error(path, fs_xfs::Error::NotADirectory));
     }
     let ino = file.inode().ino;
-    let preview = Filesystem::mount_rw(Arc::new(TruncatePreview {
-        source: fs,
-        writes: Mutex::new(Vec::new()),
-    }))
-    .map_err(|e| state_write_error(path, e))?;
+    let preview = preview_of(fs, path)?;
     preview
         .truncate_to(ino, size)
         .map_err(|e| state_write_error(path, e))?;

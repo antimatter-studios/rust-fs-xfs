@@ -45,8 +45,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::export::{bytes_of, xattrs_usable};
 use super::fs::{
-    release_clean, show, split_path, state_error, state_write_error, write_error, xfs_error,
-    DIR_MODE, FILE_MODE,
+    refuse_more_than_one_name, release_clean, show, split_path, state_error, state_write_error,
+    write_error, xfs_error, DIR_MODE, FILE_MODE,
 };
 
 /// The arguments `import` takes: the shared tree set, and `--verify`.
@@ -190,6 +190,18 @@ impl FileSink for Sink {
         let (parent_path, name) = split_path(&what)?;
         checked_name(name)?;
         self.ro = None;
+        if replace && self.rw.is_none() {
+            // Decided on a read-only mount, so a refused replacement never
+            // opens the image for writing.
+            let ro = super::device::mount(&self.target, self.offset)?;
+            if let Ok(parent) = ro.open_bytes(parent_path) {
+                if let Ok(existing) = parent.open_child(name) {
+                    if existing.is_regular_file() {
+                        refuse_more_than_one_name("--replace", &what, existing.inode().nlink)?;
+                    }
+                }
+            }
+        }
         let fs = self.mount_rw()?;
         let parent = fs
             .open_bytes(parent_path)
@@ -211,7 +223,8 @@ impl FileSink for Sink {
                     show(&what)
                 )));
             }
-            Ok(_) | Err(fs_xfs::Error::NotFound) => {}
+            Ok(existing) => refuse_more_than_one_name("--replace", &what, existing.inode().nlink)?,
+            Err(fs_xfs::Error::NotFound) => {}
             Err(e) => return Err(xfs_error(&what, e)),
         }
         let dir = parent.inode().ino;
@@ -298,7 +311,17 @@ impl FileSink for Sink {
             .map_err(|e| xfs_error(&what, e))?
             .open_child(&name)
         {
-            Ok(file) => Some(file.is_regular_file()),
+            Ok(file) => {
+                if file.is_regular_file() {
+                    if let Err(e) =
+                        refuse_more_than_one_name("--replace", &what, file.inode().nlink)
+                    {
+                        self.rw = Some(fs);
+                        return Err(e);
+                    }
+                }
+                Some(file.is_regular_file())
+            }
             Err(fs_xfs::Error::NotFound) => None,
             Err(e) => return Err(xfs_error(&what, e)),
         };

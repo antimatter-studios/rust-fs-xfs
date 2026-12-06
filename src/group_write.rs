@@ -286,15 +286,22 @@ struct FreeList<'x> {
     agfl: &'x mut crate::agfl::Agfl,
     sb: &'x Superblock,
     agno: u32,
+    /// The group's [`GroupAlloc::freed_tree_blocks`].
+    freed: &'x mut std::collections::BTreeSet<u32>,
 }
 
 impl crate::ag_btree::BlockSource for FreeList<'_> {
     fn take(&mut self) -> Result<u32> {
-        self.agfl.take(self.sb, self.agno)
+        let block = self.agfl.take(self.sb, self.agno)?;
+        // Logged again as a tree block in this record: not cancelled.
+        self.freed.remove(&block);
+        Ok(block)
     }
 
     fn put(&mut self, agblock: u32) -> Result<()> {
-        self.agfl.put(self.sb, self.agno, agblock)
+        self.agfl.put(self.sb, self.agno, agblock)?;
+        self.freed.insert(agblock);
+        Ok(())
     }
 }
 
@@ -340,10 +347,12 @@ impl crate::ag_btree::BlockSource for InodeTreeBlocks<'_, '_> {
             owner: crate::rmap::OWN_INOBT,
             offset: 0,
         })?;
+        group.forget_structure(agblock)?;
         group.give_back(FreeExtent {
             startblock: agblock,
             blockcount: 1,
         })?;
+        group.freed_tree_blocks.insert(agblock);
         Ok(())
     }
 }
@@ -421,6 +430,22 @@ pub(crate) struct GroupAlloc<'a> {
     /// Whether anything has actually been taken. Nothing taken means
     /// nothing to log, rather than items whose diffs are empty.
     took: bool,
+    /// The blocks that hold the volume's own structures, read when the
+    /// first block is taken in a group with no reverse map to say so.
+    structures: Option<crate::structures::Structures<'a>>,
+    /// Blocks a tree of this group gave back in this record, and that
+    /// nothing in it has taken again (#664). Each is cancelled in the
+    /// record, as the kernel's `xfs_btree_free_block` invalidates a freed
+    /// tree block (`xfs_trans_binval`, which logs `XFS_BLF_CANCEL`):
+    /// without it, a file given the block later and written in place has
+    /// the tree node an earlier record logged there replayed over its data
+    /// by a recovery that starts before that record.
+    ///
+    /// A block taken again in the same record is logged as what it now
+    /// holds, and is not cancelled: recovery would skip that item too.
+    /// The kernel likewise clears the flag when a buffer it invalidated is
+    /// logged again in the same transaction (`xfs_trans_dirty_buf`).
+    freed_tree_blocks: std::collections::BTreeSet<u32>,
 }
 
 impl<'a> GroupAlloc<'a> {
@@ -575,6 +600,8 @@ impl<'a> GroupAlloc<'a> {
             agfl,
             agfl_raw,
             took: false,
+            structures: None,
+            freed_tree_blocks: std::collections::BTreeSet::new(),
         })
     }
 
@@ -701,6 +728,33 @@ impl<'a> GroupAlloc<'a> {
         self.take_at(start, want, owner, offset)
     }
 
+    /// Where the group has no reverse map, refuse a range that covers one
+    /// of the volume's own structures. With one, the reverse map answers.
+    fn refuse_structures(&mut self, what: &str, range: FreeExtent) -> Result<()> {
+        if self.rmap.is_some() {
+            return Ok(());
+        }
+        self.structures()?.check(what, range)
+    }
+
+    /// The blocks that hold the volume's own structures, read once.
+    fn structures(&mut self) -> Result<&mut crate::structures::Structures<'a>> {
+        if self.structures.is_none() {
+            let (sb, device, agno) = (self.sb, self.device, self.agno);
+            self.structures = Some(crate::structures::Structures::open(sb, device, agno)?);
+        }
+        Ok(self.structures.as_mut().expect("opened above"))
+    }
+
+    /// The inode trees give `agblock` back: it holds a structure no longer,
+    /// and something else of this record may take it.
+    fn forget_structure(&mut self, agblock: u32) -> Result<()> {
+        if self.rmap.is_none() {
+            self.structures()?.forget(agblock);
+        }
+        Ok(())
+    }
+
     /// Take `want` blocks from `start`, which a free run holds, for
     /// `owner` at file offset `offset`.
     fn take_at(&mut self, start: u32, want: u32, owner: i64, offset: u64) -> Result<u32> {
@@ -708,13 +762,25 @@ impl<'a> GroupAlloc<'a> {
             startblock: start,
             blockcount: want,
         };
+        self.refuse_structures("free space lists", taking)?;
         crate::alloc_btree::alloc_extent(&mut self.by_block, taking)?;
+        // A tree block given back earlier in this record and taken again
+        // is logged as what it now holds, so it is not cancelled (#664).
+        let freed: Vec<u32> = self
+            .freed_tree_blocks
+            .range(start..start.saturating_add(want))
+            .copied()
+            .collect();
+        for block in freed {
+            self.freed_tree_blocks.remove(&block);
+        }
 
         // The reverse map, where the filesystem has one. Blocks that
         // have just left free space belong to `owner` from here on, and
         // a tree that does not say so describes a filesystem where they
         // belong to nobody.
         if let Some((records, _)) = self.rmap.as_mut() {
+            crate::rmap::check_unowned(records, taking.startblock, taking.blockcount)?;
             crate::rmap::insert(
                 records,
                 crate::rmap::Rmap {
@@ -739,6 +805,7 @@ impl<'a> GroupAlloc<'a> {
     /// that grows in the same record -- has to see one free list, not
     /// two readings of the same one.
     pub(crate) fn give_back(&mut self, extent: FreeExtent) -> Result<crate::alloc_btree::Freed> {
+        self.refuse_structures("the blocks to free are", extent)?;
         let freed = crate::alloc_btree::free_extent(&mut self.by_block, extent)?;
         self.took = true;
         Ok(freed)
@@ -852,9 +919,11 @@ impl<'a> GroupAlloc<'a> {
                 startblock: run.startblock,
                 blockcount: 1,
             };
+            self.refuse_structures("free space lists", block)?;
             crate::alloc_btree::alloc_extent(&mut self.by_block, block)?;
             self.agfl.put(self.sb, self.agno, block.startblock)?;
             if let Some((records, _)) = self.rmap.as_mut() {
+                crate::rmap::check_unowned(records, block.startblock, 1)?;
                 crate::rmap::insert(
                     records,
                     crate::rmap::Rmap {
@@ -896,6 +965,7 @@ impl<'a> GroupAlloc<'a> {
                 agfl: &mut self.agfl,
                 sb: self.sb,
                 agno: self.agno,
+                freed: &mut self.freed_tree_blocks,
             },
             encode_record,
             write_keys,
@@ -987,6 +1057,16 @@ impl<'a> GroupAlloc<'a> {
                 (blocks, count)
             }
         };
+
+        // A CANCEL FOR EVERY TREE BLOCK GIVEN BACK and not taken again
+        // (#664), so recovery replays no earlier record's node over what
+        // the block holds next.
+        for &block in &self.freed_tree_blocks {
+            items.push(BufferItem::cancel(
+                crate::alloc_btree::expected_blkno(self.sb, agno, block),
+                self.sb.blocksize / BBSIZE as u32,
+            ));
+        }
 
         // THE HEADER LAST, because it describes what the trees came out
         // as rather than what they were asked for.
@@ -1320,6 +1400,7 @@ mod tests {
         const AGBLOCKS: u32 = 1000;
         const BNO_ROOT: u32 = 1;
         const CNT_ROOT: u32 = 2;
+        const INO_ROOT: u32 = 3;
         /// The one free run this group has: 500 blocks from block 100.
         const FREE_START: u32 = 100;
         const FREE_LEN: u32 = 500;
@@ -1409,6 +1490,40 @@ mod tests {
                 .copy_from_slice(&crc.to_le_bytes());
             let at = SECTSIZE as usize * 3;
             dev[at..at + agfl_raw.len()].copy_from_slice(&agfl_raw);
+
+            // The inode header and its tree, empty but present for the same
+            // reason: the editor asks them which blocks hold a structure.
+            let mut agi_raw = vec![0u8; SECTSIZE as usize];
+            {
+                use crate::ag::offsets::agi;
+                let mut put = |at: usize, v: u32| {
+                    agi_raw[at..at + 4].copy_from_slice(&v.to_be_bytes());
+                };
+                put(common::MAGIC, crate::ag::XFS_AGI_MAGIC);
+                put(common::VERSIONNUM, 1);
+                put(common::LENGTH, AGBLOCKS);
+                put(agi::ROOT, INO_ROOT);
+                put(agi::LEVEL, 1);
+                agi_raw[agi::UUID..agi::UUID + 16].copy_from_slice(&sb.meta_uuid);
+                let crc = crc32c_with_zeroed_crc(&agi_raw, agi::CRC);
+                agi_raw[agi::CRC..agi::CRC + 4].copy_from_slice(&crc.to_le_bytes());
+            }
+            let at = SECTSIZE as usize * 2;
+            dev[at..at + agi_raw.len()].copy_from_slice(&agi_raw);
+
+            let mut block = vec![0u8; BLOCKSIZE as usize];
+            block[0..4].copy_from_slice(b"IAB3");
+            for sibling in [8, 12] {
+                block[sibling..sibling + 4].copy_from_slice(&u32::MAX.to_be_bytes());
+            }
+            let blkno = crate::alloc_btree::expected_blkno(sb, 0, INO_ROOT);
+            block[16..24].copy_from_slice(&blkno.to_be_bytes());
+            block[32..48].copy_from_slice(&sb.meta_uuid);
+            let crc = crc32c_with_zeroed_crc(&block, crate::ag_btree::offsets::CRC);
+            block[crate::ag_btree::offsets::CRC..crate::ag_btree::offsets::CRC + 4]
+                .copy_from_slice(&crc.to_le_bytes());
+            let at = INO_ROOT as usize * BLOCKSIZE as usize;
+            dev[at..at + block.len()].copy_from_slice(&block);
 
             let free = vec![FreeExtent {
                 startblock: FREE_START,
@@ -1565,6 +1680,72 @@ mod tests {
             assert_eq!(first_common_run(&b, &a, 8), Some(52));
             assert_eq!(first_common_run(&a, &b, 9), None);
             assert_eq!(first_common_run(&a, &[], 1), None);
+        }
+
+        /// The cancel items among `items`, by the block they name.
+        fn cancelled(items: &[BufferItem]) -> Vec<u64> {
+            items
+                .iter()
+                .filter(|i| i.is_cancel())
+                .map(|i| i.blkno())
+                .collect()
+        }
+
+        /// A block an inode tree gives back is cancelled in the record that
+        /// gives it back (#664), as `xfs_btree_free_block` invalidates it:
+        /// a file given it later is written in place, and recovery must not
+        /// replay an earlier record's tree node over that.
+        #[test]
+        fn a_tree_block_given_back_is_cancelled_in_its_record() {
+            use crate::ag_btree::BlockSource;
+            let sb = superblock();
+            let dev = image(&sb);
+            let mut allocations = Allocations::new();
+            let block = {
+                let mut trees = InodeTreeBlocks {
+                    allocations: &mut allocations,
+                    sb: &sb,
+                    device: &dev,
+                    agno: 0,
+                };
+                let block = trees.take().expect("a block for the tree");
+                trees.put(block).expect("the tree gives it back");
+                block
+            };
+            let items = allocations.into_items().expect("items");
+            let blkno = crate::alloc_btree::expected_blkno(&sb, 0, block);
+            assert_eq!(cancelled(&items), vec![blkno]);
+            let cancel = items.iter().find(|i| i.is_cancel()).expect("the cancel");
+            assert_eq!(
+                cancel.image().len(),
+                BLOCKSIZE as usize,
+                "a cancel names the whole block, as the node item it cancels does"
+            );
+        }
+
+        /// A block given back and taken again in the same record is logged
+        /// as what it now holds, and is not cancelled: recovery would skip
+        /// that item too. The kernel clears `XFS_BLF_CANCEL` on a buffer it
+        /// invalidated and logs again in one transaction.
+        #[test]
+        fn a_tree_block_taken_again_in_its_record_is_not_cancelled() {
+            use crate::ag_btree::BlockSource;
+            let sb = superblock();
+            let dev = image(&sb);
+            let mut allocations = Allocations::new();
+            {
+                let mut trees = InodeTreeBlocks {
+                    allocations: &mut allocations,
+                    sb: &sb,
+                    device: &dev,
+                    agno: 0,
+                };
+                let block = trees.take().expect("a block for the tree");
+                trees.put(block).expect("the tree gives it back");
+                assert_eq!(trees.take().expect("taken again"), block);
+            }
+            let items = allocations.into_items().expect("items");
+            assert_eq!(cancelled(&items), Vec::<u64>::new());
         }
 
         /// Taking nothing logs nothing, rather than three items whose

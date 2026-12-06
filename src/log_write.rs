@@ -894,6 +894,34 @@ pub fn wraps_first(needed: u32, free: u32, tid: u32) -> bool {
     needed > free || (free > needed && free - needed < pad)
 }
 
+/// Refuse, before anything is written, a checkpoint whose first record
+/// would start at `block` off the log's stripe unit, or whose wrap leaves a
+/// gap of `gap` basic blocks too small for the pad record.
+///
+/// # Errors
+///
+/// [`Error::UnsupportedFeature`], with the reason [`append_at`] or
+/// [`append_pad`] would give.
+pub fn check_placement(sb: &Superblock, block: u32, gap: u32, tid: u32) -> Result<()> {
+    let alignment_blocks = sb.logsunit.max(BBSIZE as u32) / BBSIZE as u32;
+    if !block.is_multiple_of(alignment_blocks) {
+        return Err(Error::UnsupportedFeature(format!(
+            "log head block {block} is not aligned to the {}-byte log stripe unit",
+            sb.logsunit
+        )));
+    }
+    if gap > 0 {
+        let want = (gap as usize - 1) * BBSIZE;
+        let needs = payload(tid, &pad_ops(tid)).len();
+        if needs > want {
+            return Err(Error::UnsupportedFeature(format!(
+                "the gap at the end of the log is {want} bytes and an empty record needs {needs}"
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Fill the ring from `head` to its end with one record that does nothing.
 ///
 /// A record may not straddle the wrap, so a writer that will not split one
