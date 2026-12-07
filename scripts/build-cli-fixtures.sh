@@ -73,8 +73,8 @@ cd "$OUT"
 # "<name>:<label>:<mkfs.xfs args>". 320 MiB is above the smallest
 # filesystem current mkfs.xfs will make (300 MiB).
 IMAGES=(
-    "v5:CLIV5:-m crc=1 -l size=16m"
-    "v4:CLIV4:-m crc=0 -l size=16m"
+    "v5:CLIV5:-m crc=1"
+    "v4:CLIV4:-m crc=0"
 )
 
 for spec in "${IMAGES[@]}"; do

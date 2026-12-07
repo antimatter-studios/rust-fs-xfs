@@ -88,7 +88,7 @@ fn writes_on_rmapbt_keep_going_past_the_free_list() {
 
     let built = kernel_run(&format!(
         r#"
-        mkfs.xfs -q -f -b size=1024 -d agcount=2 -m rmapbt=1,reflink=0 -l size=16m {name} 2>&1 || echo MKFS_FAILED
+        mkfs.xfs -q -f -b size=1024 -d agcount=2 -m rmapbt=1,reflink=0 {name} 2>&1 || echo MKFS_FAILED
         m=$(mktemp -d)
         mount -o loop {name} "$m" || echo MOUNT_FAILED
         for d in $(seq 0 {last_dir}); do

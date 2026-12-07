@@ -74,7 +74,7 @@ for entry in "${CASES[@]}"; do
     rm -f "$img"
     truncate -s 300M "$img"
     # shellcheck disable=SC2086
-    mkfs.xfs -f -q $args -d agcount=4 -l size=16m "$img" >/dev/null
+    mkfs.xfs -f -q $args -d agcount=4 "$img" >/dev/null
 
     m=$(mktemp -d)
     as_root mount -o loop "$img" "$m"

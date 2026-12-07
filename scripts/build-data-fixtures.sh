@@ -66,9 +66,9 @@ cd "$OUT"
 # driver refuses a reverse-mapping filesystem because it does not
 # maintain the tree. Modern mkfs.xfs turns it on by default.
 GEOMETRIES=(
-    "default:-m rmapbt=0 -l size=16m"
-    "1k:-b size=1024 -m rmapbt=0 -l size=16m"
-    "ftype:-m crc=1,rmapbt=0 -l size=16m"
+    "default:-m rmapbt=0"
+    "1k:-b size=1024 -m rmapbt=0"
+    "ftype:-m crc=1,rmapbt=0"
 )
 
 for geom in "${GEOMETRIES[@]}"; do
@@ -196,7 +196,7 @@ work=xfsdirty-work.img
 img=xfsdirty.img
 rm -f "$work" "$img" xfsdirty.verdict xfsdirty.repair
 truncate -s 300M "$work"
-mkfs.xfs -f -q -m rmapbt=0 -l size=16m "$work" >/dev/null 2>&1
+mkfs.xfs -f -q -m rmapbt=0 "$work" >/dev/null 2>&1
 mnt=$(mktemp -d)
 as_root mount -o loop "$work" "$mnt"
 

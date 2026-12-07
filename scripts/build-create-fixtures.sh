@@ -103,7 +103,7 @@ for entry in "${CASES[@]}"; do
     rm -f "$base-before.img" "$base-after.img"
     truncate -s "$SIZE" "$base-before.img"
     # shellcheck disable=SC2086
-    mkfs.xfs $args -f -q -l size=16m "$base-before.img" >/dev/null
+    mkfs.xfs $args -f -q "$base-before.img" >/dev/null
 
     m="$(mktemp -d)"
     as_root mount -o loop "$base-before.img" "$m"
