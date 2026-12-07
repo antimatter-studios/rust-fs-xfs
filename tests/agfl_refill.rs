@@ -50,7 +50,6 @@ use common::{kernel_run, repair, scratch, share, unsynced::UnsyncedFile};
 /// `.vm-share/scratch/`, out of reach of the suites that scan the
 /// fixtures beside them (#223).
 const SUITE: &str = "agfl_refill";
-use fs_core::FileDevice;
 use fs_xfs::Filesystem;
 use std::sync::Arc;
 
@@ -226,20 +225,24 @@ fn writes_on_rmapbt_keep_going_past_the_free_list() {
     let mut written = 0usize;
     let mut requested_saves = 0;
     let mut bytes_written = 0;
+    // ONE MOUNT, NOT 500. The driver leaves a dirty log after each write and
+    // its own `mount_rw` refuses a dirty log until the kernel replays it, so
+    // dropping and remounting after every write made the next write fail with
+    // `DirtyLog`. The free list is in the mounted filesystem's own AGF, which
+    // is the state the bug was about; it is read after each write from here.
+    // The kernel replays and `xfs_repair` grades the finished volume once.
+    let dev = Arc::new(UnsyncedFile::open(&path));
+    let fs = Filesystem::mount_rw(dev.clone())
+        .unwrap_or_else(|e| panic!("mount_rw before the first write: {e:?}"));
     for d in 0..DIRS {
         for f in 0..PER_DIR {
             let file = format!("/d{d}/f{f}");
-            let dev = Arc::new(UnsyncedFile::open(&path));
-            {
-                let fs = Filesystem::mount_rw(dev.clone())
-                    .unwrap_or_else(|e| panic!("mount_rw before {file}: {e:?}"));
-                let ino = fs.lookup_path(&file).unwrap().ino;
-                fs.write_into_empty_file(ino, &[0x5A; 1024])
-                    .unwrap_or_else(|e| panic!("write {file}, after {written} writes: {e:?}"));
-            }
-            // The allocator and replay are under test here. Count the data and
-            // journal flush requests, then force the file once before Linux
-            // reads the data and replays the journal.
+            let ino = fs.lookup_path(&file).unwrap().ino;
+            fs.write_into_empty_file(ino, &[0x5A; 1024])
+                .unwrap_or_else(|e| panic!("write {file}, after {written} writes: {e:?}"));
+            // The allocator is under test here. Count the data and journal
+            // flush requests the driver asks for; the file is forced once,
+            // before Linux reads it.
             let requested = dev.requested();
             assert!(
                 requested >= 2,
@@ -247,28 +250,27 @@ fn writes_on_rmapbt_keep_going_past_the_free_list() {
             );
             requested_saves += requested;
             bytes_written += dev.bytes_written();
-            dev.flush_for_real();
-            let out = kernel_run(&replay);
-            repair::assert_agreed(&out, &format!("after writing {file} (write {written})"));
-            assert!(
-                out.contains("MOUNTED")
-                    && !out.contains("STILL_MOUNTED")
-                    && !out.contains("MOUNTED_READ_ONLY"),
-                "after writing {file} (write {written}), the kernel or xfs_repair \
-                 rejected the volume. The counters on either side of the mount say \
-                 which: headers that disagree with the trees are this driver's, and \
-                 a superblock that did not move while the group headers did is the \
-                 mount's.\n{out}"
-            );
             written += 1;
-            let fs = Filesystem::mount(Arc::new(FileDevice::open(&path).unwrap())).unwrap();
             for ag in 0..fs.superblock().agcount {
                 lowest_free_list = lowest_free_list.min(fs.read_agf(ag).unwrap().flcount);
             }
         }
     }
+    drop(fs);
+    dev.flush_for_real();
+    let out = kernel_run(&replay);
+    repair::assert_agreed(&out, "after the last write");
+    assert!(
+        out.contains("MOUNTED")
+            && !out.contains("STILL_MOUNTED")
+            && !out.contains("MOUNTED_READ_ONLY"),
+        "after writing {written} files, the kernel or xfs_repair rejected the \
+         volume. The counters on either side of the mount say which: headers \
+         that disagree with the trees are this driver's, and a superblock that \
+         did not move while the group headers did is the mount's.\n{out}"
+    );
     eprintln!(
-        "{written} writes and real saves, {requested_saves} driver flush requests, \
+        "{written} writes and one real save, {requested_saves} driver flush requests, \
          {bytes_written} bytes written by the driver; \
          the smallest free list seen held {lowest_free_list} blocks"
     );

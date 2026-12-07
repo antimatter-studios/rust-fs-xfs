@@ -473,6 +473,16 @@ fn every_feature_combination_is_written_correctly_or_refused() {
             .map_or(fixture.as_path(), scratch::Volume::path);
 
         for op in &ops {
+            // A DECLARED ABSENT PRECONDITION IS NOT A PAIR TO RUN. Seven
+            // rows have no reflink and two operations need a shared extent;
+            // the contract already says so. Copying and mounting those 14
+            // pairs only to return "not applicable" wrote 14 images for a
+            // question the contract answers.
+            if contract::expected(combo, op) == contract::Expected::Absent {
+                not_applicable += 1;
+                eprintln!("{combo:22} {op:22} n/a: the contract declares no shared extent");
+                continue;
+            }
             // A fresh copy per operation: the previous one may have
             // left a record in the log, and the next must start from
             // the filesystem as mkfs made it.
