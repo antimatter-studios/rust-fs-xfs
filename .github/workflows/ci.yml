@@ -8,10 +8,12 @@ name: CI
 #                that need no tool, no fixture and no VM, in the debug
 #                profile that traps an arithmetic overflow. That the job
 #                passes with .vm-share empty is what proves the split.
-#   fixtures     `chore fixtures`: the kernel-made images, built in the
-#                fs-linux-test-harness VM under KVM on x86_64, and handed
-#                to the other jobs as an artifact (they are disk images,
-#                the same for every architecture and every host).
+#   fixtures     `chore fixtures`: the kernel-made images, kept as a build
+#                of this tree's fixture key (scripts/kept-fixtures.sh) and
+#                made in the fs-linux-test-harness VM under KVM on x86_64
+#                only when no build is kept, then handed to the other jobs
+#                as an artifact (they are disk images, the same for every
+#                architecture and every host).
 #   test         x86_64, where GitHub gives us KVM: `chore test` — the
 #                whole gate, with EVERY xfsprogs call
 #                and every kernel mount happening inside the harness VM.
@@ -91,6 +93,13 @@ on:
   # the shared fixture builder. A release gate weaker than the branch
   # gate is worse than none, because it still reports green.
   workflow_call:
+    inputs:
+      # The scheduled fresh build (fixtures-fresh.yml) asks for a build
+      # rather than a kept one, so it can compare the two.
+      fresh_fixtures:
+        description: Build the fixtures even if a kept build answers this tree
+        type: boolean
+        default: false
   # THE MERGE QUEUE'S RUN (rust-fs-core v0.3.8, agent-core v5): main plus
   # the queued pull requests, in order, the run that decides whether they
   # land. The queue reads ci-ok only from a workflow that triggers here, so
@@ -99,6 +108,13 @@ on:
   # Explicit full-suite evidence for an oracle regression before it is
   # queued: a manual run on a branch is planned like the queue's.
   workflow_dispatch:
+    inputs:
+      # A dispatch can ask for a build rather than a kept one, as the
+      # scheduled fresh build does.
+      fresh_fixtures:
+        description: Build the fixtures even if a kept build answers this tree
+        type: boolean
+        default: false
 
 # A newer push to a pull request cancels the run still going on the older one,
 # except while the pull request's title starts "red:". That title is how the
@@ -379,11 +395,21 @@ jobs:
 
   fixtures:
     if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && (needs.changes.outputs.code == 'true')
-    name: fixtures (harness VM, x86_64 KVM)
+    name: fixtures (kept, or built in the harness VM, x86_64 KVM)
     needs: [changes, fixtures-gate]
     runs-on: ${{ needs.fixtures-gate.outputs.runner }}
     timeout-minutes: 90
+    env:
+      # A release, or the scheduled fresh build, builds rather than restores.
+      # `inputs` is empty on every event but a dispatch or a call, so this is
+      # false on a pull request, a merge group and a push to main.
+      FRESH: ${{ inputs.fresh_fixtures || startsWith(github.ref, 'refs/tags/') }}
     steps:
+      - name: gh for the gated runner
+        # A gated self-hosted runner has no GitHub CLI, and this job calls gh
+        # (directly, or through scripts/kept-fixtures.sh).
+        if: runner.environment == 'self-hosted'
+        run: command -v gh >/dev/null || bash scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" gh
       - uses: actions/checkout@v4
       - name: C toolchain for the gated runner
         if: runner.environment == 'self-hosted'
@@ -393,29 +419,79 @@ jobs:
         if: runner.os != 'Windows'
       - name: chore siblings
         run: chore siblings
+      # THE BUILD IS KEPT BY KEY, NOT IN actions/cache (#711). The images are
+      # 3.5 GB and the guest's disk is 10 GB more: a cache of them was killed
+      # twice with the cache in place, so a build is kept as a release asset
+      # instead (scripts/kept-fixtures.sh), one per fixture key
+      # (scripts/fixtures-key.sh). The ref the harness's moving tag names is
+      # part of that key, so a new harness release builds here rather than
+      # restoring what the old one made.
+      - name: A kept build, or a fresh one?
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/kept-fixtures.sh select >> "$GITHUB_OUTPUT"
+      - name: Fetch the kept build
+        if: steps.source.outputs.kept == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.source.outputs.tag }}
+          SHA256: ${{ steps.source.outputs.sha256 }}
+        run: bash scripts/kept-fixtures.sh fetch "$TAG" "$SHA256" "$RUNNER_TEMP"
+      - name: Unpack the kept build
+        if: steps.source.outputs.kept == 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p .vm-share
+          tar --sparse -xzf "$RUNNER_TEMP/fixtures.tar.gz" -C .vm-share
+          ls -1 .vm-share | wc -l | xargs echo "fixtures:"
+          ./scripts/build-fixtures.sh --check
       - name: Upstream virtiofsd 1.14.0
         # Ubuntu 24.04 packages virtiofsd 1.10.0, which never answers a
         # non-UTF-8 xattr name (fs-linux-test-harness #274). The tag must
         # match LINUX_HARNESS_REF in chores.yml.
+        if: steps.source.outputs.kept != 'true'
         uses: antimatter-studios/fs-linux-test-harness/.github/actions/install-virtiofsd@latest
       - name: KVM, QEMU and Vagrant
         id: vm-host
+        if: steps.source.outputs.kept != 'true'
         run: ../fs-linux-test-harness/scripts/ci-setup-linux.sh
       - name: Cache the Vagrant box
+        if: steps.source.outputs.kept != 'true'
         uses: actions/cache@v4
         with:
           path: ~/.vagrant.d/boxes
           key: ${{ steps.vm-host.outputs.box-cache-key }}
       - name: chore fixtures
-        run: chore fixtures
+        env:
+          # kept=true means a release holds this tree's key, and its digest
+          # was checked when it was fetched: the sets unpacked above were
+          # made from the same inputs, in the same guest, so nothing has to
+          # boot the VM. chore hashes the recipes' CONTENT, so the restored
+          # images cannot say that for themselves: this step is where the
+          # answer is read.
+          KEPT: ${{ steps.source.outputs.kept }}
+        run: |
+          set -euo pipefail
+          # The task still runs for every other tree -- a cold key, a release
+          # and a dispatch all build here -- and this step carries no `if:`,
+          # because a step whose result nobody reads does not gate
+          # (tests/ci_profile.rs, #208).
+          if [ "$KEPT" = true ]; then
+            echo "fixtures: up to date, the kept build is this tree's"
+            exit 0
+          fi
+          chore fixtures
       # TARRED, AND TARRED SPARSE. These are two dozen filesystem images
       # of 400 to 500 MB each, almost all of it holes: `tar --sparse`
       # keeps them that way, where handing actions/upload-artifact the
       # directory would have it read every hole as zeros. The consuming
       # jobs untar rather than downloading a directory, so the holes
       # survive the round trip and the runner's disk is not filled with
-      # nothing.
+      # nothing. A kept build was packed this way when it was published, so
+      # it is not packed again.
       - name: Pack the fixtures, keeping their holes
+        if: steps.source.outputs.kept != 'true'
         run: |
           set -euo pipefail
           du -sh .vm-share
