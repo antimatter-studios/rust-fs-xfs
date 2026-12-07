@@ -12,16 +12,18 @@ name: CI
 #                fs-linux-test-harness VM under KVM on x86_64, and handed
 #                to the other jobs as an artifact (they are disk images,
 #                the same for every architecture and every host).
-#   test         x86_64, where GitHub gives us KVM: `chore lint` and
-#                `chore test` — the whole gate, with EVERY xfsprogs call
+#   test         x86_64, where GitHub gives us KVM: `chore test` — the
+#                whole gate, with EVERY xfsprogs call
 #                and every kernel mount happening inside the harness VM.
 #                Nothing installs xfsprogs on the runner, and a step makes
 #                the runner's own copy unusable so that a green run is
 #                evidence of it.
 #   test-arm64   aarch64 matters on its own but GitHub's arm64 runners
 #                have NO KVM, so no VM can run: this job runs the tiers
-#                that need none — lint, the unit tier, and the
-#                fixture-reading tests.
+#                that need none — the unit tier and the
+#                fixture-reading tests. `lint` is NOT one of them: it
+#                runs in the unit job alone, which already has the
+#                toolchain and takes no fixture.
 #   test-darwin  the target this crate SHIPS to. It builds the staticlib
 #                for aarch64-apple-darwin and runs the tiers a Mac can
 #                run, which is the same set as arm64 Linux: there is no
@@ -502,8 +504,6 @@ jobs:
             sudo chmod +x "$path"
             echo "poisoned $path"
           done
-      - name: chore lint
-        run: chore lint
       - name: chore test
         id: tier
         run: chore test
@@ -673,8 +673,6 @@ jobs:
           tar -xzf "$RUNNER_TEMP/fixtures.tar.gz" -C .vm-share
           ls -1 .vm-share | wc -l | xargs echo "fixtures:"
           ./scripts/build-fixtures.sh --check
-      - name: chore lint
-        run: chore lint
       - name: chore test:unit
         id: tier
         run: chore test:unit
