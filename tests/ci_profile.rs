@@ -3919,21 +3919,20 @@ fn retries_a_transient_error(command: &str) -> bool {
 /// GitHub's release download answers an occasional HTTP 500, and a `curl`
 /// with no retry turns that one answer into a red job before any of the
 /// change under test has run. The checksum check that follows the download
-/// still guards what was fetched, so retrying is safe. This covers the
-/// installer script and any workflow that downloads a chore release itself.
+/// still guards what was fetched, so retrying is safe. The installer is
+/// rust-fs-core's action, whose own test covers its download; this covers
+/// any workflow here that downloads a chore release itself.
 #[test]
 fn the_chore_download_retries_a_transient_server_error() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut sources = Vec::new();
-    let installer = root.join("scripts/ci-install-chore.sh");
-    if installer.exists() {
-        sources.push(installer);
-    }
+    // The installer is rust-fs-core's action now, and core's own test
+    // checks its download. A workflow here that downloads a chore release
+    // itself is still what this guard is about.
     for entry in std::fs::read_dir(root.join(".github/workflows")).expect("read .github/workflows")
     {
         sources.push(entry.expect("a workflow").path());
     }
-    let mut downloads = 0;
     let mut bare = Vec::new();
     for path in &sources {
         let text = std::fs::read_to_string(path).expect("read a chore download source");
@@ -3942,16 +3941,13 @@ fn the_chore_download_retries_a_transient_server_error() {
             if !is_installer && !command.contains("chore/releases/download") {
                 continue;
             }
-            downloads += 1;
             if !retries_a_transient_error(&command) {
                 bare.push(format!("{}: {command}", path.display()));
             }
         }
     }
-    assert!(
-        downloads > 0,
-        "found no chore download to check; the guard is looking in the wrong place"
-    );
+    // Zero is the expected answer: the only chore download is core's action.
+    // A download written here again is what the loop above then checks.
     assert!(
         bare.is_empty(),
         "these chore downloads fail the job on one transient HTTP 5xx; \
