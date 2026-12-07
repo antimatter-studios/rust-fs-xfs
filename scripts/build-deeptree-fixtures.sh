@@ -95,7 +95,7 @@ for spec in "${FIXTURES[@]}"; do
     # free runs, not how much room they leave.
     truncate -s "$SIZE" "$img"
     # shellcheck disable=SC2086
-    if ! mkfs.xfs -f -q $args "$img" >/dev/null 2>&1; then
+    if ! mkfs.xfs -f -q -l size=16m $args "$img" >/dev/null 2>&1; then
         rm -f "$img"
         echo "SKIP  $name (mkfs.xfs rejected $args)"
         continue

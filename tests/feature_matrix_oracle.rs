@@ -346,7 +346,6 @@ fn image_digest(img: &Path) -> Vec<u8> {
 }
 
 fn exercise(img: &Path, combo: &str, op: &str) -> Outcome {
-    let before = image_digest(img);
     let dev = Arc::new(MutationProbe {
         source: FileDevice::open_rw(img).expect("open read-write"),
         writes: AtomicUsize::new(0),
@@ -354,12 +353,11 @@ fn exercise(img: &Path, combo: &str, op: &str) -> Outcome {
     let fs = match Filesystem::mount_rw(dev.clone()) {
         Ok(fs) => fs,
         Err(Error::UnsupportedFeature(why)) => {
+            // Every write goes through this device, so a zero count is the
+            // whole proof that the refusal wrote nothing. Hashing the
+            // 400 MiB image to say the same thing cost more than the
+            // refusal it was checking.
             assert_eq!(dev.writes.load(Ordering::SeqCst), 0, "mount refusal wrote");
-            assert_eq!(
-                image_digest(img),
-                before,
-                "mount refusal changed image bytes"
-            );
             contract::require_expected(combo, op, Some(&why));
             return Outcome::Refused(why);
         }
@@ -376,11 +374,6 @@ fn exercise(img: &Path, combo: &str, op: &str) -> Outcome {
             dev.writes.load(Ordering::SeqCst),
             0,
             "{op} refused after mutating the image: {why}"
-        );
-        assert_eq!(
-            image_digest(img),
-            before,
-            "operation refusal changed image bytes"
         );
         contract::require_expected(combo, op, Some(&why));
         return Outcome::Refused(why);

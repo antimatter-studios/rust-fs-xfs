@@ -172,8 +172,13 @@ for combo in "${COMBOS[@]}"; do
 
     rm -f "$img"
     truncate -s "$SIZE" "$img"
+    # The log is not the feature under test here, except in `stripe`, which
+    # carries its own -l size=64m. 16 MiB is the smallest the other rows
+    # accept, and the 64 MiB default was written on every mount for nothing.
+    log_args="-l size=16m"
+    case " $args " in *" -l "*) log_args="" ;; esac
     # shellcheck disable=SC2086
-    if ! mkfs.xfs -f $args "$img" > "$OUT/xfsfeat-$name.mkfs" 2>&1; then
+    if ! mkfs.xfs -f $log_args $args "$img" > "$OUT/xfsfeat-$name.mkfs" 2>&1; then
         echo "feature matrix: $name rejected by pinned mkfs.xfs ($args)" >&2
         cat "$OUT/xfsfeat-$name.mkfs" >&2
         exit 1
