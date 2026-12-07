@@ -31,7 +31,6 @@ env:
   CI_APT_WRAPPER: sudo
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
-  CHORE_VERSION: "0.11.0"
   # The shared guest's size. The harness (v0.8.0 and later) sizes it by a host
   # resource profile, which on a GitHub-hosted runner is a small guest (2G, 2
   # CPUs). The suites build and run release test binaries in it, and with that
@@ -64,7 +63,8 @@ jobs:
         run: bash scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential
 
       - name: Install chore
-        run: scripts/ci-install-chore.sh
+        uses: antimatter-studios/rust-fs-core/.github/actions/install-chore@latest
+        if: runner.os != 'Windows'
 
       - name: chore siblings
         run: chore siblings
