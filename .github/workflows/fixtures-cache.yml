@@ -1,0 +1,90 @@
+name: Fixtures cache
+
+# A WEEKLY COLD BUILD, so a key that misses an input cannot hide for ever.
+#
+# ci.yml's fixtures job restores this cache under the key
+# scripts/fixtures-key.sh prints and builds only on a miss. That makes the
+# key the one thing that decides whether the image sets are rebuilt, and a
+# key that fails to notice an input would keep a stale set passing on every
+# run. This builds with NO restore, so its red is the signal that an input
+# and the key have parted, and the build it saves is the one the next
+# week's runs take.
+#
+# Main only: the default branch's cache is what pull requests and merge
+# groups can see, and a merge group's cache is scoped to its temporary ref.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'scripts/**'
+      - 'chores.yml'
+      - '.github/workflows/ci.yml'
+      - '.github/workflows/fixtures-cache.yml'
+  schedule:
+    - cron: '47 4 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CHORE_VERSION: "0.11.0"
+
+concurrency:
+  group: fixtures-cache-${{ github.ref }}
+
+jobs:
+  save-gate:
+    if: github.ref == 'refs/heads/main'
+    runs-on: antimatter-vps-gate
+    timeout-minutes: 5
+    outputs:
+      runner: ${{ steps.pick.outputs.runner }}
+    steps:
+      - id: pick
+        run: runner-gate pick linux-x64-kvm
+
+  save:
+    needs: save-gate
+    if: github.ref == 'refs/heads/main'
+    runs-on: ${{ needs.save-gate.outputs.runner }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: The fixtures key
+        id: key
+        run: echo "key=$(scripts/fixtures-key.sh)" >> "$GITHUB_OUTPUT"
+      - name: C toolchain for the gated runner
+        if: runner.environment == 'self-hosted'
+        run: sudo apt-get update && sudo apt-get install -y build-essential
+      - name: Install chore
+        run: scripts/ci-install-chore.sh
+      - name: chore siblings
+        run: chore siblings
+      - name: Upstream virtiofsd 1.14.0
+        # The tag must match LINUX_HARNESS_REF in chores.yml.
+        uses: antimatter-studios/fs-linux-test-harness/.github/actions/install-virtiofsd@latest
+      - name: KVM, QEMU and Vagrant
+        id: vm-host
+        run: ../fs-linux-test-harness/scripts/ci-setup-linux.sh
+      - name: Cache the Vagrant box
+        uses: actions/cache@v4
+        with:
+          path: ~/.vagrant.d/boxes
+          key: ${{ steps.vm-host.outputs.box-cache-key }}
+      - name: chore fixtures
+        # NO RESTORE OF THE FIXTURES ABOVE, and that is the whole job: this
+        # is the cold build that the weekly schedule exists to make.
+        run: chore fixtures
+      - name: Save the fixtures
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            .vm-share/*.img
+            .vm-share/*.dump
+            .vm-share/*.sbdump
+            .vm-share/*.inodedump
+            .vm-share/*.manifest
+            .vm-share/*.verdict
+            .vm-share/*.provenance
+          key: fixtures-${{ runner.os }}-${{ runner.arch }}-${{ steps.key.outputs.key }}
