@@ -431,8 +431,20 @@ jobs:
           path: ~/.vagrant.d/boxes
           key: ${{ steps.vm-host.outputs.box-cache-key }}
       - name: chore fixtures
-        if: steps.cache.outputs.cache-hit != 'true'
-        run: chore fixtures
+        # NOT SKIPPED BY AN `if:`, DELIBERATELY: a step whose `if:` is false
+        # does not count as a gate, so the PR would no longer have one that
+        # builds the kernel-made images the oracle and kernel tiers read
+        # (tests/ci_profile.rs, #208). A hit makes the step a no-op instead,
+        # and the step still fails the job when a miss cannot build.
+        env:
+          CACHE_HIT: ${{ steps.cache.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          if [ "$CACHE_HIT" = 'true' ]; then
+            echo "the fixtures came from the cache; nothing to build"
+            exit 0
+          fi
+          chore fixtures
       - name: Keep the fixtures
         # ONLY A BUILD SAVES: a hit already has them under this key, and a
         # prefix hit rebuilt them, and they are saved under the new one.
