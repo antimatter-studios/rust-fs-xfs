@@ -751,12 +751,40 @@ fn job_gates(job: &Job) -> bool {
     if !job.keys.iter().any(|k| k == "if") {
         return true;
     }
-    let condition = job.condition.as_deref().unwrap_or_default().trim();
+    // A job whose `if:` is not a string at all -- a quoted `"if": false`
+    // resolves the same way -- may not run, so it cannot gate.
+    let Some(raw) = job.condition.as_deref() else {
+        return false;
+    };
+    let condition = raw.trim();
     let condition = condition
         .strip_prefix("${{")
         .and_then(|c| c.strip_suffix("}}"))
         .map_or(condition, str::trim);
-    condition == PATH_GATE && job.needs.iter().any(|n| n == "changes")
+    // The draft guard leads the condition on every job: a term that is false
+    // on a draft and true everywhere else, so what decides the job is what
+    // follows it. Read the rest as this guard read the condition before the
+    // draft switch, and an empty rest is a job that gates.
+    let condition = guarded_condition(condition).unwrap_or(condition);
+    condition.is_empty() || (condition == PATH_GATE && job.needs.iter().any(|n| n == "changes"))
+}
+
+/// The leading draft guard, and what a job's `if:` says after it.
+const DRAFT_GUARD: &str = "github.event_name != 'pull_request' || !github.event.pull_request.draft";
+
+/// `condition` without its leading [`DRAFT_GUARD`] term, or `None` when the
+/// condition is not guarded.
+fn guarded_condition(condition: &str) -> Option<&str> {
+    let rest = condition
+        .strip_prefix(&format!("({DRAFT_GUARD})"))?
+        .trim()
+        .strip_prefix("&&")?
+        .trim();
+    Some(
+        rest.strip_prefix('(')
+            .and_then(|c| c.strip_suffix(')'))
+            .map_or(rest, str::trim),
+    )
 }
 
 /// Walk a workflow's steps and collect what `select` finds in each
