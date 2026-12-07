@@ -1,0 +1,87 @@
+name: fresh fixtures
+
+# What the kept fixtures must not hide (#711). A run reuses a kept build, so a
+# change in the reference (a rebuilt xfsprogs, a new kernel, a mirror) would
+# reach no run until a key changed. So each week builds the fixtures fresh,
+# runs the whole of ci.yml over them, as every run did before builds were
+# kept, and compares them with the kept build (scripts/fixtures-compare.py).
+#
+# When a difference is real and accepted, raise GENERATION in
+# scripts/fixtures-key.sh: that pull request builds fresh, and landing it keeps
+# the new build.
+#
+# NEVER A REQUIRED CHECK: it runs on a schedule, not on a pull request.
+on:
+  schedule:
+    - cron: "30 2 * * 0"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CI_APT_WRAPPER: sudo
+
+jobs:
+  gate:
+    name: the whole gate over a fresh build
+    uses: ./.github/workflows/ci.yml
+    with:
+      fresh_fixtures: true
+
+  compare-gate:
+    needs: gate
+    runs-on: antimatter-vps-gate
+    timeout-minutes: 1
+    outputs:
+      runner: ${{ steps.pick.outputs.runner }}
+    steps:
+      - id: pick
+        run: runner-gate pick linux-x64
+
+  compare:
+    name: the fresh build against the kept one
+    needs: [gate, compare-gate]
+    runs-on: ${{ needs.compare-gate.outputs.runner }}
+    timeout-minutes: 30
+    # contents: write, to keep this build when no build is kept for this key;
+    # actions: read, for this run's artifact.
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: gh for the gated runner
+        # A gated self-hosted runner has no GitHub CLI, and this job calls gh
+        # (directly, or through scripts/kept-fixtures.sh).
+        if: runner.environment == 'self-hosted'
+        run: command -v gh >/dev/null || bash scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" gh
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: fixtures
+          path: ${{ runner.temp }}/fresh
+      - name: The kept build for this tree
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/kept-fixtures.sh select >> "$GITHUB_OUTPUT"
+      # No landing kept one for this key: this build passed the gate above, so
+      # it is kept, and there is nothing to compare.
+      - name: Keep this build, as no build is kept for this key
+        if: steps.source.outputs.kept != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.run_id }}
+        run: bash scripts/kept-fixtures.sh publish "$RUNNER_TEMP/fresh/fixtures.tar.gz" "$RUN_ID"
+      - name: Fetch the kept build
+        if: steps.source.outputs.kept == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.source.outputs.tag }}
+          SHA256: ${{ steps.source.outputs.sha256 }}
+        run: bash scripts/kept-fixtures.sh fetch "$TAG" "$SHA256" "$RUNNER_TEMP/kept"
+      - name: Compare them
+        if: steps.source.outputs.kept == 'true'
+        run: python3 -I scripts/fixtures-compare.py "$RUNNER_TEMP/kept/fixtures.tar.gz" "$RUNNER_TEMP/fresh/fixtures.tar.gz"
