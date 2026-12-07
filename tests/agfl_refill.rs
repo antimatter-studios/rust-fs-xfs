@@ -56,10 +56,6 @@ use std::sync::Arc;
 
 const DIRS: usize = 5;
 const PER_DIR: usize = 100;
-/// How many writes share one guest replay. 500 writes were 500 mounts; the
-/// AGFL floor is reached at write 40 and every write still has to be made and
-/// checked, so the writes stay and the mounts are batched.
-const REPLAY_EVERY: usize = 25;
 
 #[test]
 fn writes_on_rmapbt_keep_going_past_the_free_list() {
@@ -230,7 +226,6 @@ fn writes_on_rmapbt_keep_going_past_the_free_list() {
     let mut written = 0usize;
     let mut requested_saves = 0;
     let mut bytes_written = 0;
-    let mut replays = 0;
     for d in 0..DIRS {
         for f in 0..PER_DIR {
             let file = format!("/d{d}/f{f}");
@@ -243,13 +238,8 @@ fn writes_on_rmapbt_keep_going_past_the_free_list() {
                     .unwrap_or_else(|e| panic!("write {file}, after {written} writes: {e:?}"));
             }
             // The allocator and replay are under test here. Count the data and
-            // journal flush requests every write; the driver's return is what
-            // says a write was refused. The whole image is replayed at
-            // checkpoints, not after every write: 500 guest mounts wrote the
-            // log 500 times to prove an AGFL floor that is reached at write
-            // 40, and the remaining 460 writes are the global list of
-            // failures that must not be cut. Batching keeps every write and
-            // every refusal, and pays 20 mounts instead of 500.
+            // journal flush requests, then force the file once before Linux
+            // reads the data and replays the journal.
             let requested = dev.requested();
             assert!(
                 requested >= 2,
@@ -257,26 +247,19 @@ fn writes_on_rmapbt_keep_going_past_the_free_list() {
             );
             requested_saves += requested;
             bytes_written += dev.bytes_written();
-            let last = written + 1 == DIRS * PER_DIR;
-            if written.is_multiple_of(REPLAY_EVERY) || last {
-                dev.flush_for_real();
-                let out = kernel_run(&replay);
-                repair::assert_agreed(
-                    &out,
-                    &format!("after writing {file} (write {written}, checkpoint)"),
-                );
-                assert!(
-                    out.contains("MOUNTED")
-                        && !out.contains("STILL_MOUNTED")
-                        && !out.contains("MOUNTED_READ_ONLY"),
-                    "after writing {file} (write {written}, checkpoint), the kernel or \
-                     xfs_repair rejected the volume. The counters on either side of the \
-                     mount say which: headers that disagree with the trees are this \
-                     driver's, and a superblock that did not move while the group \
-                     headers did is the mount's.\n{out}"
-                );
-                replays += 1;
-            }
+            dev.flush_for_real();
+            let out = kernel_run(&replay);
+            repair::assert_agreed(&out, &format!("after writing {file} (write {written})"));
+            assert!(
+                out.contains("MOUNTED")
+                    && !out.contains("STILL_MOUNTED")
+                    && !out.contains("MOUNTED_READ_ONLY"),
+                "after writing {file} (write {written}), the kernel or xfs_repair \
+                 rejected the volume. The counters on either side of the mount say \
+                 which: headers that disagree with the trees are this driver's, and \
+                 a superblock that did not move while the group headers did is the \
+                 mount's.\n{out}"
+            );
             written += 1;
             let fs = Filesystem::mount(Arc::new(FileDevice::open(&path).unwrap())).unwrap();
             for ag in 0..fs.superblock().agcount {
@@ -285,8 +268,8 @@ fn writes_on_rmapbt_keep_going_past_the_free_list() {
         }
     }
     eprintln!(
-        "{written} writes, {replays} guest replays, {requested_saves} driver flush \
-         requests, {bytes_written} bytes written by the driver; \
+        "{written} writes and real saves, {requested_saves} driver flush requests, \
+         {bytes_written} bytes written by the driver; \
          the smallest free list seen held {lowest_free_list} blocks"
     );
 }
