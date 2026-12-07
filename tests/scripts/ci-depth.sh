@@ -17,6 +17,20 @@ events = doc.get("on", doc.get(True))
 assert {"pull_request", "merge_group", "workflow_dispatch"} <= set(events)
 assert not (events.get("pull_request") or {}).get("branches"), "all stack bases need PR checks"
 jobs = doc["jobs"]
+# Every job carries the draft guard: true on every event but a draft pull
+# request's own push, which is not a change being judged. What the job's
+# condition says beyond it is what these checks read.
+DRAFT_GUARD = ("github.event_name != 'pull_request' "
+               "|| !github.event.pull_request.draft")
+def without_guard(condition):
+    if condition is None:
+        return None
+    if condition == DRAFT_GUARD:
+        return None
+    prefix = f"({DRAFT_GUARD}) && ("
+    if condition.startswith(prefix) and condition.endswith(")"):
+        return condition[len(prefix):-1]
+    return condition
 planner_step = next(s for s in jobs["changes"]["steps"] if s.get("id") == "c")
 planner = planner_step["run"]
 # GitHub sets every declared step variable, empty when its expression is, so
@@ -36,7 +50,7 @@ assert set(jobs["ci-ok"]["needs"]) == set(jobs) - {"ci-ok"}
 scripts = jobs["scripts-darwin"]
 assert scripts["runs-on"] == "${{ needs.scripts-darwin-gate.outputs.runner }}"  # picked by the runner gate, as a macOS runner
 assert scripts["timeout-minutes"] <= 5
-assert not scripts.get("if") and scripts.get("needs") in ("scripts-darwin-gate", ["scripts-darwin-gate"]), "shell guards must run on every PR without fixtures"
+assert not without_guard(scripts.get("if")) and scripts.get("needs") in ("scripts-darwin-gate", ["scripts-darwin-gate"]), "shell guards must run on every PR without fixtures"
 scripts_step = next(step for step in scripts["steps"] if step.get("id") == "scripts")
 before_scripts = scripts["steps"][:scripts["steps"].index(scripts_step)]
 assert any("brew install --quiet ripgrep" in step.get("run", "")
@@ -52,7 +66,7 @@ assert "scripts-darwin" not in full, "the aggregate must reject skipped macOS sh
 # Derive every intentionally skipped job from the dependency graph. A new
 # full job must be declared, and a quick job must never receive an exemption.
 expected = {n for n, j in jobs.items()
-            if j.get("if") == "needs.changes.outputs.code == 'true'"}
+            if without_guard(j.get("if")) == "needs.changes.outputs.code == 'true'"}
 while True:
     expanded = set(expected)
     for name, job in jobs.items():

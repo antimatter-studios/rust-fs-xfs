@@ -944,7 +944,7 @@ tasks:
       - bash ../rust-fs-core/scripts/agents-core-check.sh
       - bash ../rust-fs-core/scripts/changelog-check.sh
       - bash ../rust-fs-core/scripts/features-check.sh
-      - bash ../rust-fs-core/scripts/ci-gate.sh
+      - bash scripts/check-ready-ci-gate.sh
       # The family scripts are rust-fs-core's alone: fails on a committed copy,
       # or a call to a local copy.
       - bash ../rust-fs-core/scripts/family-check.sh
@@ -1016,5 +1016,11 @@ tasks:
     # tests/ci_aggregate_gate.rs, which parsed a YAML file and compared
     # strings, and as a cargo test counted towards the executed-test floor the
     # gate itself enforces.
+    #
+    # scripts/check-ready-ci-gate.sh removes the draft guard from every job
+    # before handing the workflow to rust-fs-core's checker, which predates
+    # it: the guard is true on every event but a draft pull request's own
+    # push, so what the checker reads is the graph as a ready PR or a merge
+    # queue run.
     cmds:
-      - bash ../rust-fs-core/scripts/ci-gate.sh
+      - bash scripts/check-ready-ci-gate.sh
