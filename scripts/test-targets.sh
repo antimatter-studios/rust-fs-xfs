@@ -12,6 +12,11 @@
 #   oracle  every tests/*.rs that runs an xfsprogs tool (in the guest)
 #   kernel  every tests/*.rs that asks the real kernel to mount, replay
 #           or write (in the guest)
+#   rest    what the tiers before it did not run. With
+#           TEST_REST_AFTER_TIERS unset that is the unit suites and the
+#           fixture readers; set, it is the fixture readers alone, which
+#           is all that is left after `test:native` has run the unit,
+#           oracle and kernel tiers
 #   all     every suite `chore test` runs: the four tiers together, which
 #           is every tests/*.rs EXCEPT the stress corpus
 #
@@ -151,14 +156,29 @@ for f in "$REPO"/tests/*.rs; do
         # `chore test:native`'s release pass, and the in-guest suite,
         # which is how a Mac reaches these tests at all.
         all) is_stress "$name" || is_new_kernel "$name" || args+=(--test "$name") ;;
-        # WHAT THE ORACLE AND KERNEL TIERS DID NOT RUN (#437). test:native
-        # runs those two tiers in release and then a release pass of its
-        # own; given `all`, that pass ran every oracle and kernel suite a
-        # second time, most of an hour's job. `rest` is everything else:
-        # the unit suites again in release, and the fixture readers, which
-        # no other tier in test:native runs.
+        # WHAT THE TIERS BEFORE IT DID NOT RUN (#437, #723). test:native runs
+        # the unit tier, then the oracle and kernel tiers, and then a release
+        # pass of its own. Given `all`, that pass ran every oracle and
+        # kernel suite a second time, most of an hour's job (#437), and every
+        # unit suite a third time in the x86_64 job, which runs
+        # `chore test:unit` itself.
+        #
+        # TEST_REST_AFTER_TIERS=1 makes `rest` mean what its name says: the
+        # suites the tiers before it did not run, which is the fixture readers
+        # and nothing else. It is named for WHEN the pass runs rather than for
+        # the suites it leaves out (ext4's `FS_EXT4_TEST_SKIP_DISK_WAIT` names
+        # the wait it skips), so the selection is still derived from the tiers
+        # by the same patterns and cannot drift from them. A list of suites to
+        # skip would be a second list to keep in step, and it would go on
+        # skipping a suite whose tier had stopped running.
+        #
+        # Unset, `rest` is everything the oracle and kernel tiers did not run:
+        # the unit suites again in release and the fixture readers, which is
+        # what a caller with no earlier tiers in its run wants.
         rest)
-            if ! is_stress "$name" && ! grep -qE "$TOOL|$KERNEL" <<<"$calls"; then
+            if ! is_stress "$name" &&
+               ! grep -qE "$TOOL|$KERNEL" <<<"$calls" &&
+               { [ -z "${TEST_REST_AFTER_TIERS:-}" ] || grep -qE "$FIXTURE" <<<"$text"; }; then
                 args+=(--test "$name")
             fi
             ;;
@@ -181,6 +201,15 @@ done
 # array unset, and under `set -u` it refuses "${args[@]}" outright, which
 # is what /bin/bash on a Mac is (#588). This expands to no words on either.
 case "$tier" in
-    unit|rest|all) printf '%s\n' --lib --bins ${args[@]+"${args[@]}"} ;;
+    unit|all) printf '%s\n' --lib --bins ${args[@]+"${args[@]}"} ;;
+    # --lib AND --bins ARE THE UNIT TIER'S (#723). The rest pass runs after
+    # the unit tier, so with TEST_REST_AFTER_TIERS=1 it names suites only.
+    rest)
+        if [ -n "${TEST_REST_AFTER_TIERS:-}" ]; then
+            printf '%s\n' ${args[@]+"${args[@]}"}
+        else
+            printf '%s\n' --lib --bins ${args[@]+"${args[@]}"}
+        fi
+        ;;
     *) printf '%s\n' ${args[@]+"${args[@]}"} ;;
 esac

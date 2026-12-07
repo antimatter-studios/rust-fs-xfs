@@ -1057,6 +1057,39 @@ fn the_unit_task_still_asks_the_build_to_prove_it_traps_overflows() {
     );
 }
 
+/// LINT RUNS IN ONE JOB (#723).
+///
+/// `chore lint` is `cargo fmt --check` and clippy `-D warnings` over every
+/// target in this crate. It reads no fixture, no tool and no VM, so what it
+/// needs of a runner is a Rust toolchain and nothing else. It ran in the
+/// `unit`, `test` and `test-arm64` jobs: three runs of the same answer per
+/// run, two of them in a job that had built the fixtures and started a
+/// guest, and `test-darwin` left it out for the same reason (#711). It
+/// runs in the `unit` job alone, and this holds it there rather than
+/// saying so in a comment nobody reads after the step has been copied back.
+#[test]
+fn lint_runs_in_one_job() {
+    let path = ci_yml();
+    let workflow = read_or_panic(&path);
+    if let Some(why) = not_a_pull_request_gate(&workflow) {
+        panic!("{}: {why}", path.display());
+    }
+    let wf = parse_workflow(&workflow);
+    let jobs = gating_jobs_running(&wf, "lint");
+    let ids: Vec<&str> = jobs.iter().map(|job| job.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        ["unit"],
+        "`chore lint` is a run WITHOUT fixtures or a guest, and the `unit` job is \
+         the one job that has neither: it proves that by failing when .vm-share has \
+         an image. Every further job that runs lint repeats the same fmt and clippy \
+         answer in a runner that paid for fixtures, so {} jobs ran it in {} instead \
+         of one",
+        ids.len(),
+        path.display()
+    );
+}
+
 /// THE SECOND HALF OF THE OVERFLOW GUARD: the gate still runs the
 /// task.
 ///

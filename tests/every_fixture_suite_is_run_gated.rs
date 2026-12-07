@@ -28,7 +28,10 @@
 //!   2. every suite is selected by exactly one tier, so `chore test`
 //!      runs each one and none twice within a tier;
 //!   3. every tier runs through `scripts/ci-test.sh`, which fails a run
-//!      that printed a skip or executed fewer tests than its floor.
+//!      that printed a skip or executed fewer tests than its floor;
+//!   4. the release pass of `test:native` runs what the tiers before it
+//!      did not and nothing else, so `chore test` still runs each suite
+//!      once now that the pass is no longer the whole suite.
 //!
 //! The third is the one that carries the old guarantee: a tier that
 //! stopped going through the script would take its whole set of suites
@@ -51,6 +54,11 @@ fn tier_members(tier: &str) -> BTreeSet<String> {
     let out = Command::new("bash")
         .arg(&script)
         .arg(tier)
+        // THE REST TIER HAS TWO MEANINGS and this test wants the plain one
+        // (#723). A TEST_REST_AFTER_TIERS exported in the developer's shell
+        // would otherwise narrow a selection this file is asserting a
+        // partition over, and the failure would name the wrong thing.
+        .env_remove("TEST_REST_AFTER_TIERS")
         .current_dir(manifest_dir())
         .output()
         .unwrap_or_else(|e| panic!("cannot run {}: {e}", script.display()));
@@ -63,6 +71,35 @@ fn tier_members(tier: &str) -> BTreeSet<String> {
     );
     // `--test NAME` pairs, plus the bare `--lib` / `--bins` the unit
     // tier adds.
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    let mut words = text.split_whitespace();
+    let mut names = BTreeSet::new();
+    while let Some(word) = words.next() {
+        if word == "--test" {
+            names.insert(words.next().expect("--test with no name").to_string());
+        }
+    }
+    names
+}
+
+/// The suites the release pass of `test:native` selects: `rest` with
+/// `TEST_REST_AFTER_TIERS=1`, exactly as `chores.yml` invokes it.
+fn rest_after_tiers_members() -> BTreeSet<String> {
+    let script = manifest_dir().join("scripts").join("test-targets.sh");
+    let out = Command::new("bash")
+        .arg(&script)
+        .arg("rest")
+        .env("TEST_REST_AFTER_TIERS", "1")
+        .current_dir(manifest_dir())
+        .output()
+        .unwrap_or_else(|e| panic!("cannot run {}: {e}", script.display()));
+    assert!(
+        out.status.success(),
+        "{} rest exited {:?}:\n{}",
+        script.display(),
+        out.status.code(),
+        String::from_utf8_lossy(&out.stderr)
+    );
     let text = String::from_utf8_lossy(&out.stdout).into_owned();
     let mut words = text.split_whitespace();
     let mut names = BTreeSet::new();
@@ -160,6 +197,76 @@ fn every_suite_is_in_exactly_one_tier() {
          never runs them or runs them twice. The tiers come from \
          scripts/test-targets.sh and must partition tests/*.rs:\n{}",
         wrong.join("\n")
+    );
+}
+
+/// THE RELEASE PASS RUNS ONLY WHAT THE TIERS BEFORE IT DID NOT (#723).
+///
+/// `test:native` runs the unit tier, then the oracle and kernel tiers, and
+/// then a pass of its own over `scripts/test-targets.sh rest` with
+/// `TEST_REST_AFTER_TIERS=1`. Two properties have to hold, and each
+/// fails silently:
+///
+///   1. no suite a tier before it ran is in that selection. A suite run
+///      twice is this job's cost and not its coverage: the x86_64 job paid
+///      about 20 of its 55 minutes for the oracle and kernel half of it
+///      once already (#437), and a third run of every unit suite after the
+///      `unit` job and this task's own debug run is the same waste.
+///   2. nothing is left out. `rest` is derived from the same patterns
+///      the tiers are, so a suite in no tier would be run by this pass
+///      and nowhere else -- and a pass that selected nothing is a green
+///      run that proved nothing, which the floor alone cannot see if the
+///      suites it lost were also the ones that no longer exist.
+///
+/// So the selection is asserted EQUAL to the `images` tier, which is the
+/// one tier of the four that `test:native` does not run before this
+/// pass, and the tiers plus this pass are asserted to cover `tests/`.
+#[test]
+fn the_release_pass_runs_only_what_the_tiers_before_it_did_not() {
+    let release = rest_after_tiers_members();
+    assert!(
+        !release.is_empty(),
+        "scripts/test-targets.sh selects nothing with TEST_REST_AFTER_TIERS=1, \
+         so `test:native`'s release pass runs no test and the floor it reports \
+         is a count of zero -- this test's assertion below would pass over \
+         nothing"
+    );
+
+    // The tiers `test:native` runs before its release pass, plus the two
+    // that `chore test` does not run there at all: a suite in either of
+    // those is still one this pass must not run.
+    let mut already: BTreeSet<String> = BTreeSet::new();
+    for tier in ["unit", "oracle", "kernel", "kernel-new", "stress"] {
+        already.extend(tier_members(tier));
+    }
+    let twice: Vec<&String> = release.iter().filter(|s| already.contains(*s)).collect();
+    assert!(
+        twice.is_empty(),
+        "these suites are in the release pass of `chore test:native` and in a \
+         tier that has already run in the same invocation, so they run twice. \
+         `test:native` sets TEST_REST_AFTER_TIERS=1 for exactly this, and \
+         scripts/test-targets.sh derives it from the tiers' own patterns: \
+         {twice:?}"
+    );
+
+    let images = tier_members("images");
+    assert_eq!(
+        release, images,
+        "the release pass of `test:native` is not the `images` tier. It is \
+         meant to be what no tier before it runs -- the fixture readers -- and \
+         a difference here is either a suite that no tier runs (in the release \
+         pass alone) or one that has already run (in neither)"
+    );
+
+    let suites = all_suites();
+    let missing: Vec<&String> = suites
+        .iter()
+        .filter(|s| !already.contains(*s) && !release.contains(*s))
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "these suites are in tests/ and in no tier and in no release pass, so \
+         `chore test` never runs them: {missing:?}"
     );
 }
 

@@ -763,26 +763,30 @@ tasks:
         "{{.CHORE_EXE}}" test:native
 
   test:native:
-    desc: 'The suite on this (Linux) host: unit (debug), the fixture-readers, the oracles, the kernel oracles, everything (release), the scripts'
+    desc: 'The suite on this (Linux) host: unit (debug), the fixture-readers, the oracles, the kernel oracles, the rest (release), the scripts'
     # Checks for the host tools and the fixtures FIRST and fails naming
     # the task that provides them, rather than letting several hundred
     # tests each fail on the same missing image.
     #
-    # test:oracle and test:kernel run before the release pass, which runs
-    # what they did not: the unit suites again in release, and the fixture
-    # readers (`scripts/test-targets.sh rest`). It used to be the whole
-    # suite and run every oracle and kernel suite a second time, both
-    # times in release: about 20 of an x86_64 job's 55 minutes, and paid
-    # again by the merge queue's run (#437). Every suite still runs once
-    # in `test`; the in-guest suite (scripts/guest-suite.sh) still runs
-    # `all`, because it is the only pass there.
+    # THE RELEASE PASS RUNS THE REST, AND ONLY THE REST (#723). The unit
+    # tier runs at the top of this task, then test:oracle and test:kernel,
+    # and then a pass of its own; `TEST_REST_AFTER_TIERS=1` makes
+    # `scripts/test-targets.sh rest` select what those tiers did not run,
+    # which is the fixture readers and nothing else. It used to be the
+    # whole suite: every oracle and kernel suite a second time in release,
+    # about 20 of an x86_64 job's 55 minutes and paid again by the merge
+    # queue's run (#437), and then every unit suite a third time, after
+    # the `unit` job and this task's own debug run. Every suite still runs
+    # once in `test`; the in-guest suite (scripts/guest-suite.sh) still
+    # runs `all`, because it is the only pass there.
     #
     # MEASURED in run 35435470063 on 2026-09-19 (job 105877826105): the
     # release pass printed 1,656 lines / 122,595 bytes; budget half as
     # much again. The floor was 525: 586 executed, less the usual margin.
     # The public extent-size flag regression (#533) adds one unit case to
-    # this remaining selection: 526; its kernel oracle runs in test:kernel.
-    # The fsck help regression (#526) adds two more unit cases: 528.
+    # the selection: 526; its kernel oracle runs in test:kernel. The fsck
+    # help regression (#526) adds two more unit cases: 528. Both were unit
+    # cases, and both left this pass with the unit suites (#723).
     # MEASURED again on 2026-10-09, as the checker, repair and write suites
     # under review added their oracles: every test passed in each run, and
     # the release pass printed 180,953 bytes (run 37933633035), 181,575
@@ -798,6 +802,18 @@ tasks:
     # test passing, and the x86_64 job took 47 minutes where #449's, the
     # run before, took 96. Half as much again is 2,310 lines / 147,000
     # bytes.
+    #
+    # THE FLOOR IS THE IMAGES TIER'S (#723). With TEST_REST_AFTER_TIERS=1
+    # the pass selects exactly what `scripts/test-targets.sh images`
+    # selects, so it is held to the floor those same 29 suites already
+    # carry in the arm64 and macOS jobs: 90, of 100 executed (job
+    # 105877826088, `chore test:images`). The 528 was for the unit suites
+    # and the fixture readers together, and would fail a pass that no
+    # longer runs the unit suites.
+    #
+    # THE BUDGET STAYS AT #437's 2,310 / 147,000. It bounds the larger
+    # selection it was measured on, and this pass only lost suites, so it
+    # cannot print more than that run did.
     timeout: 120m
     on_timeout:
       - cmd: 'echo "timeout: reclaiming the harness VM (spent $TIMEOUT)"'
@@ -817,8 +833,8 @@ tasks:
       - task: test:kernel
       - 'scripts/io-mark.sh test:kernel'
       - '[ ! -x ../fs-linux-test-harness/scripts/vm.sh ] || ../fs-linux-test-harness/scripts/vm.sh up'
-      - 'CI_TEST_FLOOR=528 ../rust-fs-core/scripts/tier.sh "test:native (the rest, release)" suite 2310 147000 -- scripts/ci-test.sh $(scripts/test-targets.sh rest)'
-      - 'scripts/io-mark.sh "the rest, release"'
+      - 'CI_TEST_FLOOR=90 ../rust-fs-core/scripts/tier.sh "test:native (the rest after the tiers, release)" suite 2310 147000 -- scripts/ci-test.sh $(TEST_REST_AFTER_TIERS=1 scripts/test-targets.sh rest)'
+      - 'scripts/io-mark.sh "the rest after the tiers, release"'
       - task: test:scripts
       - 'scripts/io-mark.sh test:scripts'
       # The command-line tools, built and staged the way an install lays
