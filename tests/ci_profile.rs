@@ -736,14 +736,35 @@ fn carries_a_non_gating_key(keys: &[String]) -> bool {
 /// (rust-fs-core v0.3.8, `scripts/code-changed.sh`).
 const PATH_GATE: &str = "needs.changes.outputs.code == 'true'";
 
+/// The draft guard every job carries: true on every event but a draft pull
+/// request's own push, which is not a change being judged. It decides
+/// whether a runner is allocated, not whether the result is read, so it is
+/// not a condition that weakens the gate.
+const DRAFT_GUARD: &str = "github.event_name != 'pull_request' || !github.event.pull_request.draft";
+
+/// `condition` with the draft guard in front taken off. Every job in the
+/// workflow writes it that way: `scripts/check-ready-ci-gate.sh` strips the
+/// same text back off before handing the file to rust-fs-core's checker.
+fn without_draft_guard(condition: &str) -> &str {
+    if condition == DRAFT_GUARD {
+        return "";
+    }
+    let prefix = format!("({DRAFT_GUARD}) && (");
+    condition
+        .strip_prefix(prefix.as_str())
+        .and_then(|c| c.strip_suffix(')'))
+        .unwrap_or(condition)
+}
+
 /// Whether a job's result gates a pull request.
 ///
 /// No `continue-on-error`, and no `if:` but [`PATH_GATE`] on a job that
-/// needs `changes`. That one skips the job only when a change is
-/// documentation alone, and `ci-ok` accepts the skip then and no other
-/// time (`ci-gate.sh` holds the aggregate to it), so for every change to
-/// code the job runs and its result is read exactly as before. Any other
-/// condition is rejected on its presence, as a step's is.
+/// needs `changes`, under [`DRAFT_GUARD`]. That one skips the job only
+/// when a change is documentation alone, and `ci-ok` accepts the skip
+/// then and no other time (`ci-gate.sh` holds the aggregate to it), so for
+/// every change to code the job runs and its result is read exactly as
+/// before. Any other condition is rejected on its presence, as a step's
+/// is.
 fn job_gates(job: &Job) -> bool {
     if job.keys.iter().any(|k| k == "continue-on-error") {
         return false;
@@ -751,12 +772,18 @@ fn job_gates(job: &Job) -> bool {
     if !job.keys.iter().any(|k| k == "if") {
         return true;
     }
-    let condition = job.condition.as_deref().unwrap_or_default().trim();
-    let condition = condition
+    let raw = job.condition.as_deref().unwrap_or_default().trim();
+    if raw.is_empty() {
+        // `if: false` is YAML's boolean rather than a string, so it arrives
+        // with no text: a job that may not run cannot gate.
+        return false;
+    }
+    let condition = raw
         .strip_prefix("${{")
         .and_then(|c| c.strip_suffix("}}"))
-        .map_or(condition, str::trim);
-    condition == PATH_GATE && job.needs.iter().any(|n| n == "changes")
+        .map_or(raw, str::trim);
+    let condition = without_draft_guard(condition);
+    condition.is_empty() || (condition == PATH_GATE && job.needs.iter().any(|n| n == "changes"))
 }
 
 /// Walk a workflow's steps and collect what `select` finds in each
