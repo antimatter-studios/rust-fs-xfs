@@ -165,6 +165,10 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      # The job's own cgroup is what it held: sampled from here, after
+      # the checkout that provides the script.
+      - name: Sample the memory the job holds
+        run: scripts/job-memory.sh start
       - name: C toolchain for the gated runner
         if: runner.environment == 'self-hosted'
         run: bash scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential
@@ -222,6 +226,16 @@ jobs:
           echo "code=$code ($EVENT${range:+ $range})"
           echo "code=$code" >> "$GITHUB_OUTPUT"
 
+      - name: Memory the job held
+        # `always()`: a failed job is the reading worth having, so the report
+        # runs after a failed step and not only after a passed one. The limit
+        # is the job's own cgroup cap, so no budget is invented here.
+        if: always()
+        run: |
+          set -o pipefail
+          mkdir -p tmp/logs
+          scripts/job-memory.sh report 2>&1 | tee tmp/logs/job-memory.txt
+
   unit-gate:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: antimatter-vps-gate
@@ -239,6 +253,10 @@ jobs:
     runs-on: ${{ needs.unit-gate.outputs.runner }}
     steps:
       - uses: actions/checkout@v4
+      # The job's own cgroup is what it held: sampled from here, after
+      # the checkout that provides the script.
+      - name: Sample the memory the job holds
+        run: scripts/job-memory.sh start
       - name: C toolchain for the gated runner
         if: runner.environment == 'self-hosted'
         run: bash scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential
@@ -307,6 +325,16 @@ jobs:
           path: tmp/logs/*.log
           if-no-files-found: error
 
+      - name: Memory the job held
+        # `always()`: a failed job is the reading worth having, so the report
+        # runs after a failed step and not only after a passed one. The limit
+        # is the job's own cgroup cap, so no budget is invented here.
+        if: always()
+        run: |
+          set -o pipefail
+          mkdir -p tmp/logs
+          scripts/job-memory.sh report 2>&1 | tee tmp/logs/job-memory.txt
+
   scripts-darwin-gate:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: antimatter-vps-gate
@@ -327,6 +355,10 @@ jobs:
       OUTPUT_BUDGET_FAIL_TAIL: "30"
     steps:
       - uses: actions/checkout@v4
+      # The job's own cgroup is what it held: sampled from here, after
+      # the checkout that provides the script.
+      - name: Sample the memory the job holds
+        run: scripts/job-memory.sh start
       - name: Install chore
         uses: antimatter-studios/rust-fs-core/.github/actions/install-chore@latest
         if: runner.os != 'Windows'
@@ -366,6 +398,16 @@ jobs:
           path: tmp/logs/scripts.log
           if-no-files-found: error
 
+      - name: Memory the job held
+        # `always()`: a failed job is the reading worth having, so the report
+        # runs after a failed step and not only after a passed one. The limit
+        # is the job's own cgroup cap, so no budget is invented here.
+        if: always()
+        run: |
+          set -o pipefail
+          mkdir -p tmp/logs
+          scripts/job-memory.sh report 2>&1 | tee tmp/logs/job-memory.txt
+
   fixtures-gate:
     if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && (needs.changes.outputs.code == 'true')
     needs: changes
@@ -385,6 +427,10 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
+      # The job's own cgroup is what it held: sampled from here, after
+      # the checkout that provides the script.
+      - name: Sample the memory the job holds
+        run: scripts/job-memory.sh start
       - name: C toolchain for the gated runner
         if: runner.environment == 'self-hosted'
         run: bash scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential
@@ -428,6 +474,16 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+      - name: Memory the job held
+        # `always()`: a failed job is the reading worth having, so the report
+        # runs after a failed step and not only after a passed one. The limit
+        # is the job's own cgroup cap, so no budget is invented here.
+        if: always()
+        run: |
+          set -o pipefail
+          mkdir -p tmp/logs
+          scripts/job-memory.sh report 2>&1 | tee tmp/logs/job-memory.txt
+
   test-gate:
     if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && (needs.changes.outputs.code == 'true')
     needs: [changes, fixtures]
@@ -447,6 +503,10 @@ jobs:
     timeout-minutes: 150
     steps:
       - uses: actions/checkout@v4
+      # The job's own cgroup is what it held: sampled from here, after
+      # the checkout that provides the script.
+      - name: Sample the memory the job holds
+        run: scripts/job-memory.sh start
       - name: C toolchain for the gated runner
         if: runner.environment == 'self-hosted'
         run: bash scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential
@@ -558,6 +618,17 @@ jobs:
   # Its own machine and its own box cache, keyed on that guest, so it never
   # restores the Debian 12 box the other jobs boot. No fixtures: its suites
   # build their own volumes in the guest.
+
+      - name: Memory the job held
+        # `always()`: a failed job is the reading worth having, so the report
+        # runs after a failed step and not only after a passed one. The limit
+        # is the job's own cgroup cap, so no budget is invented here.
+        if: always()
+        run: |
+          set -o pipefail
+          mkdir -p tmp/logs
+          scripts/job-memory.sh report 2>&1 | tee tmp/logs/job-memory.txt
+
   test-kernel-new-gate:
     if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && (needs.changes.outputs.code == 'true')
     needs: changes
@@ -577,6 +648,10 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
+      # The job's own cgroup is what it held: sampled from here, after
+      # the checkout that provides the script.
+      - name: Sample the memory the job holds
+        run: scripts/job-memory.sh start
       - name: C toolchain for the gated runner
         if: runner.environment == 'self-hosted'
         run: bash scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential
@@ -637,6 +712,16 @@ jobs:
           path: tmp/logs/*.log
           if-no-files-found: error
 
+      - name: Memory the job held
+        # `always()`: a failed job is the reading worth having, so the report
+        # runs after a failed step and not only after a passed one. The limit
+        # is the job's own cgroup cap, so no budget is invented here.
+        if: always()
+        run: |
+          set -o pipefail
+          mkdir -p tmp/logs
+          scripts/job-memory.sh report 2>&1 | tee tmp/logs/job-memory.txt
+
   test-arm64-gate:
     if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && (needs.changes.outputs.code == 'true')
     needs: [changes, fixtures]
@@ -656,6 +741,10 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+      # The job's own cgroup is what it held: sampled from here, after
+      # the checkout that provides the script.
+      - name: Sample the memory the job holds
+        run: scripts/job-memory.sh start
       - name: C toolchain for the gated runner
         if: runner.environment == 'self-hosted'
         run: bash scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential
@@ -711,6 +800,16 @@ jobs:
           path: tmp/logs/*.log
           if-no-files-found: error
 
+      - name: Memory the job held
+        # `always()`: a failed job is the reading worth having, so the report
+        # runs after a failed step and not only after a passed one. The limit
+        # is the job's own cgroup cap, so no budget is invented here.
+        if: always()
+        run: |
+          set -o pipefail
+          mkdir -p tmp/logs
+          scripts/job-memory.sh report 2>&1 | tee tmp/logs/job-memory.txt
+
   test-darwin-gate:
     if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && (needs.changes.outputs.code == 'true')
     needs: [changes, fixtures]
@@ -732,6 +831,10 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+      # The job's own cgroup is what it held: sampled from here, after
+      # the checkout that provides the script.
+      - name: Sample the memory the job holds
+        run: scripts/job-memory.sh start
       - name: Install chore
         uses: antimatter-studios/rust-fs-core/.github/actions/install-chore@latest
         if: runner.os != 'Windows'
@@ -811,6 +914,16 @@ jobs:
           path: tmp/logs/*.log
           if-no-files-found: error
 
+      - name: Memory the job held
+        # `always()`: a failed job is the reading worth having, so the report
+        # runs after a failed step and not only after a passed one. The limit
+        # is the job's own cgroup cap, so no budget is invented here.
+        if: always()
+        run: |
+          set -o pipefail
+          mkdir -p tmp/logs
+          scripts/job-memory.sh report 2>&1 | tee tmp/logs/job-memory.txt
+
   guest-smoke-gate:
     if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && (needs.changes.outputs.code == 'true')
     needs: changes
@@ -830,6 +943,10 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+      # The job's own cgroup is what it held: sampled from here, after
+      # the checkout that provides the script.
+      - name: Sample the memory the job holds
+        run: scripts/job-memory.sh start
       - name: Install chore
         uses: antimatter-studios/rust-fs-core/.github/actions/install-chore@latest
         if: runner.os != 'Windows'
@@ -869,6 +986,16 @@ jobs:
           path: tmp/logs/*.log
           if-no-files-found: error
 
+      - name: Memory the job held
+        # `always()`: a failed job is the reading worth having, so the report
+        # runs after a failed step and not only after a passed one. The limit
+        # is the job's own cgroup cap, so no budget is invented here.
+        if: always()
+        run: |
+          set -o pipefail
+          mkdir -p tmp/logs
+          scripts/job-memory.sh report 2>&1 | tee tmp/logs/job-memory.txt
+
   cli-gate:
     if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && (needs.changes.outputs.code == 'true')
     needs: [changes, fixtures]
@@ -888,6 +1015,10 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+      # The job's own cgroup is what it held: sampled from here, after
+      # the checkout that provides the script.
+      - name: Sample the memory the job holds
+        run: scripts/job-memory.sh start
       - name: C toolchain and Python for the gated runner
         if: runner.environment == 'self-hosted'
         run: bash scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential python3
@@ -951,6 +1082,16 @@ jobs:
           path: tmp/logs/*.log
           if-no-files-found: error
 
+      - name: Memory the job held
+        # `always()`: a failed job is the reading worth having, so the report
+        # runs after a failed step and not only after a passed one. The limit
+        # is the job's own cgroup cap, so no budget is invented here.
+        if: always()
+        run: |
+          set -o pipefail
+          mkdir -p tmp/logs
+          scripts/job-memory.sh report 2>&1 | tee tmp/logs/job-memory.txt
+
   semver-gate:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: antimatter-vps-gate
@@ -980,6 +1121,10 @@ jobs:
       OUTPUT_BUDGET_FAIL_TAIL: "200"
     steps:
       - uses: actions/checkout@v4
+      # The job's own cgroup is what it held: sampled from here, after
+      # the checkout that provides the script.
+      - name: Sample the memory the job holds
+        run: scripts/job-memory.sh start
       - name: C toolchain for the gated runner
         if: runner.environment == 'self-hosted'
         run: bash scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential
@@ -999,6 +1144,16 @@ jobs:
       - name: chore check:semver
         shell: bash
         run: chore check:semver
+
+      - name: Memory the job held
+        # `always()`: a failed job is the reading worth having, so the report
+        # runs after a failed step and not only after a passed one. The limit
+        # is the job's own cgroup cap, so no budget is invented here.
+        if: always()
+        run: |
+          set -o pipefail
+          mkdir -p tmp/logs
+          scripts/job-memory.sh report 2>&1 | tee tmp/logs/job-memory.txt
 
   ci-ok-gate:
     if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && always()
