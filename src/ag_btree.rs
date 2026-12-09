@@ -984,6 +984,113 @@ fn stamp(
     buf[offsets::CRC..offsets::CRC + 4].copy_from_slice(&crc.to_le_bytes());
 }
 
+/// Which of a block's first `n` entries `xfs_btree_lookup` stops at for an
+/// `XFS_LOOKUP_LE` search of `target`, by its own binary search: the entry
+/// whose key equals it, or the last one it saw below it. `None` where every
+/// key it compared is above the target.
+///
+/// Not a scan for the greatest key at or below the target. On a block whose
+/// keys are in order the two agree; on one whose keys are not, this picks
+/// what Linux picks (#677).
+fn search_le(n: usize, target: u64, key: impl Fn(usize) -> u64) -> Option<usize> {
+    use std::cmp::Ordering;
+    // Linux's own indices: one-based, both bounds inclusive, so that the
+    // entries it compares on an unordered block are the ones compared here.
+    let (mut low, mut high, mut keyno) = (1usize, n, 0usize);
+    let mut diff = Ordering::Greater;
+    while low <= high {
+        keyno = (low + high) >> 1;
+        diff = key(keyno - 1).cmp(&target);
+        match diff {
+            Ordering::Less => low = keyno + 1,
+            Ordering::Greater => high = keyno - 1,
+            Ordering::Equal => break,
+        }
+    }
+    if diff == Ordering::Greater {
+        keyno = keyno.saturating_sub(1);
+    }
+    keyno.checked_sub(1)
+}
+
+/// The record with the greatest key at or below `target` in one of a
+/// group's trees, read as `xfs_btree_lookup` with `XFS_LOOKUP_LE` reads it:
+/// one block per level, root to leaf, each checked by [`parse_block`] as the
+/// walk checks it. `None` where no record's key is at or below the target.
+///
+/// `key_at` reads the key that begins at a byte offset, and is used both on
+/// a node's keys and on a leaf's records, so it suits a tree whose record
+/// begins with its key (the inode trees, the free-space trees by block).
+/// A node whose keys are all above the target sends the search down its
+/// first child, as Linux does, and the leaf then has nothing at or below.
+///
+/// # Errors
+///
+/// As [`walk`], for the blocks on the path only.
+#[allow(clippy::too_many_arguments)]
+pub fn lookup_le<T, F, K, D>(
+    sb: &Superblock,
+    shape: Shape,
+    agno: u32,
+    root: u32,
+    levels: u32,
+    target: u64,
+    mut read_agblock: F,
+    key_at: K,
+    decode: D,
+) -> Result<Option<T>>
+where
+    F: FnMut(u32) -> Result<Vec<u8>>,
+    K: Fn(&[u8], usize) -> u64,
+    D: FnOnce(&[u8], usize) -> T,
+{
+    if levels == 0 || levels > u32::from(MAX_LEVELS) {
+        return Err(Error::BadSuperblock(format!(
+            "AG {agno}: {} claims {levels} levels, which is not a tree",
+            shape.name
+        )));
+    }
+    let (mut agblock, mut level) = (root, (levels - 1) as u16);
+    loop {
+        let buf = read_agblock(agblock)?;
+        let node = parse_block(&buf, sb, shape, agno, agblock, level)?;
+        let n = usize::from(node.numrecs);
+        if node.level == 0 {
+            let end = node.body + n * shape.record_len;
+            if end > buf.len() {
+                return Err(Error::BadSuperblock(format!(
+                    "AG {agno}: {} leaf {agblock} needs {end} bytes for its {n} records \
+                     but is only {} long",
+                    shape.name,
+                    buf.len()
+                )));
+            }
+            let at = |i: usize| node.body + i * shape.record_len;
+            return Ok(search_le(n, target, |i| key_at(&buf, at(i))).map(|i| decode(&buf, at(i))));
+        }
+        if n == 0 {
+            return Err(Error::BadSuperblock(format!(
+                "AG {agno}: {} node {agblock} has no entries to descend through",
+                shape.name
+            )));
+        }
+        let width = shape.keys_per_entry() * shape.key_len;
+        let first = node.body + node.maxrecs * width;
+        let end = first + n * PTR_LEN;
+        if end > buf.len() {
+            return Err(Error::BadSuperblock(format!(
+                "AG {agno}: {} node {agblock} needs {end} bytes for its pointer array \
+                 but is only {} long",
+                shape.name,
+                buf.len()
+            )));
+        }
+        let i = search_le(n, target, |i| key_at(&buf, node.body + i * width)).unwrap_or(0);
+        agblock = be32(&buf, first + i * PTR_LEN);
+        level = node.level - 1;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1490,112 +1597,5 @@ mod tests {
             .expect_err("an impossible depth is refused");
             assert!(format!("{err}").contains("not a tree"), "{err}");
         }
-    }
-}
-
-/// Which of a block's first `n` entries `xfs_btree_lookup` stops at for an
-/// `XFS_LOOKUP_LE` search of `target`, by its own binary search: the entry
-/// whose key equals it, or the last one it saw below it. `None` where every
-/// key it compared is above the target.
-///
-/// Not a scan for the greatest key at or below the target. On a block whose
-/// keys are in order the two agree; on one whose keys are not, this picks
-/// what Linux picks (#677).
-fn search_le(n: usize, target: u64, key: impl Fn(usize) -> u64) -> Option<usize> {
-    use std::cmp::Ordering;
-    // Linux's own indices: one-based, both bounds inclusive, so that the
-    // entries it compares on an unordered block are the ones compared here.
-    let (mut low, mut high, mut keyno) = (1usize, n, 0usize);
-    let mut diff = Ordering::Greater;
-    while low <= high {
-        keyno = (low + high) >> 1;
-        diff = key(keyno - 1).cmp(&target);
-        match diff {
-            Ordering::Less => low = keyno + 1,
-            Ordering::Greater => high = keyno - 1,
-            Ordering::Equal => break,
-        }
-    }
-    if diff == Ordering::Greater {
-        keyno = keyno.saturating_sub(1);
-    }
-    keyno.checked_sub(1)
-}
-
-/// The record with the greatest key at or below `target` in one of a
-/// group's trees, read as `xfs_btree_lookup` with `XFS_LOOKUP_LE` reads it:
-/// one block per level, root to leaf, each checked by [`parse_block`] as the
-/// walk checks it. `None` where no record's key is at or below the target.
-///
-/// `key_at` reads the key that begins at a byte offset, and is used both on
-/// a node's keys and on a leaf's records, so it suits a tree whose record
-/// begins with its key (the inode trees, the free-space trees by block).
-/// A node whose keys are all above the target sends the search down its
-/// first child, as Linux does, and the leaf then has nothing at or below.
-///
-/// # Errors
-///
-/// As [`walk`], for the blocks on the path only.
-#[allow(clippy::too_many_arguments)]
-pub fn lookup_le<T, F, K, D>(
-    sb: &Superblock,
-    shape: Shape,
-    agno: u32,
-    root: u32,
-    levels: u32,
-    target: u64,
-    mut read_agblock: F,
-    key_at: K,
-    decode: D,
-) -> Result<Option<T>>
-where
-    F: FnMut(u32) -> Result<Vec<u8>>,
-    K: Fn(&[u8], usize) -> u64,
-    D: FnOnce(&[u8], usize) -> T,
-{
-    if levels == 0 || levels > u32::from(MAX_LEVELS) {
-        return Err(Error::BadSuperblock(format!(
-            "AG {agno}: {} claims {levels} levels, which is not a tree",
-            shape.name
-        )));
-    }
-    let (mut agblock, mut level) = (root, (levels - 1) as u16);
-    loop {
-        let buf = read_agblock(agblock)?;
-        let node = parse_block(&buf, sb, shape, agno, agblock, level)?;
-        let n = usize::from(node.numrecs);
-        if node.level == 0 {
-            let end = node.body + n * shape.record_len;
-            if end > buf.len() {
-                return Err(Error::BadSuperblock(format!(
-                    "AG {agno}: {} leaf {agblock} needs {end} bytes for its {n} records \
-                     but is only {} long",
-                    shape.name,
-                    buf.len()
-                )));
-            }
-            let at = |i: usize| node.body + i * shape.record_len;
-            return Ok(search_le(n, target, |i| key_at(&buf, at(i))).map(|i| decode(&buf, at(i))));
-        }
-        if n == 0 {
-            return Err(Error::BadSuperblock(format!(
-                "AG {agno}: {} node {agblock} has no entries to descend through",
-                shape.name
-            )));
-        }
-        let width = shape.keys_per_entry() * shape.key_len;
-        let first = node.body + node.maxrecs * width;
-        let end = first + n * PTR_LEN;
-        if end > buf.len() {
-            return Err(Error::BadSuperblock(format!(
-                "AG {agno}: {} node {agblock} needs {end} bytes for its pointer array \
-                 but is only {} long",
-                shape.name,
-                buf.len()
-            )));
-        }
-        let i = search_le(n, target, |i| key_at(&buf, node.body + i * width)).unwrap_or(0);
-        agblock = be32(&buf, first + i * PTR_LEN);
-        level = node.level - 1;
     }
 }
