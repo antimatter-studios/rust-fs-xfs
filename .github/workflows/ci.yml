@@ -250,11 +250,6 @@ jobs:
           set -o pipefail
           mkdir -p tmp/logs
           scripts/job-memory.sh report 2>&1 | tee tmp/logs/job-memory.txt
-      # WHAT THE JOB HELD, memory and disk, even when a step failed: the
-      # reading worth having is the one from the run that went wrong.
-      - name: Report what the job held
-        if: ${{ !cancelled() }}
-        run: bash scripts/report-peak-memory.sh
 
   # THE DEPENDENCIES ARE THE NEWEST RELEASE, always (owner policy): a
   # dependency here is a range, so Cargo.lock is the only place a version is
@@ -418,11 +413,6 @@ jobs:
           set -o pipefail
           mkdir -p tmp/logs
           scripts/job-memory.sh report 2>&1 | tee tmp/logs/job-memory.txt
-      # WHAT THE JOB HELD, memory and disk, even when a step failed: the
-      # reading worth having is the one from the run that went wrong.
-      - name: Report what the job held
-        if: ${{ !cancelled() }}
-        run: bash scripts/report-peak-memory.sh
 
   scripts-darwin-gate:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
@@ -496,11 +486,6 @@ jobs:
           set -o pipefail
           mkdir -p tmp/logs
           scripts/job-memory.sh report 2>&1 | tee tmp/logs/job-memory.txt
-      # WHAT THE JOB HELD, memory and disk, even when a step failed: the
-      # reading worth having is the one from the run that went wrong.
-      - name: Report what the job held
-        if: ${{ !cancelled() }}
-        run: bash scripts/report-peak-memory.sh
 
   fixtures-gate:
     if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && (needs.changes.outputs.code == 'true')
@@ -627,9 +612,6 @@ jobs:
           path: ${{ runner.temp }}/fixtures.tar.gz
           if-no-files-found: error
           retention-days: 7
-      - name: Report peak memory
-        if: ${{ !cancelled() }}
-        run: bash scripts/report-peak-memory.sh
 
       - name: Memory the job held
         # `always()`: a failed job is the reading worth having, so the report
@@ -779,9 +761,6 @@ jobs:
           path: ${{ runner.temp }}/failed-run.tar.gz
           if-no-files-found: ignore
           retention-days: 7
-      - name: Report peak memory
-        if: ${{ !cancelled() }}
-        run: bash scripts/report-peak-memory.sh
 
   # THE DEBIAN 13 GUEST (#374): kernel 6.12 and xfsprogs 6.13, for the
   # suites Debian 12's 6.1 cannot mount, parent pointers and exchange-range.
@@ -887,9 +866,6 @@ jobs:
           name: tier-logs-kernel-new
           path: tmp/logs/*.log
           if-no-files-found: error
-      - name: Report peak memory
-        if: ${{ !cancelled() }}
-        run: bash scripts/report-peak-memory.sh
 
       - name: Memory the job held
         # `always()`: a failed job is the reading worth having, so the report
@@ -994,11 +970,6 @@ jobs:
           set -o pipefail
           mkdir -p tmp/logs
           scripts/job-memory.sh report 2>&1 | tee tmp/logs/job-memory.txt
-      # WHAT THE JOB HELD, memory and disk, even when a step failed: the
-      # reading worth having is the one from the run that went wrong.
-      - name: Report what the job held
-        if: ${{ !cancelled() }}
-        run: bash scripts/report-peak-memory.sh
 
   test-darwin-gate:
     if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && (needs.changes.outputs.code == 'true')
@@ -1119,11 +1090,6 @@ jobs:
           set -o pipefail
           mkdir -p tmp/logs
           scripts/job-memory.sh report 2>&1 | tee tmp/logs/job-memory.txt
-      # WHAT THE JOB HELD, memory and disk, even when a step failed: the
-      # reading worth having is the one from the run that went wrong.
-      - name: Report what the job held
-        if: ${{ !cancelled() }}
-        run: bash scripts/report-peak-memory.sh
 
   guest-smoke-gate:
     if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && (needs.changes.outputs.code == 'true')
@@ -1196,11 +1162,6 @@ jobs:
           set -o pipefail
           mkdir -p tmp/logs
           scripts/job-memory.sh report 2>&1 | tee tmp/logs/job-memory.txt
-      # WHAT THE JOB HELD, memory and disk, even when a step failed: the
-      # reading worth having is the one from the run that went wrong.
-      - name: Report what the job held
-        if: ${{ !cancelled() }}
-        run: bash scripts/report-peak-memory.sh
 
   cli-gate:
     if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && (needs.changes.outputs.code == 'true')
@@ -1303,11 +1264,6 @@ jobs:
           set -o pipefail
           mkdir -p tmp/logs
           scripts/job-memory.sh report 2>&1 | tee tmp/logs/job-memory.txt
-      # WHAT THE JOB HELD, memory and disk, even when a step failed: the
-      # reading worth having is the one from the run that went wrong.
-      - name: Report what the job held
-        if: ${{ !cancelled() }}
-        run: bash scripts/report-peak-memory.sh
 
   semver-gate:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
@@ -1371,11 +1327,6 @@ jobs:
           set -o pipefail
           mkdir -p tmp/logs
           scripts/job-memory.sh report 2>&1 | tee tmp/logs/job-memory.txt
-      # WHAT THE JOB HELD, memory and disk, even when a step failed: the
-      # reading worth having is the one from the run that went wrong.
-      - name: Report what the job held
-        if: ${{ !cancelled() }}
-        run: bash scripts/report-peak-memory.sh
 
   ci-ok-gate:
     if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && always()
