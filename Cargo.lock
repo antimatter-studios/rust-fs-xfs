@@ -312,6 +312,7 @@ version = "0.14.2"
 dependencies = [
  "clap",
  "crc32c",
+ "libc",
  "rust-fs-core",
  "rustix",
  "saphyr",

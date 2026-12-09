@@ -101,6 +101,10 @@ saphyr = "0.0.12"
 # Test images can share extents on a filesystem that supports cloning.
 rustix = { version = "=1.1.5", features = ["fs"] }
 
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# Install the stdin spool regression test's Linux syscall filter.
+libc = "0.2"
+
 [profile.release]
 lto = true
 codegen-units = 1
