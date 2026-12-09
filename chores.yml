@@ -346,6 +346,9 @@ tasks:
     cmds: ['scripts/tools.sh']
 
   fixtures:
+    # The oracle tar is built on the host, by scripts/oracle/build.sh,
+    # before the guest that only installs it is booted.
+    before: ['scripts/oracle/build.sh']
     desc: 'Build the .vm-share fixture sets (kernel-made, in the fs-linux-test-harness VM): chore fixtures [-- set...]'
     # Up to date while the recipes are unchanged and every set's sentinel
     # image exists; name sets to build only those
@@ -450,6 +453,9 @@ tasks:
       - 'CI_TEST_FLOOR=90 ../rust-fs-core/scripts/tier.sh test:images images 900 58278 -- scripts/ci-test.sh $(scripts/test-targets.sh images)'
 
   test:stress:
+    # The oracle tar is built on the host, by scripts/oracle/build.sh,
+    # before the guest that only installs it is booted.
+    before: ['scripts/oracle/build.sh']
     desc: 'The fsstress/fsx corpus read back — the one fixture set `chore fixtures` does not build by default'
     # NOT PART OF `chore test`, and that is the whole reason it is a tier
     # of its own. The corpus is three 500 MB filesystems generated from a
@@ -481,6 +487,9 @@ tasks:
       - 'CI_TEST_FLOOR=3 ../rust-fs-core/scripts/tier.sh test:stress stress 400 24000 -- scripts/ci-test.sh $(scripts/test-targets.sh stress)'
 
   test:oracle:
+    # The oracle tar is built on the host, by scripts/oracle/build.sh,
+    # before the guest that only installs it is booted.
+    before: ['scripts/oracle/build.sh']
     desc: 'The driver writes, xfsprogs reads back — every tool call made inside the harness VM'
     # THE VM IS BROUGHT UP FOR THE TIER, not by each test binary. This
     # suite has thirty test binaries and cargo starts them together; each
@@ -519,6 +528,9 @@ tasks:
       - 'CI_TEST_FLOOR=16 ../rust-fs-core/scripts/tier.sh test:oracle oracle 645 143000 -- scripts/ci-test.sh $(scripts/test-targets.sh oracle)'
 
   test:kernel:
+    # The oracle tar is built on the host, by scripts/oracle/build.sh,
+    # before the guest that only installs it is booted.
+    before: ['scripts/oracle/build.sh']
     desc: 'The driver writes, THE KERNEL reads back: our images mounted and our log records replayed by Linux in the guest'
     # The gap xfs_repair cannot close: a volume it calls clean can still
     # be one Linux mounts differently, and a log record it accepts can
@@ -565,6 +577,9 @@ tasks:
       - 'CI_TEST_FLOOR=62 ../rust-fs-core/scripts/tier.sh test:kernel kernel 2754 230800 -- scripts/ci-test.sh $(scripts/test-targets.sh kernel)'
 
   test:kernel-new:
+    # The oracle tar is built on the host, by scripts/oracle/build.sh,
+    # before the guest that only installs it is booted.
+    before: ['scripts/oracle/build.sh']
     desc: 'The kernel tier on the Debian 13 guest: kernel 6.12 reads back what 6.1 cannot mount (parent pointers, exchange-range)'
     # A SECOND GUEST, NOT A SECOND SUITE. Everything else boots Debian 12,
     # whose 6.1 kernel refuses the parent-pointer and exchange-range bits at
@@ -589,6 +604,9 @@ tasks:
       - 'FLTH_CONFIG="$PWD/fs-linux-test-harness.debian-13.toml" CI_TEST_FLOOR=2 ../rust-fs-core/scripts/tier.sh test:kernel-new kernel-new 155 9200 -- scripts/ci-test.sh $(scripts/test-targets.sh kernel-new)'
 
   test:vm:
+    # The oracle tar is built on the host, by scripts/oracle/build.sh,
+    # before the guest that only installs it is booted.
+    before: ['scripts/oracle/build.sh']
     desc: 'The whole suite, compiled and run INSIDE the harness VM (how a Mac runs the Linux tests)'
     # LOCAL, AND NOT A CI JOB. Every test it runs already runs in CI's own
     # jobs, so an in-guest run in CI repeated them and was removed; a
@@ -681,6 +699,9 @@ tasks:
           ../fs-linux-test-harness/scripts/vm.sh guest-test $guest_args
 
   test:guest-smoke:
+    # The oracle tar is built on the host, by scripts/oracle/build.sh,
+    # before the guest that only installs it is booted.
+    before: ['scripts/oracle/build.sh']
     desc: 'The harness guest boots and its tooling answers: the tools, the share, a loop device, an exit status'
     # WHAT CI's `guest-smoke` JOB RUNS, and not the suite. `test:vm` runs
     # every test the other jobs run, so CI no longer runs it; what it cannot
@@ -748,6 +769,9 @@ tasks:
         '
 
   test:
+    # The oracle tar is built on the host, by scripts/oracle/build.sh,
+    # before the guest that only installs it is booted.
+    before: ['scripts/oracle/build.sh']
     desc: 'Everything, exactly as CI runs it — natively on Linux, inside the VM anywhere else'
     # WE RUN THE LINUX TESTS ON LINUX. This host is Linux, so they run
     # here; on a Mac there is no XFS, no loop mount and no xfsprogs at
@@ -770,6 +794,9 @@ tasks:
         "{{.CHORE_EXE}}" test:native
 
   test:native:
+    # The oracle tar is built on the host, by scripts/oracle/build.sh,
+    # before the guest that only installs it is booted.
+    before: ['scripts/oracle/build.sh']
     desc: 'The suite on this (Linux) host: unit (debug), the fixture-readers, the oracles, the kernel oracles, the rest (release), the scripts'
     # Checks for the host tools and the fixtures FIRST and fails naming
     # the task that provides them, rather than letting several hundred
