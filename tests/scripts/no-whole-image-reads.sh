@@ -33,7 +33,7 @@ REVIEWED='tests/common/mod.rs'
 # has been reviewed as small or as an overlay of writes over a real device.
 REVIEWED_DEVICES='
 src/check/quota_tests.rs:Device
-src/cli/xfs/fs.rs:TruncatePreview
+src/cli/xfs/fs.rs:Preview
 src/directory_repair.rs:Proposed
 src/group_write.rs:MemDev
 src/log.rs:MemDev

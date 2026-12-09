@@ -910,22 +910,9 @@ mod tests {
 
     fn assert_read_rejects_bad_leaf_boundary(left: Extent, right: Extent) {
         use crate::inode::{offsets as di, Inode, XFS_DINODE_MAGIC, XFS_DINODE_V3_SIZE};
-        use fs_core::BlockRead;
+        use fs_core::test_support::FileVolume;
+        use fs_core::{BlockDevice, BlockRead};
         use std::sync::Arc;
-
-        struct Image(Vec<u8>);
-
-        impl BlockRead for Image {
-            fn size_bytes(&self) -> u64 {
-                self.0.len() as u64
-            }
-
-            fn read_at(&self, offset: u64, buf: &mut [u8]) -> fs_core::Result<()> {
-                let start = usize::try_from(offset).unwrap();
-                buf.copy_from_slice(&self.0[start..start + buf.len()]);
-                Ok(())
-            }
-        }
 
         let sb = v5_superblock();
         let ino = 128u64;
@@ -944,11 +931,16 @@ mod tests {
         raw[di::CRC..di::CRC + 4].copy_from_slice(&crc.to_le_bytes());
         let inode = Inode::parse(&raw, &sb, ino).unwrap();
 
-        let mut image = vec![0x5a; 128 * BLOCK_SIZE];
-        image[42 * BLOCK_SIZE..43 * BLOCK_SIZE].copy_from_slice(&leaf(&sb, ino, 42, &[left]));
-        image[43 * BLOCK_SIZE..44 * BLOCK_SIZE].copy_from_slice(&leaf(&sb, ino, 43, &[right]));
+        let volume = FileVolume::new("bmbt-leaf-boundary", 128 * BLOCK_SIZE as u64);
+        let device = volume.device();
+        device
+            .write_at(42 * BLOCK_SIZE as u64, &leaf(&sb, ino, 42, &[left]))
+            .unwrap();
+        device
+            .write_at(43 * BLOCK_SIZE as u64, &leaf(&sb, ino, 43, &[right]))
+            .unwrap();
         let fs = crate::Filesystem {
-            device: Arc::new(Image(image)),
+            device: device as Arc<dyn BlockRead>,
             sb,
             replayed: false,
             writable: None,
