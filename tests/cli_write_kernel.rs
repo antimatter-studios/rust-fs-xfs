@@ -278,7 +278,7 @@ fn the_kernel_reads_what_write_atomic_replaced_and_replays_its_rename() {
     assert_eq!(dirty.trim(), "true", "the rename left nothing in the log");
     let out = with_kernel(
         image,
-        "sha256sum swap; ls -A | grep -c '^.stage$' | sed 's/^/STAGES /'",
+        "sha256sum swap; ls -A | grep -c '^.stage$' | sed 's/^/STAGES /' || true",
     );
     assert!(
         out.contains("MOUNT_OK"),
