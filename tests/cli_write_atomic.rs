@@ -3,15 +3,13 @@
 //! makes, are the unit tests beside `replace_atomically`; what the kernel
 //! replays and `xfs_repair -n` grades is `tests/cli_write_kernel.rs`.
 
-mod cli_support;
-#[path = "common/image.rs"]
-#[allow(dead_code)]
-mod image;
+use crate::cli_support;
+use crate::common;
 
 use cli_support::{fs_write, json_field, ok, pattern, scratch_dir, stderr, stdout, tool};
+use common::image::Snapshot;
 use fs_core::FileDevice;
 use fs_xfs::Filesystem;
-use image::Snapshot;
 use std::io::Write;
 use std::path::Path;
 use std::process::{Output, Stdio};

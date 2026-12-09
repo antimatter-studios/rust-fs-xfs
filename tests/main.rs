@@ -47,6 +47,7 @@ mod suite {
     mod cli_stat_kernel;
     mod cli_superblock_repair_oracle;
     mod cli_truncate_kernel;
+    mod cli_write_atomic;
     mod cli_write_create;
     mod cli_write_kernel;
     mod cli_xattr_kernel;
