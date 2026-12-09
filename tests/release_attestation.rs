@@ -517,7 +517,7 @@ fn the_core_call_reader_discriminates() {
     let good = format!(
         "permissions:\n  contents: read\n\
          env:\n  FS_CORE_REF: v0.2.23\n\
-         jobs:\n  gate:\n    uses: ./.github/workflows/ci.yml\n\
+         jobs:\n  ci:\n    uses: ./.github/workflows/ci.yml\n\
          \x20 publish:\n    steps:\n      - run: cargo publish\n\
          \x20 cli:\n    needs: [ci, publish]\n\
          \x20   permissions:\n      contents: write\n      id-token: write\n      attestations: write\n\
