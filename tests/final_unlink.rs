@@ -2,7 +2,7 @@
 //! held, on 1 KiB and 4 KiB blocks (#384). Absorbed from the earlier #384
 //! branch; the kernel's verdict on the same is `hardlinks_oracle.rs`.
 use fs_core::test_support::FileVolume;
-use fs_core::FileDevice;
+use fs_core::{BlockDevice, FileDevice};
 use fs_xfs::Filesystem;
 use std::sync::Arc;
 
