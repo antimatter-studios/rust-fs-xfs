@@ -287,9 +287,12 @@ jobs:
           toolchain: 1.95.0
       - name: Every dependency is the newest published release
         run: bash scripts/check-dependencies.sh
-      - name: Report what the job held
-        if: ${{ !cancelled() }}
-        run: bash scripts/report-peak-memory.sh
+      - name: Memory the job held
+        if: always()
+        run: |
+          set -o pipefail
+          mkdir -p tmp/logs
+          scripts/job-memory.sh report 2>&1 | tee tmp/logs/job-memory.txt
 
   unit-gate:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
