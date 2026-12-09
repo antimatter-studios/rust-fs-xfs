@@ -357,6 +357,14 @@ A tier prints a verdict and writes everything it saw to `tmp/logs/<tier>.log`; a
 ./scripts/test.sh --test oracle_vm_fixtures -- --nocapture
 ```
 
+**The release pass runs the rest, not the whole suite.** `chore test` runs each tier
+in order, and its last test pass selects `scripts/test-targets.sh rest` with
+`TEST_REST_AFTER_TIERS=1`: the suites the unit, oracle and kernel tiers have just
+run are left out, so the pass is the fixture readers and nothing else, and every
+suite still runs once. `scripts/test-targets.sh rest` without the variable is the
+whole of what the oracle and kernel tiers did not run, which is what a caller with
+no earlier tiers in its own run wants.
+
 **Nothing skips.** A missing tool, fixture or VM fails the test that needed it and
 names the task that provides it, and `scripts/ci-test.sh` fails any run whose output
 matches a skip or that executed fewer tests than its floor.

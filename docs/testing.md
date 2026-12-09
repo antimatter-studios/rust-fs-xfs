@@ -44,6 +44,13 @@ them all (`test:oracle`, `test:kernel`, `test:kernel-new`, `test:stress`, `test:
 `test:scripts`, `test:cli`, `lint`). A tier runs quietly and writes everything it saw
 to `tmp/logs/<tier>.log`.
 
+`chore test` runs each tier once. Its last test pass is `test:native`'s release pass,
+which selects `scripts/test-targets.sh rest` with `TEST_REST_AFTER_TIERS=1`: the unit,
+oracle and kernel tiers have run before it in the same invocation, so it runs the
+fixture readers and nothing else. Without the variable, `rest` is everything the oracle
+and kernel tiers did not run — the unit suites in release and the fixture readers —
+which is what a caller with no earlier tiers in its own run wants.
+
 There is no `--ignored` tier and no host-side oracle. Every test that runs a tool runs
 it in the guest, and a test that cannot reach one **fails** rather than reporting `ok`
 — see [Nothing skips](#nothing-skips) below.
