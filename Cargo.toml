@@ -60,7 +60,7 @@ crc32c = "0.6"
 # checkout, CI and the published crate all build against the same code.
 # To build against a local checkout instead, patch it in outside this
 # manifest: README `## Building` says how.
-rust-fs-core = { version = "0.5", features = ["layers"] }
+rust-fs-core = { version = "0", features = ["layers"] }
 # The candidate detail of the shared salvage verbs (`layers`) serializes, as
 # rust-fs-core's evidence types do. MIT OR Apache-2.0, and already in the
 # tree through rust-fs-core's `layers` feature.
