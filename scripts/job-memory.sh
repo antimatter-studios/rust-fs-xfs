@@ -94,7 +94,13 @@ report)
     limit_mib="${2:-}"
     dir="$(cgroup_dir)"
     if [ -s "$state.pid" ]; then
-        kill "$(cat "$state.pid")" 2>/dev/null || true
+        # The sampler is setsid's, so its pid is its process group's, and it
+        # waits on its own `sleep`: a SIGTERM to the shell alone is handled
+        # only once the sleep returns. Term the group first, then the process
+        # on its own, for a runner where setsid made no new group (CI run
+        # 48305508111 measured this).
+        kill -TERM -- "-$(cat "$state.pid")" 2>/dev/null ||
+            kill "$(cat "$state.pid")" 2>/dev/null || true
     fi
     if [ ! -r "$dir/memory.stat" ]; then
         echo "memory: no cgroup v2 memory figures at $dir; the job's memory is unknown"
