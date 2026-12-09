@@ -458,7 +458,7 @@ fn core_call_gaps(yaml: &str, toolchain: &str, core_version: &str) -> Vec<String
                 .unwrap_or_default(),
             None => Vec::new(),
         };
-        for need in ["gate", "publish"] {
+        for need in ["ci", "publish"] {
             if !needs.contains(&need) {
                 gaps.push(format!("job {name} does not wait for {need}"));
             }
@@ -519,7 +519,7 @@ fn the_core_call_reader_discriminates() {
          env:\n  FS_CORE_REF: v0.2.23\n\
          jobs:\n  gate:\n    uses: ./.github/workflows/ci.yml\n\
          \x20 publish:\n    steps:\n      - run: cargo publish\n\
-         \x20 cli:\n    needs: [gate, publish]\n\
+         \x20 cli:\n    needs: [ci, publish]\n\
          \x20   permissions:\n      contents: write\n      id-token: write\n      attestations: write\n\
          \x20   uses: {CORE_RELEASE_CLI}{sha} # v0.2.23\n\
          \x20   with:\n      core-ref: v0.2.23\n      toolchain: 1.95.0\n"
@@ -555,7 +555,7 @@ fn the_core_call_reader_discriminates() {
         "passes toolchain",
     );
     expect(
-        good.replace("needs: [gate, publish]", "needs: [gate]"),
+        good.replace("needs: [ci, publish]", "needs: [ci]"),
         "does not wait for publish",
     );
     for grant in GRANTS {
