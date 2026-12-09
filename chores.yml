@@ -439,8 +439,12 @@ tasks:
     # 828 lines each in runs 45305344898 (52,060 bytes), 45317548887 (52,057),
     # 45330204694 (52,060), and 45339743875 (52,060). Add 1,024 bytes to the
     # previous 52,000-byte ceiling; keep the line budget and floor unchanged.
+    # MEASURED on 2026-12-07, run 47840890565: the rest-only pass runs the
+    # images this tier skipped, so it printed 57,248 bytes on aarch64 Linux
+    # and 57,254 on Darwin against the 53,024 ceiling (x86_64 stayed under
+    # it). Add 1,024 bytes to the largest of the three: 58,278.
     cmds:
-      - 'CI_TEST_FLOOR=90 ../rust-fs-core/scripts/tier.sh test:images images 900 53024 -- scripts/ci-test.sh $(scripts/test-targets.sh images)'
+      - 'CI_TEST_FLOOR=90 ../rust-fs-core/scripts/tier.sh test:images images 900 58278 -- scripts/ci-test.sh $(scripts/test-targets.sh images)'
 
   test:stress:
     desc: 'The fsstress/fsx corpus read back — the one fixture set `chore fixtures` does not build by default'
