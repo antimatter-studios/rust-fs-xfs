@@ -724,10 +724,15 @@ tasks:
     # bytes, to that run's 86 / 4,932: 88 / 4,972, the cap itself. Raised by
     # the same margin as before to 90 lines / 5,120 bytes, until a CI run
     # measures it.
+    # MEASURED on 2026-12-09 (run 48228861929, macOS Bash 3.2): the tier
+    # printed 93 lines / 5,226 bytes against 90 / 5,120, because this change
+    # adds the kept-fixtures, fixtures-key and fixture-budget guards. Add a
+    # quarter again, which is what the earlier rows used: 120 lines / 6,500
+    # bytes (5,226 rounded up to the next hundred, plus a quarter).
     cmds:
       - |
         set -eu
-        bash ../rust-fs-core/scripts/tier.sh test:scripts scripts 90 5120 -- bash -c '
+        bash ../rust-fs-core/scripts/tier.sh test:scripts scripts 120 6500 -- bash -c '
           set -eu
           for t in tests/scripts/*.sh; do
             echo "== $t"

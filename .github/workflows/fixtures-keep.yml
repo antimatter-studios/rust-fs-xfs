@@ -1,0 +1,52 @@
+name: keep fixtures
+
+# The landed half of the kept fixtures (#711). When a change to what the
+# fixtures are made from lands, the build the merge queue tested it with
+# becomes the kept build for that tree's key, so the runs after it restore
+# rather than build in the VM. scripts/kept-fixtures.sh says what is kept and
+# from where. A landing whose key is already kept does nothing.
+#
+# NEVER A REQUIRED CHECK: it reports on a push to main, not on a pull request.
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  CI_APT_WRAPPER: sudo
+
+jobs:
+  keep-gate:
+    runs-on: antimatter-vps-gate
+    timeout-minutes: 1
+    outputs:
+      runner: ${{ steps.pick.outputs.runner }}
+    steps:
+      - id: pick
+        run: runner-gate pick linux-x64
+
+  keep:
+    name: keep the landed tree's fixtures
+    needs: keep-gate
+    runs-on: ${{ needs.keep-gate.outputs.runner }}
+    timeout-minutes: 30
+    # contents: write, to create the release; actions: read, for the queue
+    # run's artifact.
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: gh for the gated runner
+        # A gated self-hosted runner has no GitHub CLI, and this job calls gh
+        # (directly, or through scripts/kept-fixtures.sh).
+        if: runner.environment == 'self-hosted'
+        run: command -v gh >/dev/null || bash scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" gh
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - name: Keep the fixtures the merge queue tested this commit with
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/kept-fixtures.sh promote "$GITHUB_SHA"

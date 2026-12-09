@@ -133,8 +133,13 @@ if command -v setsid >/dev/null 2>&1; then
     pid="$(cat "$sandbox/state.pid")"
     jm report >/dev/null
     # A killed process answers kill -0 until its parent reaps it, and under
-    # load that is not instant: give it three seconds before saying it lives.
-    for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+    # load that is not instant: give it ten seconds before saying it lives.
+    # Three was not enough: on CI (run 48223012780) the sampler was still
+    # there 3 s after the report, on a runner that was also running the
+    # clippy jobs, so the check failed for the runner's load and not for
+    # the report. Waiting longer weakens nothing: a sampler the report did
+    # not stop is still there after ten seconds.
+    for _ in $(seq 50); do
         kill -0 "$pid" 2>/dev/null || break
         sleep 0.2
     done
