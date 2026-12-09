@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread::JoinHandle;
 
-use crate::common::held_writer::{kill_points, Call, HeldWriter};
+use crate::common::held_writer::{data_run, kill_points, Call, HeldWriter};
 
 const BLOCK: usize = 1 << 20;
 const BLOCKS: usize = 4;
@@ -146,25 +146,89 @@ fn a_writer_that_starts_another_process_is_an_error() {
 }
 
 #[test]
-fn kill_points_cover_the_largest_write_and_the_calls_around_it() {
+fn data_run_is_the_whole_data_or_nothing() {
+    // The CLI writes as it reads, so the data is a run of pipe-sized writes.
+    let mut calls: Vec<Call> = (0..4).map(|_| Call { at: 9, len: 512 }).collect();
+    calls.extend((0..8).map(|n| Call {
+        at: 2 + (n << 20),
+        len: 1 << 20,
+    }));
+    calls.extend((0..4).map(|_| Call { at: 0, len: 0 }));
+    assert_eq!(data_run(&calls, 8 << 20), Some(4..12));
+    assert_eq!(
+        data_run(&calls, (8 << 20) + 1),
+        None,
+        "one byte too many found a run"
+    );
+    assert_eq!(
+        data_run(&calls, 64 << 20),
+        None,
+        "a run longer than the data is not the data"
+    );
+
+    // A gap in the middle is not a run, however the lengths add up.
+    let gapped = [
+        Call {
+            at: 0,
+            len: 1 << 20,
+        },
+        Call {
+            at: 2 << 20,
+            len: 1 << 20,
+        },
+        Call { at: 0, len: 0 },
+    ];
+    assert_eq!(data_run(&gapped, 2 << 20), None, "a gap was read as a run");
+
+    // An overlap is not a run either.
+    let overlapping = [
+        Call {
+            at: 0,
+            len: 1 << 20,
+        },
+        Call {
+            at: 512 << 10,
+            len: 1 << 20,
+        },
+        Call { at: 0, len: 0 },
+    ];
+    assert_eq!(
+        data_run(&overlapping, 2 << 20),
+        None,
+        "an overlap was read as a run"
+    );
+}
+
+#[test]
+fn kill_points_cover_the_data_write_and_the_calls_around_it() {
+    // Eight writes of 8 MiB between other calls: what 64 MiB of input looks like
+    // once the CLI writes as it reads, rather than in one call.
     let calls: Vec<Call> = (0..48)
         .map(|n| Call {
-            at: 0,
-            len: if n == 2 { 64 << 20 } else { 512 },
+            at: if (2..10).contains(&n) { 0 } else { 1 << 30 },
+            len: if (2..10).contains(&n) { 8 << 20 } else { 512 },
         })
         .collect();
+    let data = 2..10;
+    let bytes: u64 = 64 << 20;
     for seed in 0..100 {
-        let points = kill_points(&calls, 6, seed);
+        let points = kill_points(&calls, data.clone(), 6, seed);
         assert_eq!(points.len(), 6);
+        // Three kills inside the data write, each in its third of the bytes.
         for (third, (call, mark)) in points[..3].iter().enumerate() {
-            assert_eq!(*call, 2);
-            assert!(*mark > 0);
-            assert_eq!(mark * 3 / (64 << 20), third as u64);
+            assert!((2..10).contains(call), "{points:?}");
+            assert!(*mark >= 1 && *mark <= calls[*call].len, "{points:?}");
+            let before: u64 = calls[2..*call].iter().map(|call| call.len).sum();
+            let at = before + mark;
+            assert!(
+                (third as u64) * bytes / 3 <= at && at <= (third as u64 + 1) * bytes / 3,
+                "kill {third} at byte {at} is outside its third: {points:?}"
+            );
         }
-        let others: Vec<usize> = points[3..].iter().map(|p| p.0).collect();
+        let others: Vec<usize> = points[3..].iter().map(|point| point.0).collect();
         assert!(others[0] < 2, "before the write: {others:?}");
         assert!(
-            2 < others[1] && others[1] < others[2] && others[2] < 48,
+            10 <= others[1] && others[1] < others[2] && others[2] < 48,
             "after the write: {others:?}"
         );
     }

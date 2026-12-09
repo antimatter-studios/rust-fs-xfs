@@ -697,15 +697,15 @@ fn kill_held_writes(base: &Path, tag: &str, args: &[&str], data: &[u8], attempts
             "{tag} whole run: {said}"
         );
     }
-    // The bytes go out in one write, and the writer was followed through all of it.
-    let data_write = calls.iter().max_by_key(|call| call.len).copied();
-    assert_eq!(
-        data_write.map(|call| call.len),
-        Some(data.len() as u64),
-        "{tag}: the calls seen hold no write of all the data: {calls:?}"
-    );
+    // The bytes go out as successive writes that tile the whole of it, and the writer
+    // was followed through all of them. NOT ONE CALL: the CLI writes as it reads its
+    // input, so the pipe's 64 KiB at a time. A kill inside one of those still tears
+    // the data at a byte the filesystem has not written yet.
+    let run = held_writer::data_run(&calls, data.len() as u64).unwrap_or_else(|| {
+        panic!("{tag}: the calls seen hold no write of all the data: {calls:?}")
+    });
     let seed = u64::from(std::process::id()) ^ 0x581;
-    let points = held_writer::kill_points(&calls, attempts, seed);
+    let points = held_writer::kill_points(&calls, run, attempts, seed);
     let mut killed = 0;
     let (mut cut, mut torn) = (0, 0);
     for (attempt, (number, part)) in points.into_iter().enumerate() {

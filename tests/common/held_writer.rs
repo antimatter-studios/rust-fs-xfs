@@ -7,7 +7,9 @@
 //! cut short at its start, so that the kill at its end leaves it part done on every
 //! filesystem: some finish a write whatever signal comes.
 
+use std::cmp::Ordering;
 use std::ffi::c_void;
+use std::ops::Range;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ExitStatus};
@@ -372,19 +374,46 @@ impl Drop for HeldWriter {
     }
 }
 
-/// Where each kill of a loop lands, as a call and how much of it is written: inside the largest write, spread over it, for the
-/// first half of `attempts`; then at the start of one call before that write and of
-/// others spread over those after it. `seed` varies each inside its share.
-pub fn kill_points(calls: &[Call], attempts: usize, mut seed: u64) -> Vec<(usize, u64)> {
-    let data = (0..calls.len())
-        .max_by_key(|&n| calls[n].len)
-        .expect("the writer made no call on the image");
+/// The calls that carry `len` bytes between them: consecutive writes whose offsets
+/// tile from one to the next, with no gap and no overlap.
+///
+/// NOT ONE CALL. The CLI writes as it reads its input, so a 64 MiB write reaches the
+/// image as the pipe's worth of 64 KiB writes (#668); a run of them is what the old
+/// single call used to be, and a kill inside one of them still tears the data.
+pub fn data_run(calls: &[Call], len: u64) -> Option<Range<usize>> {
+    for start in 0..calls.len() {
+        let mut end = calls[start].at;
+        for (n, call) in calls.iter().enumerate().skip(start) {
+            if call.at != end {
+                break;
+            }
+            end += call.len;
+            match (end - calls[start].at).cmp(&len) {
+                Ordering::Equal => return Some(start..n + 1),
+                Ordering::Greater => break,
+                Ordering::Less => {}
+            }
+        }
+    }
+    None
+}
+
+/// Where each kill of a loop lands, as a call and how much of it is written: inside the
+/// data write `data` names, spread over the bytes of it, for the first half of
+/// `attempts`; then at the start of one call before that write and of others spread
+/// over those after it. `seed` varies each inside its share.
+pub fn kill_points(
+    calls: &[Call],
+    data: Range<usize>,
+    attempts: usize,
+    mut seed: u64,
+) -> Vec<(usize, u64)> {
     let inside = attempts.div_ceil(2);
     let after = attempts - inside - 1;
-    let calls_after = calls.len() - data - 1;
+    let calls_after = calls.len() - data.end;
     assert!(
-        data > 0 && calls_after >= after,
-        "call {data} of {} is the data write, which leaves too few around it",
+        data.start > 0 && data.end <= calls.len() && calls_after >= after,
+        "the data write at {data:?} of {} leaves too few calls around it",
         calls.len()
     );
     let mut draw = |share: usize, shares: usize, whole: u64| {
@@ -393,13 +422,25 @@ pub fn kill_points(calls: &[Call], attempts: usize, mut seed: u64) -> Vec<(usize
         let to = whole * (share as u64 + 1) / shares as u64;
         from + (seed >> 16) % (to - from)
     };
-    let mut points: Vec<_> = (0..inside)
-        .map(|n| (data, draw(n, inside, calls[data].len).max(1)))
-        .collect();
-    points.push((draw(0, 1, data as u64) as usize, 0));
+    let bytes: u64 = calls[data.clone()].iter().map(|call| call.len).sum();
+    let mut points = Vec::new();
+    for n in 0..inside {
+        let mut want = draw(n, inside, bytes).max(1);
+        let mut chunk = data.start;
+        while chunk < data.end && want > calls[chunk].len {
+            want -= calls[chunk].len;
+            chunk += 1;
+        }
+        assert!(
+            chunk < data.end && want >= 1,
+            "kill {n} at byte {want} past the end of the data write {data:?}"
+        );
+        points.push((chunk, want));
+    }
+    points.push((draw(0, 1, data.start as u64) as usize, 0));
     points.extend((0..after).map(|n| {
         let drawn = draw(n, after, calls_after as u64) as usize;
-        (data + 1 + drawn, 0)
+        (data.end + drawn, 0)
     }));
     points
 }
