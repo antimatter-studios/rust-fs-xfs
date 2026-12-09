@@ -358,18 +358,25 @@ fn pinned_toolchain() -> String {
         .expect("rust-toolchain.toml pins a channel")
 }
 
-/// The rust-fs-core version `Cargo.toml` depends on.
+/// The rust-fs-core version `Cargo.lock` resolves.
+///
+/// `Cargo.toml` names a range (`"0"`), which is a set of releases and not a tag.
+/// The tag `FS_CORE_REF` must be the one the lock resolves, so this reads the lock
+/// rather than the manifest — the same resolution the dependency check uses.
 fn manifest_core_version() -> String {
-    repo_file("Cargo.toml")
-        .lines()
-        .find_map(|l| {
-            let v = l.strip_prefix("rust-fs-core = ")?;
-            // `"=0.4.3"` from crates.io, or `{ ..., version = "0.4.3" }`.
-            let v = v.split("version = ").nth(1).unwrap_or(v);
-            let v = v.trim_start().strip_prefix('"')?.split('"').next()?;
-            Some(v.trim_start_matches(['=', '^', '~']).to_owned())
-        })
-        .expect("Cargo.toml depends on rust-fs-core with a version")
+    let lock = repo_file("Cargo.lock");
+    let mut lines = lock.lines();
+    while let Some(line) = lines.next() {
+        if line.trim() != "name = \"rust-fs-core\"" {
+            continue;
+        }
+        for line in lines.by_ref() {
+            if let Some(v) = line.trim().strip_prefix("version = ") {
+                return v.trim().trim_matches('"').to_owned();
+            }
+        }
+    }
+    panic!("Cargo.lock resolves rust-fs-core with a version");
 }
 
 /// Everything wrong with how `yaml` hands the tools' tarballs to
