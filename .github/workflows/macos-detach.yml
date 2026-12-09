@@ -1,12 +1,16 @@
 name: macOS detach endurance
 on:
+  # A draft pull request runs nothing until it is ready for review; the
+  # types keep a push, a reopen and a ready switch as the runs that matter.
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main]
   merge_group:
 
 jobs:
   detach:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: macos-26
     timeout-minutes: 60
     steps:

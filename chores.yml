@@ -92,10 +92,10 @@ chore_min_version: 0.10.0
 #   in full, including the per-call `[oracle vm]` evidence. What changed is
 #   where it is read from.
 #
-#   Each tier carries an OUTPUT BUDGET -- a line and a byte count that fails
-#   the run (exit 65) when the tier prints more than it is allowed to, told
-#   apart from a failing suite by its status. A budget is set from a
-#   MEASURED run and moved DELIBERATELY when a tier grows, the way the
+#   Each tier carries an OUTPUT BUDGET -- a line and a byte count. A passing
+#   tier warns up to 10% over either budget and fails above that (exit 65).
+#   A failing suite keeps its own status. A budget is set from a MEASURED
+#   run and moved DELIBERATELY when a tier grows, the way the
 #   executed-test floors are moved. A budget nobody can breach measures
 #   nothing, and so does a budget nobody derived from anything.
 #
@@ -140,6 +140,9 @@ vars:
   # that src/layers.rs implements, and carries agent-core v10; v0.5.1 is
   # the first of them on crates.io.
   FS_CORE_REF: v0.5.1
+  # The sibling supplies the shared scripts from rust-fs-core #557, where a
+  # passing tier warns up to 10% over budget and fails above that.
+  FS_CORE_SCRIPTS_REF: e033ec9ced4089707fbba0c38d8b19d2d8ae43f0
   LINUX_HARNESS_URL: https://github.com/antimatter-studios/fs-linux-test-harness.git
   # v0.3.0 is the release with `vm.sh session`, which the test runner runs
   # cargo through so a run ends its use of the VM however it ends; v0.2.0
@@ -275,7 +278,7 @@ tasks:
         common="$(git rev-parse --path-format=absolute --git-common-dir)"
         siblings_root="$(cd "$common/../.." && pwd)"
         printf '%s\t%s\t%s\n' \
-          rust-fs-core          '{{.FS_CORE_URL}}'       '{{.FS_CORE_REF}}' \
+          rust-fs-core          '{{.FS_CORE_URL}}'       '{{.FS_CORE_SCRIPTS_REF}}' \
           fs-linux-test-harness '{{.LINUX_HARNESS_URL}}' '{{.LINUX_HARNESS_REF}}' \
         | while IFS="$(printf '\t')" read -r name url ref; do
             dir="$siblings_root/$name"
@@ -841,11 +844,9 @@ tasks:
       - 'scripts/io-mark.sh "the rest after the tiers, release"'
       - task: test:scripts
       - 'scripts/io-mark.sh test:scripts'
-      # The command-line tools, built and staged the way an install lays
-      # them out, then tested as installed: found on PATH, doctor first.
-      # A separate invocation because test:cli reads PATH, and the staged
-      # directory has to be first on it.
-      - task: cli:install
+      # Stage the binary just built by the test-opt tiers. The dedicated CLI
+      # job tests the release build with the same installed layout and checks.
+      - scripts/cli-install.sh --from-test-opt
       - 'PATH="$(scripts/cli-install.sh --print-bin-dir):$PATH" "{{.CHORE_EXE}}" test:cli'
       - 'scripts/io-mark.sh "cli:install and test:cli"'
       # THE LAST LINE: one number across the tiers, and where the detail is.

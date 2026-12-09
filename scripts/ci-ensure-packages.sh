@@ -31,7 +31,7 @@ done
 if (( ${#missing[@]} )); then
     # One unreachable mirror is not a failed job. The install decides: it fails
     # when a needed package cannot be had from the sources that answered.
-    "${prefix[@]}" apt-get -o Acquire::Retries=3 update ||
+    "${prefix[@]+"${prefix[@]}"}" apt-get -o Acquire::Retries=3 update ||
         echo "::warning::apt-get update failed; installing from the sources that answered" >&2
-    "${prefix[@]}" env DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 install -y --no-install-recommends "${missing[@]}"
+    "${prefix[@]+"${prefix[@]}"}" env DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 install -y --no-install-recommends "${missing[@]}"
 fi

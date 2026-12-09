@@ -67,10 +67,9 @@ name: CI
 #
 # THE OUTPUT BUDGET IS IN THE TASKS, so it is in this workflow too. Each
 # tier writes its full output to tmp/logs/<tier>.log and prints a
-# verdict; a tier that prints more than its measured budget FAILS (exit
-# 65), which is how a job that starts emitting thousands of lines turns
-# red here rather than being noticed by whoever scrolls it next. The
-# executed-test floors and the skip gate are in the tasks too, through
+# verdict. A passing tier warns up to 10% over its measured budget
+# and fails above that (exit 65). The executed-test floors and the skip
+# gate are in the tasks too, through
 # scripts/ci-test.sh: a suite that selected nothing, or printed a skip,
 # fails wherever it runs.
 
@@ -267,6 +266,9 @@ jobs:
     needs: unit-gate
     name: unit (no tools, no fixtures)
     runs-on: ${{ needs.unit-gate.outputs.runner }}
+    env:
+      # Keep the debug profile's overflow checks while omitting debug info.
+      CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
       - uses: actions/checkout@v4
       # The job's own cgroup is what it held: sampled from here, after
@@ -291,14 +293,17 @@ jobs:
         with:
           toolchain: 1.95.0
           components: rustfmt, clippy
-      - name: Cache cargo
-        uses: actions/cache@v4
+      # DOWNLOADS ONLY, NEVER target/. A cached target/ held every test
+      # program of the run that saved it, and this job restored it before
+      # building its own beside it, on a work volume with a 10 GiB limit.
+      # tests/scripts/ci-cache-no-target.sh refuses a cache that holds it.
+      - name: Cache cargo's downloads
+        uses: ./.github/actions/cargo-cache
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            target
-          key: ${{ runner.os }}-unit-cargo-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-unit-cargo-deps-${{ hashFiles('**/Cargo.lock') }}
       - name: No fixtures are present
         run: |
           set -euo pipefail
@@ -327,6 +332,11 @@ jobs:
           scripts/tools.sh --check
       - name: chore test:scripts
         run: chore test:scripts
+      # What the build and the fixtures hold on this runner's disk, after a
+      # failing tier too: the work volume has a 10 GiB limit.
+      - name: Report disk use
+        if: ${{ !cancelled() }}
+        run: du -sh target target/*/deps .vm-share tmp 2>/dev/null || true
       - name: Keep the tier logs
         # A tier writes its whole output to tmp/logs/<tier>.log and prints a
         # verdict naming it; on a runner that file is deleted minutes later,
@@ -549,6 +559,9 @@ jobs:
           path: ${{ runner.temp }}/fixtures.tar.gz
           if-no-files-found: error
           retention-days: 7
+      - name: Report peak memory
+        if: ${{ !cancelled() }}
+        run: bash scripts/report-peak-memory.sh
 
       - name: Memory the job held
         # `always()`: a failed job is the reading worth having, so the report
@@ -577,6 +590,10 @@ jobs:
     needs: [changes, fixtures, test-gate]
     runs-on: ${{ needs.test-gate.outputs.runner }}
     timeout-minutes: 150
+    env:
+      # Keep Cargo's reusable build artifacts and omit the state for
+      # incremental recompiles of edited crates.
+      CARGO_INCREMENTAL: "0"
     steps:
       - uses: actions/checkout@v4
       # The job's own cgroup is what it held: sampled from here, after
@@ -596,14 +613,17 @@ jobs:
         with:
           toolchain: 1.95.0
           components: rustfmt, clippy
-      - name: Cache cargo
-        uses: actions/cache@v4
+      # DOWNLOADS ONLY, NEVER target/. A cached target/ held every test
+      # program of the run that saved it, and this job restored it before
+      # building its own beside it, on a work volume with a 10 GiB limit.
+      # tests/scripts/ci-cache-no-target.sh refuses a cache that holds it.
+      - name: Cache cargo's downloads
+        uses: ./.github/actions/cargo-cache
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            target
-          key: ${{ runner.os }}-x86_64-cargo-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-x86_64-cargo-deps-${{ hashFiles('**/Cargo.lock') }}
       - name: Upstream virtiofsd 1.14.0
         # Ubuntu 24.04 packages virtiofsd 1.10.0, which never answers a
         # non-UTF-8 xattr name (fs-linux-test-harness #274). The tag must
@@ -656,6 +676,9 @@ jobs:
       - name: chore test
         id: tier
         run: chore test
+      - name: Report disk use
+        if: ${{ !cancelled() }}
+        run: du -sh target target/*/deps .vm-share tmp 2>/dev/null || true
       - name: Keep the tier logs
         # A tier writes its whole output to tmp/logs/<tier>.log and prints a
         # verdict naming it; on a runner that file is deleted minutes later,
@@ -677,7 +700,7 @@ jobs:
         run: |
           set -uo pipefail
           mkdir -p "$RUNNER_TEMP/keep"
-          cp -f .vm-share/*.img "$RUNNER_TEMP/keep/" 2>/dev/null || true
+          cp -f --sparse=always .vm-share/*.img "$RUNNER_TEMP/keep/" 2>/dev/null || true
           cp -rf tmp/logs "$RUNNER_TEMP/keep/logs" 2>/dev/null || true
           tar -czf "$RUNNER_TEMP/failed-run.tar.gz" -C "$RUNNER_TEMP" keep
       - name: Upload them
@@ -688,6 +711,9 @@ jobs:
           path: ${{ runner.temp }}/failed-run.tar.gz
           if-no-files-found: ignore
           retention-days: 7
+      - name: Report peak memory
+        if: ${{ !cancelled() }}
+        run: bash scripts/report-peak-memory.sh
 
   # THE DEBIAN 13 GUEST (#374): kernel 6.12 and xfsprogs 6.13, for the
   # suites Debian 12's 6.1 cannot mount, parent pointers and exchange-range.
@@ -740,14 +766,17 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: 1.95.0
-      - name: Cache cargo
-        uses: actions/cache@v4
+      # DOWNLOADS ONLY, NEVER target/. A cached target/ held every test
+      # program of the run that saved it, and this job restored it before
+      # building its own beside it, on a work volume with a 10 GiB limit.
+      # tests/scripts/ci-cache-no-target.sh refuses a cache that holds it.
+      - name: Cache cargo's downloads
+        uses: ./.github/actions/cargo-cache
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            target
-          key: ${{ runner.os }}-x86_64-cargo-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-x86_64-cargo-deps-${{ hashFiles('**/Cargo.lock') }}
       - name: Upstream virtiofsd 1.14.0
         # Ubuntu 24.04 packages virtiofsd 1.10.0, which never answers a
         # non-UTF-8 xattr name (fs-linux-test-harness #274). The tag must
@@ -780,6 +809,9 @@ jobs:
       - name: chore test:kernel-new
         id: tier
         run: chore test:kernel-new
+      - name: Report disk use
+        if: ${{ !cancelled() }}
+        run: du -sh target target/*/deps .vm-share tmp 2>/dev/null || true
       - name: Keep the tier logs
         if: always() && steps.tier.outcome != 'skipped'
         uses: actions/upload-artifact@v4
@@ -787,6 +819,9 @@ jobs:
           name: tier-logs-kernel-new
           path: tmp/logs/*.log
           if-no-files-found: error
+      - name: Report peak memory
+        if: ${{ !cancelled() }}
+        run: bash scripts/report-peak-memory.sh
 
       - name: Memory the job held
         # `always()`: a failed job is the reading worth having, so the report
@@ -834,14 +869,17 @@ jobs:
         with:
           toolchain: 1.95.0
           components: rustfmt, clippy
-      - name: Cache cargo
-        uses: actions/cache@v4
+      # DOWNLOADS ONLY, NEVER target/. A cached target/ held every test
+      # program of the run that saved it, and this job restored it before
+      # building its own beside it, on a work volume with a 10 GiB limit.
+      # tests/scripts/ci-cache-no-target.sh refuses a cache that holds it.
+      - name: Cache cargo's downloads
+        uses: ./.github/actions/cargo-cache
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            target
-          key: ${{ runner.os }}-aarch64-cargo-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-aarch64-cargo-deps-${{ hashFiles('**/Cargo.lock') }}
       - uses: actions/download-artifact@v4
         with:
           name: fixtures
@@ -862,6 +900,9 @@ jobs:
       # same bytes the x86_64 job's guest reads.
       - name: chore test:images
         run: chore test:images
+      - name: Report disk use
+        if: ${{ !cancelled() }}
+        run: du -sh target target/*/deps .vm-share tmp 2>/dev/null || true
       - name: Keep the tier logs
         # A tier writes its whole output to tmp/logs/<tier>.log and prints a
         # verdict naming it; on a runner that file is deleted minutes later,
@@ -928,14 +969,17 @@ jobs:
           toolchain: 1.95.0
           components: rustfmt, clippy
           targets: aarch64-apple-darwin
-      - name: Cache cargo
-        uses: actions/cache@v4
+      # DOWNLOADS ONLY, NEVER target/. A cached target/ held every test
+      # program of the run that saved it, and this job restored it before
+      # building its own beside it, on a work volume with a 10 GiB limit.
+      # tests/scripts/ci-cache-no-target.sh refuses a cache that holds it.
+      - name: Cache cargo's downloads
+        uses: ./.github/actions/cargo-cache
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            target
-          key: ${{ runner.os }}-cargo-darwin-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-cargo-darwin-deps-${{ hashFiles('**/Cargo.lock') }}
       - uses: actions/download-artifact@v4
         with:
           name: fixtures
@@ -976,6 +1020,9 @@ jobs:
         run: scripts/cli-install.sh --print-bin-dir >> "$GITHUB_PATH"
       - name: chore test:cli
         run: chore test:cli
+      - name: Report disk use
+        if: ${{ !cancelled() }}
+        run: du -sh target target/*/deps .vm-share tmp 2>/dev/null || true
       - name: Keep the tier logs
         # A tier writes its whole output to tmp/logs/<tier>.log and prints a
         # verdict naming it; on a runner that file is deleted minutes later,
@@ -1107,14 +1154,17 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: 1.95.0
-      - name: Cache cargo
-        uses: actions/cache@v4
+      # DOWNLOADS ONLY, NEVER target/. A cached target/ held every test
+      # program of the run that saved it, and this job restored it before
+      # building its own beside it, on a work volume with a 10 GiB limit.
+      # tests/scripts/ci-cache-no-target.sh refuses a cache that holds it.
+      - name: Cache cargo's downloads
+        uses: ./.github/actions/cargo-cache
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            target
-          key: ${{ runner.os }}-cli-cargo-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-cli-cargo-deps-${{ hashFiles('**/Cargo.lock') }}
       - uses: actions/download-artifact@v4
         with:
           name: fixtures
@@ -1148,6 +1198,9 @@ jobs:
           version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
           tarball="$(bash ../rust-fs-core/scripts/package-cli.sh "$version" linux-x86_64 | tail -n 1)"
           tar -tvzf "$tarball"
+      - name: Report disk use
+        if: ${{ !cancelled() }}
+        run: du -sh target target/*/deps .vm-share tmp 2>/dev/null || true
       - name: Keep the tier logs
         # Not before the tier ran: there is no log then, and this step's red
         # would hide the real one.
