@@ -435,7 +435,7 @@ tasks:
     # --atomic, spool and inode-log tests, run 47440102927); half as much
     # again, so 1890 lines / 113,000 bytes.
     cmds:
-      - 'EXPECT_OVERFLOW_CHECKS=1 ../rust-fs-core/scripts/tier.sh test:unit unit 1890 113000 -- scripts/with-test-temp.sh cargo test --locked --features cli $(scripts/test-targets.sh unit) -- --nocapture'
+      - 'EXPECT_OVERFLOW_CHECKS=1 ../rust-fs-core/scripts/tier.sh test:unit unit 1890 113000 -- scripts/with-test-temp.sh cargo test --locked --features cli $(scripts/test-targets.sh unit) --nocapture'
       # Unknown inode flag preservation adds one case (#517).
       # The fsck help regression adds two more (#526).
       - 'scripts/ci-test.sh --gate 384 tmp/logs/unit.log "the debug unit tier"'
