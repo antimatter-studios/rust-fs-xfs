@@ -12,8 +12,8 @@
 //! Every case uses an entry point the header already declares; the
 //! volume is made by this crate's own `mkfs` in a temporary file.
 
-mod cli_support;
-mod common;
+use crate::cli_support;
+use crate::common;
 
 use cli_support::{scratch_dir, Scratch};
 use common::scratch::Seed;

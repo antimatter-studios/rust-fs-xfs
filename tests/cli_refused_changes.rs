@@ -1,7 +1,7 @@
 //! A command that is refused leaves the image byte for byte as it was, also
 //! when its first steps alone would have succeeded.
 
-mod cli_support;
+use crate::cli_support;
 #[allow(dead_code)]
 #[path = "common/image.rs"]
 mod image;

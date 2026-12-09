@@ -32,6 +32,7 @@ mod suite {
     mod cli_fsck_oracle;
     mod cli_get_oracle;
     mod cli_import_kernel;
+    mod cli_import_replace_links;
     mod cli_label_kernel;
     mod cli_listing;
     mod cli_ln_kernel;
@@ -40,6 +41,7 @@ mod suite {
     mod cli_mkfs_kernel;
     mod cli_mv_kernel;
     mod cli_pwrite_kernel;
+    mod cli_refused_changes;
     mod cli_repair_plan_oracle;
     mod cli_rm_kernel;
     mod cli_stat_kernel;
@@ -78,14 +80,16 @@ mod suite {
     mod final_unlink;
     mod fixture_builders_keep_their_path;
     mod free_space_record_oracle;
+    mod freed_tree_block_reuse;
+    mod freed_tree_block_reuse_oracle;
     mod fs_refusals;
     mod fsck_coverage_contract;
+    mod fuzz_decoders;
     mod group_record_oracle;
     mod hardlinks;
     mod hardlinks_oracle;
     mod header_declares_every_entry_point;
     mod header_sentinels_match_the_abi;
-    #[cfg(target_os = "linux")]
     mod held_writer;
     mod image_bytes;
     mod in_place_after_checkpoint;
@@ -96,6 +100,8 @@ mod suite {
     mod inode_chunk_record_oracle;
     mod inode_extsize_kernel;
     mod inode_flags;
+    mod inode_log_cluster;
+    mod inode_log_cluster_kernel;
     mod inode_repair;
     mod inode_repair_oracle;
     mod inode_tree_growth;
@@ -117,6 +123,7 @@ mod suite {
     mod lookup_by_hash_oracle;
     mod many_ops_per_mount;
     mod mkfs_layout;
+    mod new_chunk_unmount_oracle;
     mod node_directories;
     mod node_directories_oracle;
     mod oracle_mkfs;
@@ -129,11 +136,13 @@ mod suite {
     mod quota_records_oracle;
     mod random_operations_replay;
     mod read_path_cost;
+    mod realtime_bounds;
     mod realtime_check_oracle;
     mod realtime_oracle;
     mod refcount_check_oracle;
     mod refcount_oracle;
     mod refcount_record_oracle;
+    mod refused_changes;
     mod release_attestation;
     mod remove_directory;
     mod rename_oracle;

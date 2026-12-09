@@ -76,11 +76,32 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
 
 pub mod feature_expectations;
-#[cfg(target_os = "linux")]
+pub mod freed_tree_block;
 pub mod held_writer;
 pub mod image;
 pub mod kill_window;
 pub mod sparse;
+pub const XFS_RECOVERY_PROBE: &str = r#"
+    mark_recovery_probe() {
+        recovery_marker="rust-fs-xfs recovery probe $(cat /proc/sys/kernel/random/uuid)"
+        printf '<6>%s\n' "$recovery_marker" > /dev/kmsg
+    }
+
+    recovery_messages() {
+        dmesg --notime --color=never |
+            awk -v marker="$recovery_marker" -v device="XFS (${1##*/}): " '
+                $0 == marker { marked = 1; next }
+                marked && index($0, device) == 1 && tolower($0) ~ /recovery/ { print }
+                END {
+                    if (!marked) {
+                        print "XFS recovery probe marker missing from the kernel log" > "/dev/stderr"
+                        exit 1
+                    }
+                }
+            '
+    }
+"#;
+
 pub mod unsynced;
 pub mod volume;
 
@@ -343,30 +364,6 @@ pub fn guest_script(script: &str) -> GuestOutput {
     }
 }
 
-/// Guest functions for probing recovery on one loop device. Keep the loop
-/// attached from before the marker until after the read so its name cannot
-/// be reused by a concurrent oracle. A lost marker invalidates the probe.
-pub const XFS_RECOVERY_PROBE: &str = r#"
-    mark_recovery_probe() {
-        recovery_marker="rust-fs-xfs recovery probe $(cat /proc/sys/kernel/random/uuid)"
-        printf '<6>%s\n' "$recovery_marker" > /dev/kmsg
-    }
-
-    recovery_messages() {
-        dmesg --notime --color=never |
-            awk -v marker="$recovery_marker" -v device="XFS (${1##*/}): " '
-                $0 == marker { marked = 1; next }
-                marked && index($0, device) == 1 && tolower($0) ~ /recovery/ { print }
-                END {
-                    if (!marked) {
-                        print "XFS recovery probe marker missing from the kernel log" > "/dev/stderr"
-                        exit 1
-                    }
-                }
-            '
-    }
-"#;
-
 /// Run `script` against the kernel in the guest and return its stdout.
 ///
 /// The scripts in this repository are written for the shared directory
@@ -426,7 +423,7 @@ pub fn kernel_run(script: &str) -> String {
 /// A tool invocation, built and then run in the guest.
 ///
 /// ```ignore
-/// let out = oracle("xfs_repair").args(["-n", &image]).repair();
+/// let out = oracle("xfs_repair").args(["-n", &image]).output();
 /// assert_eq!(out.status, 0, "{}", out.stderr);
 /// ```
 ///
@@ -493,19 +490,10 @@ impl Oracle {
 
     /// Run it, and return what the tool did.
     #[track_caller]
-    pub fn output(self) -> GuestOutput {
-        self.run(|script| script)
-    }
-
-    /// Keep a bounded checker report and retain evidence of a skipped log.
-    #[track_caller]
     pub fn repair(self) -> GuestOutput {
         self.repair_search(&[], false)
     }
 
-    /// Retain the presence of each requested phrase even when it occurs
-    /// outside the diagnostic excerpt.
-    #[track_caller]
     pub fn repair_search(self, phrases: &[&str], ignore_case: bool) -> GuestOutput {
         self.run(|command| {
             let capture = repair::capture(&command, phrases, ignore_case);
@@ -513,7 +501,6 @@ impl Oracle {
         })
     }
 
-    #[track_caller]
     fn run(self, wrap: impl FnOnce(String) -> String) -> GuestOutput {
         for argument in &self.args {
             self.check_path(argument);
@@ -552,22 +539,61 @@ impl Oracle {
         out
     }
 
-    /// Everything a tool touches is inside this repository, because that
-    /// is the tree the guest has. Caught here, where the rule can be
-    /// explained, rather than in the guest as a missing file.
+    pub fn output(self) -> GuestOutput {
+        for argument in &self.args {
+            self.check_path(argument);
+        }
+        let mut line = String::new();
+        for (name, value) in &self.env {
+            line.push_str(&format!("{name}={} ", guest_quote(value)));
+        }
+        line.push_str(&guest_quote(&self.tool));
+        for argument in &self.args {
+            line.push(' ');
+            line.push_str(&guest_quote(argument));
+        }
+        let script = match &self.stdin {
+            Some(input) => format!("printf %s {} | {line}", guest_quote(input)),
+            None => line,
+        };
+        let out = guest_script(&script);
+        assert!(
+            out.status != 127,
+            "the oracle tool `{}` is not installed in the harness VM. It is \
+             provisioned by scripts/vm-setup.sh; `chore vm:provision` applies that \
+             script again. Tests never skip on a missing tool.\n{}",
+            self.tool,
+            out.stderr
+        );
+        // The evidence a green run carries: every tool call and its
+        // verdict, kept in the tier's log by --nocapture.
+        println!(
+            "[oracle vm] {} {} -> {}",
+            self.tool,
+            self.args.join(" "),
+            out.status
+        );
+        out
+    }
+
+    /// A native caller must pass paths the guest can see through the
+    /// repository mount. The in-guest suite also owns a local scratch disk.
     #[track_caller]
     fn check_path(&self, argument: &str) {
-        if !argument.starts_with('/') || !Path::new(argument).exists() {
+        let path = Path::new(argument);
+        if !path.is_absolute() || !path.exists() {
             return;
         }
         let repo = repo();
+        let in_replay_scratch = scratch::guest_replay_root()
+            .filter(|root| path.starts_with(root))
+            .and_then(|root| Some((root.canonicalize().ok()?, path.canonicalize().ok()?)))
+            .is_some_and(|(root, path)| path.starts_with(root));
         assert!(
-            Path::new(argument).starts_with(&repo),
-            "`{}` was given {argument}, which is outside {}. The oracle tools run in \
-             the harness VM, which sees this repository and nothing else of the host, \
-             so a path outside it does not exist there. Put scratch files under the \
-             directory scripts/with-test-temp.sh selects, which is inside the \
-             repository for exactly this reason.",
+            path.starts_with(&repo) || in_replay_scratch,
+            "`{}` was given {argument}, which is outside {}. Oracle files must be in the \
+             repository or, for a test running inside the harness guest, in its configured \
+             replay scratch directory.",
             self.tool,
             repo.display()
         );
@@ -589,7 +615,7 @@ fn text(argument: &OsStr) -> String {
 /// the report. It runs in the harness VM, like every oracle tool.
 #[track_caller]
 pub fn assert_xfs_repair_clean(image: &str, tag: &str) {
-    let out = oracle("xfs_repair").args(["-n", image]).repair();
+    let out = oracle("xfs_repair").args(["-n", image]).output();
     // GRADED BY repair::assert_agreed, not by the exit status alone: a
     // zero return code beside "valuable metadata changes in a log" is
     // the tool declining to look at an image whose log it did not
@@ -723,26 +749,7 @@ pub mod times {
 
 /// Asking `xfs_repair` about a volume, and reading the answer.
 pub mod repair {
-    /// What `xfs_repair` said it was doing when it was asked about an
-    /// image whose log had not been replayed.
-    ///
-    /// The tool's own words, and the reason a report carrying them is
-    /// not a verdict: *"The filesystem has valuable metadata changes in
-    /// a log which is being ignored because the -n option was used.
-    /// Expect spurious inconsistencies which may be resolved by first
-    /// mounting the filesystem to replay the log."*
-    pub const IGNORED_THE_LOG: &str = "valuable metadata changes in a log";
-
-    /// The shell an oracle ends with: retain the checker status and enough
-    /// output to diagnose it. Search the whole report for a skipped log.
-    pub fn script(img: &str) -> String {
-        let capture = capture(&format!("xfs_repair -n {img}"), &[], false);
-        format!(
-            "echo REPAIR_BEGIN\n{capture}\nprintf '\nREPAIR_RC=%s\nREPAIR_END\n' \"$repair_rc\""
-        )
-    }
-
-    pub(crate) fn capture(command: &str, phrases: &[&str], ignore_case: bool) -> String {
+    pub fn capture(command: &str, phrases: &[&str], ignore_case: bool) -> String {
         let retain = |phrase: &str, flags: &str| {
             let phrase = super::guest_quote(phrase);
             format!(
@@ -774,6 +781,33 @@ pub mod repair {
         )
     }
 
+    /// What `xfs_repair` said it was doing when it was asked about an
+    /// image whose log had not been replayed.
+    ///
+    /// The tool's own words, and the reason a report carrying them is
+    /// not a verdict: *"The filesystem has valuable metadata changes in
+    /// a log which is being ignored because the -n option was used.
+    /// Expect spurious inconsistencies which may be resolved by first
+    /// mounting the filesystem to replay the log."*
+    pub const IGNORED_THE_LOG: &str = "valuable metadata changes in a log";
+
+    /// The shell an oracle ends with: ask `xfs_repair` about `img`, and
+    /// print everything it said.
+    ///
+    /// Everything, rather than only on failure, because the report has
+    /// to be read whichever way it came out — a zero return code beside
+    /// [`IGNORED_THE_LOG`] is a suite reporting green while checking
+    /// nothing, and the return code alone cannot tell anyone that.
+    pub fn script(img: &str) -> String {
+        format!(
+            r#"
+        echo "REPAIR_BEGIN"
+        xfs_repair -n {img} 2>&1 && echo "REPAIR_RC=0" || echo "REPAIR_RC=$?"
+        echo "REPAIR_END"
+        "#
+        )
+    }
+
     /// The report inside `out`, between the markers [`script`] prints,
     /// or the whole of `out` when an oracle prints its report some other
     /// way.
@@ -799,24 +833,16 @@ pub mod repair {
     /// `program` because one oracle runs a build of xfsprogs newer than
     /// the host's and has to name it.
     pub fn assert_agreed_running(program: &str, img: &str, what: &str) {
-        let program = super::guest_quote(program);
-        let img = super::guest_quote(img);
-        let capture = capture(&format!("{program} -n {img}"), &[], false);
-        let out = std::process::Command::new("bash")
-            .args([
-                "-euo",
-                "pipefail",
-                "-c",
-                &format!("{capture}\nexit \"$repair_rc\""),
-            ])
+        let out = std::process::Command::new(program)
+            .args(["-n", img])
             .output()
             .unwrap_or_else(|e| panic!("{what}: {program} would not run: {e}"));
-        let said = super::GuestOutput {
-            status: out.status.code().unwrap_or(-1),
-            stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
-            stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
-        }
-        .repair_report();
+        let said = format!(
+            "REPAIR_BEGIN\n{}{}\nREPAIR_RC={}\nREPAIR_END",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr),
+            out.status.code().unwrap_or(-1)
+        );
         assert_agreed(&said, what);
     }
 
@@ -885,6 +911,36 @@ pub mod scratch {
         d
     }
 
+    pub fn guest_replay_root() -> Option<PathBuf> {
+        if !super::in_guest() {
+            return None;
+        }
+        std::env::var_os("XFS_GUEST_REPLAY_SCRATCH").map(PathBuf::from)
+    }
+
+    pub fn is_guest_replay_image(path: &Path) -> bool {
+        guest_replay_root().is_some_and(|root| path.starts_with(root))
+    }
+
+    /// Shell cleanup for an optional loop mount and a staged image. Install
+    /// before making either so probes can fail under errexit.
+    pub const REPLAY_CLEANUP: &str = r#"
+        m=
+        staged_image=
+        cleanup_replay() {
+            if [ -n "$m" ]; then
+                if mountpoint -q "$m"; then
+                    umount "$m" || { sleep 2; umount "$m" || return 1; }
+                fi
+                rmdir "$m"
+            fi
+            if [ -n "$staged_image" ]; then
+                rm -f -- "$staged_image"
+            fi
+        }
+        trap cleanup_replay EXIT
+    "#;
+
     /// Where a path under the fixture directory is inside the guest,
     /// which mounts that directory at `/share`.
     ///
@@ -905,21 +961,73 @@ pub mod scratch {
 
     impl WriteAt for std::fs::File {
         fn write_at(&mut self, bytes: &[u8], at: u64) -> std::io::Result<()> {
-            std::os::unix::fs::FileExt::write_all_at(self, bytes, at)
+            super::image::write_all_at(self, bytes, at)
         }
     }
 
-    /// Copy `source` to `dest`, leaving holes where it has them (#454).
-    ///
-    /// Not `std::fs::copy`: where it cannot share extents it writes every
-    /// zero, and a fixture is 400 MiB of image around a few MiB of
-    /// metadata. Over the guest's 9p share that cost 28 seconds a copy.
+    /// Make a private image copy, sharing extents where possible and
+    /// writing only nonzero pieces otherwise.
     pub fn sparse_copy(source: &Path, dest: &Path) -> std::io::Result<()> {
-        let from = std::fs::File::open(source)?;
-        let len = from.metadata()?.len();
+        copy_image_from(&std::fs::File::open(source)?, dest)
+    }
+
+    fn copy_image_from(mut from: &std::fs::File, dest: &Path) -> std::io::Result<()> {
+        use std::io::Seek as _;
+
+        let metadata = from.metadata()?;
+        #[cfg(target_os = "macos")]
+        if clone_completed(rustix::fs::fclonefileat(
+            from,
+            rustix::fs::CWD,
+            dest,
+            rustix::fs::CloneFlags::NOOWNERCOPY,
+        ))? {
+            use std::os::unix::fs::PermissionsExt as _;
+
+            let mut permissions = metadata.permissions();
+            if permissions.mode() & 0o200 == 0 {
+                permissions.set_mode(permissions.mode() | 0o200);
+                std::fs::set_permissions(dest, permissions)?;
+            }
+            return Ok(());
+        }
+        let len = metadata.len();
         let mut to = std::fs::File::create(dest)?;
+        #[cfg(all(
+            target_os = "linux",
+            not(any(target_arch = "sparc", target_arch = "sparc64"))
+        ))]
+        {
+            if clone_completed(rustix::fs::ioctl_ficlone(&to, from))? {
+                return Ok(());
+            }
+            // A failed clone may have copied part of the image. Clear it
+            // before skipping writes for zero pieces.
+            to.set_len(0)?;
+        }
         to.set_len(len)?;
+        from.rewind()?;
         copy_sparsely(from, len, &mut to)
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn clone_completed(result: rustix::io::Result<()>) -> std::io::Result<bool> {
+        use rustix::io::Errno;
+
+        match result {
+            Ok(()) => Ok(true),
+            Err(
+                Errno::OPNOTSUPP
+                | Errno::NOTTY
+                | Errno::XDEV
+                | Errno::INVAL
+                | Errno::NOSYS
+                | Errno::PERM,
+            ) => Ok(false),
+            #[cfg(target_os = "macos")]
+            Err(Errno::EXIST | Errno::NOTSUP) => Ok(false),
+            Err(error) => Err(error.into()),
+        }
     }
 
     /// The `len` bytes of `from` into `to`, which already reads as zeros
@@ -943,6 +1051,24 @@ pub mod scratch {
         Ok(())
     }
 
+    /// An immutable, disk-backed image template for one test binary. The
+    /// read-only descriptor keeps the unlinked file alive until process exit.
+    pub struct Seed(std::sync::Mutex<std::fs::File>);
+
+    impl Seed {
+        /// Take over a fully prepared seed after its writable handles close.
+        pub fn open(path: &Path) -> std::io::Result<Self> {
+            let from = std::fs::File::open(path)?;
+            std::fs::remove_file(path)?;
+            Ok(Self(std::sync::Mutex::new(from)))
+        }
+
+        pub fn copy_to(&self, dest: &Path) -> std::io::Result<()> {
+            let from = self.0.lock().unwrap();
+            copy_image_from(&from, dest)
+        }
+    }
+
     /// A scratch volume, removed when this is dropped.
     pub struct Volume {
         path: PathBuf,
@@ -952,6 +1078,24 @@ pub mod scratch {
     impl Volume {
         /// A copy of `source` to write to.
         pub fn copy_of(suite: &str, source: &Path, name: &str) -> Volume {
+            Self::copy_in(suite, source, dir(suite), name)
+        }
+
+        /// Keep replay inputs on the guest disk when the suite provides it.
+        pub fn replay_copy(suite: &str, source: &Path, name: &str) -> Volume {
+            Self::copy_in(suite, source, Self::replay_dir(suite), name)
+        }
+
+        fn replay_dir(suite: &str) -> PathBuf {
+            let Some(root) = guest_replay_root() else {
+                return dir(suite);
+            };
+            let dir = root.join(suite);
+            std::fs::create_dir_all(&dir).expect("create guest replay directory");
+            dir
+        }
+
+        fn copy_in(suite: &str, source: &Path, dir: PathBuf, name: &str) -> Volume {
             // A missing fixture is named as one, not folded into an
             // ENOENT that reads the same as a missing destination.
             assert!(
@@ -960,7 +1104,7 @@ pub mod scratch {
                  a run without it fails rather than skips.",
                 source.display()
             );
-            let path = dir(suite).join(name);
+            let path = dir.join(name);
             sparse_copy(source, &path).unwrap_or_else(|e| {
                 panic!("copying {} to {}: {e}", source.display(), path.display())
             });
@@ -972,7 +1116,15 @@ pub mod scratch {
 
         /// An empty file of `bytes`, for a guest to make a filesystem in.
         pub fn empty(suite: &str, name: &str, bytes: u64) -> Volume {
-            let path = dir(suite).join(name);
+            Self::empty_in(suite, dir(suite), name, bytes)
+        }
+
+        pub fn replay_empty(suite: &str, name: &str, bytes: u64) -> Volume {
+            Self::empty_in(suite, Self::replay_dir(suite), name, bytes)
+        }
+
+        fn empty_in(suite: &str, dir: PathBuf, name: &str, bytes: u64) -> Volume {
+            let path = dir.join(name);
             std::fs::File::create(&path)
                 .and_then(|f| f.set_len(bytes))
                 .unwrap_or_else(|e| panic!("making {}: {e}", path.display()));
@@ -990,6 +1142,9 @@ pub mod scratch {
         /// Where it is inside the guest, which mounts the same directory
         /// at `/share`.
         pub fn guest(&self) -> String {
+            if is_guest_replay_image(&self.path) {
+                return self.path.display().to_string();
+            }
             format!(
                 "/share/scratch/{}/{}",
                 self.suite,
@@ -997,6 +1152,25 @@ pub mod scratch {
                     .file_name()
                     .expect("a scratch volume has a name")
                     .to_string_lossy()
+            )
+        }
+
+        /// Prepare a separate replay on the guest disk, with cleanup when
+        /// the grading shell exits. A local victim shares unchanged extents.
+        pub fn guest_replay_script(&self) -> String {
+            let image = super::guest_quote(&self.guest());
+            let template = if is_guest_replay_image(&self.path) {
+                let path = self.path.with_file_name("replay-XXXXXX.img");
+                super::guest_quote(path.to_str().unwrap())
+            } else {
+                "/tmp/replay-XXXXXX.img".to_string()
+            };
+            format!(
+                r#"{REPLAY_CLEANUP}
+                img=$(mktemp -- {template})
+                staged_image=$img
+                cp --reflink=always -- {image} "$img" 2>/dev/null ||
+                    cp --reflink=never --sparse=always -- {image} "$img""#
             )
         }
 

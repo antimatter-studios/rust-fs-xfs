@@ -19,7 +19,7 @@
 //! by hand and written as numbers, so nothing the writer computes (not even the
 //! cluster size) is shared with the test.
 
-mod common;
+use crate::common;
 
 use common::{image, scratch};
 use fs_core::{BlockDevice, BlockRead, FileDevice};

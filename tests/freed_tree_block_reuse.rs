@@ -23,7 +23,7 @@ use fs_core::{BlockDevice, BlockRead};
 use fs_xfs::Filesystem;
 use std::sync::Arc;
 
-mod common;
+use crate::common;
 use common::freed_tree_block::shrink_then_reuse;
 
 const BYTES: u64 = 400 * 1024 * 1024;

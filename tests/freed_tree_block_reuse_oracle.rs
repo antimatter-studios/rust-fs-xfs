@@ -14,7 +14,7 @@
 //! must then call the replayed volume clean. What this driver's own
 //! recovery makes of it is `tests/freed_tree_block_reuse.rs`.
 
-mod common;
+use crate::common;
 
 use common::freed_tree_block::shrink_then_reuse;
 use common::unsynced::UnsyncedFile;
