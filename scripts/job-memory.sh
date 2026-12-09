@@ -73,7 +73,7 @@ bytes_shown() {
 
 # One line: what cgroup $1 read and wrote, and the workspace's size.
 disk_line() {
-    local dir="$1" io field read="" written="" workspace=""
+    local dir="$1" io field read="" written="" workspace="" kib
     if io="$(cat "$dir/io.stat" 2>/dev/null)"; then
         read=0 written=0
         for field in $io; do
@@ -84,7 +84,9 @@ disk_line() {
         done
     fi
     if [ -n "${GITHUB_WORKSPACE:-}" ] && [ -d "$GITHUB_WORKSPACE" ]; then
-        workspace="$(du -sb "$GITHUB_WORKSPACE" 2>/dev/null | cut -f1 || true)"
+        # -k, not GNU's -b: macOS's du has no -b. KiB in both, times 1024.
+        kib="$(du -sk "$GITHUB_WORKSPACE" 2>/dev/null | cut -f1)" || kib=
+        case "$kib" in '' | *[!0-9]*) ;; *) workspace="$((kib * 1024))" ;; esac
     fi
     echo "disk: read $(bytes_shown "$read"); wrote $(bytes_shown "$written"); workspace $(bytes_shown "$workspace")"
 }
