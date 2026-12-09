@@ -1599,27 +1599,3 @@ where
         level = node.level - 1;
     }
 }
-
-/// What a damage-tolerant walk of one of a group's trees reached.
-#[derive(Debug)]
-pub(crate) struct SalvageWalk<T> {
-    /// Records from every leaf reached, in the order visited.
-    pub records: Vec<T>,
-    /// The tree's blocks that were read and used.
-    pub blocks: Vec<u32>,
-    /// What was wrong, and where: the group block, the kind, and what was
-    /// seen.
-    pub problems: Vec<(u32, crate::salvage::DamageKind, String)>,
-    /// A pointer led back to a block already visited.
-    pub cycle: bool,
-}
-
-/// Walk one of a group's trees for salvage, keeping what can be read.
-///
-/// The checks are [`parse_block`]'s, made one at a time: a block whose
-/// magic is wrong, which belongs to another volume or group, records
-/// another address, or sits at a level its parent did not expect is
-/// reported and not decoded. A block that fails only its checksum is
-/// reported and used. A record count larger than the block holds is cut
-/// to what it holds, and a record `decode` refuses is reported and
-/// skipped. `read_agblock` returns `None` for a block that cannot be read.
