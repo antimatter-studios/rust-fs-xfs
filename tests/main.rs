@@ -89,6 +89,10 @@ mod suite {
     mod hardlinks_oracle;
     mod header_declares_every_entry_point;
     mod header_sentinels_match_the_abi;
+    // The whole file is ptrace and /proc: it holds a writer at its own
+    // calls, which no other platform offers, so it does not build to a test
+    // that can pass there.
+    #[cfg(target_os = "linux")]
     mod held_writer;
     mod image_bytes;
     mod in_place_after_checkpoint;
