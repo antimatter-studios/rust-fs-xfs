@@ -21,7 +21,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -35,7 +35,7 @@ jobs:
         run: |
           set -euo pipefail
           stable='v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)'
-          newest="$(git tag -l 'v*' | grep -Ex "$stable" | sort -V | tail -1)"
+          newest="$(git tag -l 'v*' | { grep -Ex "$stable" || true; } | sort -V | tail -1)"
           if [ -z "$newest" ]; then
               echo "latest: no stable vX.Y.Z release exists yet; nothing to point at"
               exit 0
