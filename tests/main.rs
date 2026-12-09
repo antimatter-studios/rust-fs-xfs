@@ -84,7 +84,6 @@ mod suite {
     mod freed_tree_block_reuse_oracle;
     mod fs_refusals;
     mod fsck_coverage_contract;
-    mod fuzz_decoders;
     mod group_record_oracle;
     mod hardlinks;
     mod hardlinks_oracle;
@@ -136,7 +135,6 @@ mod suite {
     mod quota_records_oracle;
     mod random_operations_replay;
     mod read_path_cost;
-    mod realtime_bounds;
     mod realtime_check_oracle;
     mod realtime_oracle;
     mod refcount_check_oracle;

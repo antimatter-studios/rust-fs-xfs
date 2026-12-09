@@ -3,8 +3,7 @@
 
 use crate::cli_support;
 #[allow(dead_code)]
-#[path = "common/image.rs"]
-mod image;
+use crate::common::image;
 
 use cli_support::{fs_write, ok, pattern, scratch_dir, stderr, tool};
 use fs_core::{BlockDevice, BlockRead, FileDevice};
