@@ -13,16 +13,26 @@
 # the resulting lockfile in the same pull request.
 set -euo pipefail
 
-# The internal crates to watch. The harness is a sibling checkout, not a
-# crate, so it is not here.
-read -r -a watched <<<"${WATCHED_DEPENDENCIES:-rust-fs-core}"
-
+# The package's OWN dependencies by default, not the whole graph: a
+# transitive crate is its parent's business, and a job that fails on one
+# upstream patch is red for everyone. WATCHED_DEPENDENCIES narrows it.
 args=()
+if [ -n "${WATCHED_DEPENDENCIES:-}" ]; then
+    read -r -a watched <<<"${WATCHED_DEPENDENCIES}"
+else
+    mapfile -t watched < <(cargo metadata --format-version 1 --no-deps 2>/dev/null |
+        python3 -c '
+import json, sys
+for package in json.load(sys.stdin)["packages"]:
+    for dependency in package["dependencies"]:
+        print(dependency["name"])
+' | sort -u)
+fi
 for package in "${watched[@]}"; do
     args+=(-p "$package")
 done
 
-out="$(cargo update "${args[@]}" --dry-run 2>&1)" || {
+out="$(cargo update ${args[@]+"${args[@]}"} --dry-run 2>&1)" || {
     printf '%s\n' "$out" >&2
     echo "::error::cargo could not resolve the dependencies to compare them" >&2
     exit 1
@@ -31,9 +41,7 @@ out="$(cargo update "${args[@]}" --dry-run 2>&1)" || {
 stale="$(grep -E '^[[:space:]]+Updating [^ ]+ v[0-9][^ ]* -> v[0-9]' <<<"$out" || true)"
 if [ -n "$stale" ]; then
     printf '%s\n' "$stale" | sed 's/^[[:space:]]*//' >&2
-    for package in "${watched[@]}"; do
-        echo "::error::$package in Cargo.lock is behind a published release; run cargo update -p $package and commit Cargo.lock" >&2
-    done
+    echo "::error::Cargo.lock is behind a published release of the packages above; run cargo update and commit Cargo.lock" >&2
     exit 1
 fi
 
