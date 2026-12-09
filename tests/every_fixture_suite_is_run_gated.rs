@@ -97,6 +97,34 @@ fn tier_members(tier: &str) -> BTreeSet<String> {
     members
 }
 
+/// The suites one `scripts/test-targets.sh` line selects: a per-file
+/// `--test NAME`, or, for the one program, the `suite::NAME::` filters
+/// after its `--`.
+fn selected_suites(text: &str) -> BTreeSet<String> {
+    let (targets, filters) = text.split_once("\n--\n").unwrap_or((text, ""));
+    let mut names = BTreeSet::new();
+    let mut words = targets.split_whitespace();
+    while let Some(word) = words.next() {
+        if word == "--test" {
+            let name = words.next().expect("--test with no name");
+            // The one program is `suite::<name>::` in the filters; its own
+            // target is not a suite.
+            if name != "main" {
+                names.insert(name.to_string());
+            }
+        }
+    }
+    for filter in filters.split_whitespace() {
+        if let Some(name) = filter
+            .strip_prefix("suite::")
+            .and_then(|n| n.strip_suffix("::"))
+        {
+            names.insert(name.to_string());
+        }
+    }
+    names
+}
+
 /// The suites the release pass of `test:native` selects: `rest` with
 /// `TEST_REST_AFTER_TIERS=1`, exactly as `chores.yml` invokes it.
 fn rest_after_tiers_members() -> BTreeSet<String> {
@@ -115,15 +143,7 @@ fn rest_after_tiers_members() -> BTreeSet<String> {
         out.status.code(),
         String::from_utf8_lossy(&out.stderr)
     );
-    let text = String::from_utf8_lossy(&out.stdout).into_owned();
-    let mut words = text.split_whitespace();
-    let mut names = BTreeSet::new();
-    while let Some(word) = words.next() {
-        if word == "--test" {
-            names.insert(words.next().expect("--test with no name").to_string());
-        }
-    }
-    names
+    selected_suites(&String::from_utf8_lossy(&out.stdout))
 }
 
 /// Every integration suite in `tests/`.
