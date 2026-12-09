@@ -49,12 +49,10 @@ REPO=/repo
 # The pinned build's prefix. tests/common/mod.rs names this same path, so
 # THE TWO MUST AGREE; it is checked at the end of this script.
 PARENT_PREFIX=/usr/local/xfsprogs-parent
-PARENT_VERSION=6.13.0
-# The archive's sha256, as kernel.org's sha256sums.asc for the release
-# gives it and as a download of it hashed. Pinned here, not fetched beside
-# the archive from the server whose download it is checking.
-PARENT_SHA256=0459933f93d94c82bc2789e7bd63742273d9d74207cdae67dc3032038da08337
-PARENT_URL="https://mirrors.edge.kernel.org/pub/linux/utils/fs/xfs/xfsprogs/xfsprogs-$PARENT_VERSION.tar.xz"
+PARENT_VERSION="$(cat "$REPO/scripts/oracle/xfsprogs.pin")"
+# THE ARCHIVE'S SHA-256 IS NOT HERE: the download and its check are in the
+# container that builds the tar (scripts/oracle/Dockerfile.xfsprogs), where
+# the archive is fetched once and the guest never sees it.
 
 # NO dpkg RECOVERY HERE: a guest whose provision was interrupted comes
 # back with dpkg half way through a transaction, and the harness's
@@ -83,52 +81,20 @@ done
 python3 -c 'import yaml' ||
     { echo "vm-setup: the python3 yaml module is not installed in the guest" >&2; exit 1; }
 
-# THE PINNED xfsprogs, for parent pointers and exchange-range. Built into
-# its own prefix on the VM's own disk, so it survives `vm:down` and a
-# re-provision is a no-op; `vm:destroy` throws it away with the disk.
+# THE PINNED xfsprogs, for parent pointers and exchange-range. COMPILED IN A
+# CONTAINER, not here: a guest that compiles pays gigabytes and minutes for a
+# compiler it throws away (scripts/oracle/build.sh). It is installed into its
+# own prefix, so every other oracle keeps the distribution's mkfs.xfs, whose
+# defaults the fixtures were built with.
 if ! "$PARENT_PREFIX/sbin/mkfs.xfs" -V 2>/dev/null | grep -q "version $PARENT_VERSION\$"; then
-    echo "vm-setup: building xfsprogs $PARENT_VERSION for parent pointers"
-    # g++ AS WELL AS gcc. xfsprogs' configure probes for a C++ compiler
-    # and a bare `gcc` package has no cc1plus, so the probe fails with
-    # "cannot execute 'cc1plus'" part way through the build rather than
-    # at the start, where a missing dependency is easy to read.
-    apt-get install -y -qq \
-        liburcu-dev libinih-dev uuid-dev libblkid-dev libdevmapper-dev \
-        autoconf automake libtool gettext make xz-utils g++ >/dev/null
-    work="$(mktemp -d /var/tmp/xfsprogs.XXXXXX)"
-    # TO A FILE, CHECKED, AND AGAIN IF NEED BE. It was piped straight into
-    # tar once: a merge-queue run lost it to "curl: (35) Recv failure:
-    # Connection reset by peer", tar got half an archive, and the provision
-    # failed before any test ran (#570). The retry is this loop, not
-    # curl's --retry, so that an archive which arrives whole by curl's
-    # account but fails its checksum is fetched again as well.
-    # tests/scripts/vm-setup-download-retry.sh drives it with a curl that
-    # drops its first attempts.
-    archive="$work/xfsprogs-$PARENT_VERSION.tar.xz"
-    attempts=5
-    for attempt in $(seq "$attempts"); do
-        if curl -sSfL --connect-timeout 30 --max-time 600 -o "$archive" "$PARENT_URL"; then
-            got="$(sha256sum "$archive" | cut -d' ' -f1)"
-            [[ "$got" == "$PARENT_SHA256" ]] && break
-            echo "vm-setup: $PARENT_URL arrived with sha256 $got, not $PARENT_SHA256" >&2
-        fi
-        if (( attempt == attempts )); then
-            echo "vm-setup: could not fetch $PARENT_URL with sha256 $PARENT_SHA256 in $attempts attempts" >&2
-            exit 1
-        fi
-        echo "vm-setup: fetching $PARENT_URL failed, attempt $attempt of $attempts; retrying" >&2
-        sleep $((attempt * 5))
-    done
-    tar -xJf "$archive" -C "$work"
-    (
-        cd "$work/xfsprogs-$PARENT_VERSION"
-        make configure >/dev/null
-        # scrub and libicu are for xfs_scrub, which no oracle runs.
-        ./configure --prefix="$PARENT_PREFIX" --disable-scrub --disable-libicu >/dev/null
-        make -j"$(nproc)" >/dev/null
-        make install >/dev/null
-    )
-    rm -rf "$work"
+    oracle_tar="${FLTH_ORACLE_TAR:-/repo/.oracle/xfsprogs-$PARENT_VERSION.tar}"
+    [ -f "$oracle_tar" ] || {
+        echo "vm-setup: $oracle_tar is not there. Build it once with" >&2
+        echo "          scripts/oracle/build.sh, or pass FLTH_ORACLE_TAR." >&2
+        exit 1
+    }
+    rm -rf "$PARENT_PREFIX"
+    tar -xf "$oracle_tar" -C /
 fi
 "$PARENT_PREFIX/sbin/mkfs.xfs" -V
 

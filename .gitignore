@@ -39,3 +39,4 @@ tmp/
 
 # Scratch logs from a run somebody watched.
 /tmp-*.log
+.oracle/

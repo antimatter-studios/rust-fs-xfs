@@ -1,0 +1,44 @@
+# The pinned xfsprogs, built once in a container instead of in the guest.
+#
+# The guest is Debian 12 and so is this build, so the binaries it installs run
+# there unchanged: no chroot, and the tree is the one prefix.
+#
+#   scripts/oracle/build.sh            # build and export it
+#
+# What it removes from the guest: autoconf, automake, libtool, gettext, g++,
+# xz-utils and the build itself, and the minutes QEMU spends running them.
+
+ARG version=6.13.0
+ARG sha256=0459933f93d94c82bc2789e7bd63742273d9d74207cdae67dc3032038da08337
+ARG JOBS=4
+
+FROM debian:bookworm AS build
+ENV DEBIAN_FRONTEND=noninteractive
+ARG version
+ARG sha256
+ARG JOBS
+RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends \
+        build-essential g++ pkg-config ca-certificates curl xz-utils \
+        autoconf automake libtool gettext make \
+        liburcu-dev libinih-dev uuid-dev libblkid-dev libdevmapper-dev \
+        >/dev/null \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /build
+# g++ AS WELL AS gcc, and to a file before extracting: configure probes for a
+# C++ compiler, and a truncated archive is caught by the pinned SHA-256 here
+# rather than by a compile half way through.
+RUN curl -sSfL --retry 5 --retry-all-errors --connect-timeout 30 --max-time 600 \
+        -o xfsprogs.tar.xz \
+        "https://mirrors.edge.kernel.org/pub/linux/utils/fs/xfs/xfsprogs/xfsprogs-${version}.tar.xz" \
+    && echo "${sha256}  xfsprogs.tar.xz" | sha256sum -c - \
+    && tar -xJf xfsprogs.tar.xz
+RUN cd "xfsprogs-${version}" \
+    && make configure >/dev/null \
+    && ./configure --prefix=/out/usr/local/xfsprogs-parent \
+        --disable-scrub --disable-libicu >/dev/null \
+    && make -j"$JOBS" >/dev/null \
+    && make install >/dev/null
+# The image must run what it ships: a wrong library is found here, where it is
+# cheap, and not on the first guest that boots it.
+RUN /out/usr/local/xfsprogs-parent/sbin/mkfs.xfs -V
+LABEL xfsprogs.version="${version}"
