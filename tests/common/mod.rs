@@ -802,7 +802,14 @@ pub mod repair {
         format!(
             r#"
         echo "REPAIR_BEGIN"
-        xfs_repair -n {img} 2>&1 && echo "REPAIR_RC=0" || echo "REPAIR_RC=$?"
+        # The status is kept in a variable as well as printed: a caller runs
+        # this under `set -u` and reads `$repair_rc` to decide whether to
+        # print its counters, and reading a name that only ever appeared in
+        # the text it printed failed the whole script with "repair_rc:
+        # unbound variable" (agfl_refill, x86_64 oracle run 48351142284).
+        repair_rc=0
+        xfs_repair -n {img} 2>&1 || repair_rc=$?
+        echo "REPAIR_RC=$repair_rc"
         echo "REPAIR_END"
         "#
         )
