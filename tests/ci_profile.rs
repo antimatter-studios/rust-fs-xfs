@@ -3499,6 +3499,21 @@ fn am_fs_core_versions_declared(text: &str) -> Vec<(String, String)> {
     found
 }
 
+/// Whether cargo's caret requirement `req` (`0`, `0.5`, `0.5.1`) admits
+/// `version`: the same leading components up to the first non-zero one,
+/// and no lower than the requirement after it.
+fn caret_admits(req: &str, version: &str) -> bool {
+    let parse = |t: &str| -> Option<Vec<u64>> { t.split('.').map(|p| p.parse().ok()).collect() };
+    let (Some(r), Some(v)) = (parse(req), parse(version)) else {
+        return false;
+    };
+    if r.is_empty() || r.len() > 3 || v.len() != 3 {
+        return false;
+    }
+    let fixed = r.iter().position(|&n| n != 0).map_or(r.len(), |i| i + 1);
+    r[..fixed] == v[..fixed] && v[..r.len()] >= r[..]
+}
+
 /// The value of `key = "..."` on a line, if it is there.
 fn quoted_value_after(line: &str, key: &str) -> Option<String> {
     let after = line.split_once(key)?.1;
@@ -3588,8 +3603,14 @@ fn every_declaration_of_the_am_fs_core_pin_names_the_same_version() {
         FILES_THAT_PIN_AM_FS_CORE.len(),
     );
 
-    let agreed = &declared[0].2;
-    let disagreeing: Vec<String> = declared
+    // Cargo.toml REQUIRES A RANGE, `version = "0"`, and the lock is where
+    // the version is written: so the manifest only has to admit the version
+    // every other file names, and the others have to name the same one.
+    let (ranges, exact): (Vec<_>, Vec<_>) = declared
+        .iter()
+        .partition(|(file, _, _)| *file == "Cargo.toml");
+    let agreed = &exact[0].2;
+    let disagreeing: Vec<String> = exact
         .iter()
         .filter(|(_, _, v)| v != agreed)
         .map(|(file, spelling, v)| format!("{file}: {spelling} says {v}"))
@@ -3600,8 +3621,18 @@ fn every_declaration_of_the_am_fs_core_pin_names_the_same_version() {
          {}: {} says {agreed}, but {disagreeing:?}. A bump has to move every \
          one of them, the lockfiles included: `cargo update -p rust-fs-core` in \
          the crate and again with `--manifest-path fuzz/Cargo.toml`.",
-        declared[0].0,
-        declared[0].1,
+        exact[0].0,
+        exact[0].1,
+    );
+    let refusing: Vec<String> = ranges
+        .iter()
+        .filter(|(_, _, req)| !caret_admits(req, agreed))
+        .map(|(file, spelling, req)| format!("{file}: {spelling} says {req}"))
+        .collect();
+    assert!(
+        refusing.is_empty(),
+        "the rust-fs-core requirement does not admit {agreed}, the version the \
+         lockfiles and refs name: {refusing:?}"
     );
 }
 
