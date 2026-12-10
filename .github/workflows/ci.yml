@@ -184,14 +184,14 @@ jobs:
       # the checkout that provides the script.
       - name: Sample the memory the job holds
         run: scripts/job-memory.sh start
-      - name: C toolchain for the gated runner
-        if: runner.environment == 'self-hosted'
-        run: bash scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential
       - name: Install chore
         uses: antimatter-studios/rust-fs-core/.github/actions/install-chore@latest
         if: runner.os != 'Windows'
       - name: chore siblings
         run: chore siblings
+      - name: C toolchain for the gated runner
+        if: runner.environment == 'self-hosted'
+        run: bash ../rust-fs-core/scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential
       - name: Classify the change
         id: c
         env:
@@ -278,9 +278,19 @@ jobs:
       # step, and the report at the end stops it.
       - name: Sample the memory the job holds
         run: scripts/job-memory.sh start
+      # CORE'S SCRIPTS, AT THE REF CHORES.YML PINS (read from there rather
+      # than restated). A sibling is a branch, never a tag and never a
+      # commit. The package guard below is core's one copy, run in place, so
+      # it needs this checkout on disk first.
+      - name: clone rust-fs-core sibling
+        shell: bash
+        run: |
+          set -euo pipefail
+          pin() { sed -n "s/^  $1: *//p" chores.yml | tr -d '\r'; }
+          git clone --quiet --depth 1 --branch "$(pin FS_CORE_SCRIPTS_REF)" "$(pin FS_CORE_URL)" ../rust-fs-core
       - name: C toolchain for the gated runner
         if: runner.environment == 'self-hosted'
-        run: bash scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential
+        run: bash ../rust-fs-core/scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -318,9 +328,6 @@ jobs:
       # the checkout that provides the script.
       - name: Sample the memory the job holds
         run: scripts/job-memory.sh start
-      - name: C toolchain for the gated runner
-        if: runner.environment == 'self-hosted'
-        run: bash scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential
       - name: Install chore
         # The newest release, checksum-verified by core's action: the
         # siblings, the tools and the tests all come through it. chores.yml
@@ -331,6 +338,9 @@ jobs:
         # rust-fs-core (the shared scripts) and fs-linux-test-harness, at
         # the refs pinned in chores.yml.
         run: chore siblings
+      - name: C toolchain for the gated runner
+        if: runner.environment == 'self-hosted'
+        run: bash ../rust-fs-core/scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -371,7 +381,7 @@ jobs:
         # verifies it.
         run: |
           set -euo pipefail
-          bash scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" ripgrep bindfs
+          bash ../rust-fs-core/scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" ripgrep bindfs
           scripts/tools.sh --check
       - name: chore test:scripts
         run: chore test:scripts
@@ -500,24 +510,24 @@ jobs:
       # false on a pull request, a merge group and a push to main.
       FRESH: ${{ inputs.fresh_fixtures || startsWith(github.ref, 'refs/tags/') }}
     steps:
-      - name: gh for the gated runner
-        # A gated self-hosted runner has no GitHub CLI, and this job calls gh
-        # (directly, or through scripts/kept-fixtures.sh).
-        if: runner.environment == 'self-hosted'
-        run: command -v gh >/dev/null || bash scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" gh
       - uses: actions/checkout@v4
       # The job's own cgroup is what it held: sampled from here, after
       # the checkout that provides the script.
       - name: Sample the memory the job holds
         run: scripts/job-memory.sh start
-      - name: C toolchain for the gated runner
-        if: runner.environment == 'self-hosted'
-        run: bash scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential
       - name: Install chore
         uses: antimatter-studios/rust-fs-core/.github/actions/install-chore@latest
         if: runner.os != 'Windows'
       - name: chore siblings
         run: chore siblings
+      - name: gh for the gated runner
+        # A gated self-hosted runner has no GitHub CLI, and this job calls gh
+        # (directly, or through scripts/kept-fixtures.sh).
+        if: runner.environment == 'self-hosted'
+        run: command -v gh >/dev/null || bash ../rust-fs-core/scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" gh
+      - name: C toolchain for the gated runner
+        if: runner.environment == 'self-hosted'
+        run: bash ../rust-fs-core/scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential
       # THE BUILD IS KEPT BY KEY, NOT IN actions/cache (#711). The images are
       # 3.5 GB and the guest's disk is 10 GB more: a cache of them was killed
       # twice with the cache in place, so a build is kept as a release asset
@@ -643,14 +653,14 @@ jobs:
       # the checkout that provides the script.
       - name: Sample the memory the job holds
         run: scripts/job-memory.sh start
-      - name: C toolchain for the gated runner
-        if: runner.environment == 'self-hosted'
-        run: bash scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential
       - name: Install chore
         uses: antimatter-studios/rust-fs-core/.github/actions/install-chore@latest
         if: runner.os != 'Windows'
       - name: chore siblings
         run: chore siblings
+      - name: C toolchain for the gated runner
+        if: runner.environment == 'self-hosted'
+        run: bash ../rust-fs-core/scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -797,14 +807,14 @@ jobs:
       # the checkout that provides the script.
       - name: Sample the memory the job holds
         run: scripts/job-memory.sh start
-      - name: C toolchain for the gated runner
-        if: runner.environment == 'self-hosted'
-        run: bash scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential
       - name: Install chore
         uses: antimatter-studios/rust-fs-core/.github/actions/install-chore@latest
         if: runner.os != 'Windows'
       - name: chore siblings
         run: chore siblings
+      - name: C toolchain for the gated runner
+        if: runner.environment == 'self-hosted'
+        run: bash ../rust-fs-core/scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -899,14 +909,14 @@ jobs:
       # the checkout that provides the script.
       - name: Sample the memory the job holds
         run: scripts/job-memory.sh start
-      - name: C toolchain for the gated runner
-        if: runner.environment == 'self-hosted'
-        run: bash scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential
       - name: Install chore
         uses: antimatter-studios/rust-fs-core/.github/actions/install-chore@latest
         if: runner.os != 'Windows'
       - name: chore siblings
         run: chore siblings
+      - name: C toolchain for the gated runner
+        if: runner.environment == 'self-hosted'
+        run: bash ../rust-fs-core/scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -1185,14 +1195,14 @@ jobs:
       # the checkout that provides the script.
       - name: Sample the memory the job holds
         run: scripts/job-memory.sh start
-      - name: C toolchain and Python for the gated runner
-        if: runner.environment == 'self-hosted'
-        run: bash scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential python3
       - name: Install chore
         uses: antimatter-studios/rust-fs-core/.github/actions/install-chore@latest
         if: runner.os != 'Windows'
       - name: chore siblings
         run: chore siblings
+      - name: C toolchain and Python for the gated runner
+        if: runner.environment == 'self-hosted'
+        run: bash ../rust-fs-core/scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential python3
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -1297,15 +1307,15 @@ jobs:
       # the checkout that provides the script.
       - name: Sample the memory the job holds
         run: scripts/job-memory.sh start
-      - name: C toolchain for the gated runner
-        if: runner.environment == 'self-hosted'
-        run: bash scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential
       - name: Install chore
         uses: antimatter-studios/rust-fs-core/.github/actions/install-chore@latest
         if: runner.os != 'Windows'
       - name: chore siblings
         # rust-fs-core, the path dependency the current tree builds against.
         run: chore siblings
+      - name: C toolchain for the gated runner
+        if: runner.environment == 'self-hosted'
+        run: bash ../rust-fs-core/scripts/ci-ensure-packages.sh --via "$CI_APT_WRAPPER" build-essential
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
         with:

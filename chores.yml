@@ -142,7 +142,12 @@ vars:
   FS_CORE_REF: v0.5.2
   # The sibling supplies the shared scripts from rust-fs-core #557, where a
   # passing tier warns up to 10% over budget and fails above that.
-  FS_CORE_SCRIPTS_REF: e033ec9ced4089707fbba0c38d8b19d2d8ae43f0
+  # `main` is core's branch, whose scripts/ci-ensure-packages.sh is the one
+  # copy of the package install every job runs in place. A sibling is a
+  # branch, never a tag and never a commit, so this names `main` rather than
+  # the commit it pointed at on the day: a commit here is a pin no release
+  # carries, and it goes stale the moment core moves.
+  FS_CORE_SCRIPTS_REF: main
   LINUX_HARNESS_URL: https://github.com/antimatter-studios/fs-linux-test-harness.git
   # v0.3.0 is the release with `vm.sh session`, which the test runner runs
   # cargo through so a run ends its use of the VM however it ends; v0.2.0

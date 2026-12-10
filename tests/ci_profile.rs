@@ -3555,13 +3555,16 @@ const FILES_THAT_PIN_AM_FS_CORE: &[(&str, usize)] = &[
     ("fuzz/Cargo.lock", 1),
     ("chores.yml", 1),
     (".github/workflows/release.yml", 1),
-    (".github/workflows/fuzz.yml", 1),
+    // NOT .github/workflows/fuzz.yml: its sibling is core's `main` branch
+    // (FS_CORE_SCRIPTS_REF in chores.yml), where the package script every
+    // job runs in place lives, and the fuzz crate takes core from crates.io,
+    // so that file names no version of it at all.
 ];
 
 /// Every file that names the `rust-fs-core` this crate is built against
 /// names the same one.
 ///
-/// Six files carry that version and nothing compared them.
+/// Five files carry that version and nothing compared them.
 /// `fuzz/Cargo.lock` still resolved 0.2.10 after every other one had
 /// moved to 0.2.13, so each fuzz build quietly rewrote the lock rather
 /// than building what was committed (#258). rust-fs-squashfs met the
