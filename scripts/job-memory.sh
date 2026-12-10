@@ -99,8 +99,18 @@ report)
         # only once the sleep returns. Term the group first, then the process
         # on its own, for a runner where setsid made no new group (CI run
         # 48305508111 measured this).
-        kill -TERM -- "-$(cat "$state.pid")" 2>/dev/null ||
-            kill "$(cat "$state.pid")" 2>/dev/null || true
+        # THE GROUP THE SAMPLER IS IN, read from the process itself: the
+        # kill to "-pid" is only right when the sampler is its own group
+        # leader, and a CI run with that fix in place still reported
+        # "not ok the sampler 20121 outlived the report" (run 48368991133).
+        # So read the pgid and term that group, keeping the single-process
+        # kill as the last fallback for a host with no ps.
+        pid="$(cat "$state.pid")"
+        pgid="$(ps -o pgid= -p "$pid" 2>/dev/null | tr -d ' ')"
+        if [ -n "${pgid:-}" ]; then
+            kill -TERM -- "-$pgid" 2>/dev/null || true
+        fi
+        kill -TERM "$pid" 2>/dev/null || true
     fi
     if [ ! -r "$dir/memory.stat" ]; then
         echo "memory: no cgroup v2 memory figures at $dir; the job's memory is unknown"
