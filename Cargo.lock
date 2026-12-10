@@ -298,11 +298,13 @@ dependencies = [
  "clap",
  "clap_complete",
  "clap_mangen",
+ "rustix",
  "same-file",
  "serde",
  "serde_json",
  "sha2",
  "signal-hook",
+ "windows-sys",
  "xattr",
 ]
 

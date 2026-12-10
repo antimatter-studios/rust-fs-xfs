@@ -1301,48 +1301,42 @@ impl Filesystem {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fs_core::{BlockDevice, BlockRead};
-    use std::collections::BTreeMap;
+    use fs_core::test_support::FileVolume;
+    use fs_core::{BlockDevice, BlockRead, FileDevice};
     use std::sync::{
         atomic::{AtomicBool, Ordering},
-        Arc, Mutex,
+        Arc,
     };
 
-    #[derive(Default)]
-    struct SparseDevice {
-        sectors: Mutex<BTreeMap<u64, [u8; 512]>>,
+    /// A volume on disk, whose remote attribute block writes can be made
+    /// to fail.
+    struct FaultyDevice {
+        // Declared before the volume, so the file is closed before the
+        // volume removes it.
+        device: Arc<FileDevice>,
+        volume: FileVolume,
         fail_remote: AtomicBool,
     }
 
-    impl BlockRead for SparseDevice {
+    impl BlockRead for FaultyDevice {
         fn size_bytes(&self) -> u64 {
-            crate::mkfs::MIN_DEVICE_BYTES
+            std::fs::metadata(self.volume.path())
+                .expect("stat the volume")
+                .len()
         }
 
-        fn read_at(&self, mut offset: u64, mut bytes: &mut [u8]) -> fs_core::Result<()> {
+        fn read_at(&self, offset: u64, bytes: &mut [u8]) -> fs_core::Result<()> {
             assert!(offset + bytes.len() as u64 <= self.size_bytes());
-            let sectors = self.sectors.lock().unwrap();
-            while !bytes.is_empty() {
-                let within = offset as usize % 512;
-                let count = bytes.len().min(512 - within);
-                if let Some(sector) = sectors.get(&(offset / 512)) {
-                    bytes[..count].copy_from_slice(&sector[within..within + count]);
-                } else {
-                    bytes[..count].fill(0);
-                }
-                offset += count as u64;
-                bytes = &mut bytes[count..];
-            }
-            Ok(())
+            self.device.read_at(offset, bytes)
         }
     }
 
-    impl BlockDevice for SparseDevice {
+    impl BlockDevice for FaultyDevice {
         fn is_writable(&self) -> bool {
             true
         }
 
-        fn write_at(&self, mut offset: u64, mut bytes: &[u8]) -> fs_core::Result<()> {
+        fn write_at(&self, offset: u64, bytes: &[u8]) -> fs_core::Result<()> {
             if bytes.starts_with(&attr::XFS_ATTR3_RMT_MAGIC.to_be_bytes())
                 && self.fail_remote.load(Ordering::Relaxed)
             {
@@ -1351,24 +1345,26 @@ mod tests {
                 ));
             }
             assert!(offset + bytes.len() as u64 <= self.size_bytes());
-            let mut sectors = self.sectors.lock().unwrap();
-            while !bytes.is_empty() {
-                let within = offset as usize % 512;
-                let count = bytes.len().min(512 - within);
-                let key = offset / 512;
-                if bytes[..count].iter().any(|&b| b != 0) || sectors.contains_key(&key) {
-                    sectors.entry(key).or_insert([0; 512])[within..within + count]
-                        .copy_from_slice(&bytes[..count]);
-                }
-                offset += count as u64;
-                bytes = &bytes[count..];
-            }
-            Ok(())
+            self.device.write_at(offset, bytes)
+        }
+
+        fn flush(&self) -> fs_core::Result<()> {
+            self.device.flush()
         }
     }
 
-    fn formatted_device(block_size: u32) -> Arc<SparseDevice> {
-        let device = Arc::new(SparseDevice::default());
+    fn formatted_device(block_size: u32) -> Arc<FaultyDevice> {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tmp");
+        std::fs::create_dir_all(&root).expect("make the volume root");
+        let volume =
+            FileVolume::new_sparse(&root, crate::mkfs::MIN_DEVICE_BYTES).expect("make a volume");
+        let device = Arc::new(FaultyDevice {
+            device: std::sync::Arc::new(
+                FileDevice::open_rw(volume.path()).expect("open the volume"),
+            ),
+            volume,
+            fail_remote: AtomicBool::new(false),
+        });
         crate::mkfs::format(
             device.as_ref(),
             &crate::mkfs::Options {

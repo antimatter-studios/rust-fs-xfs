@@ -14,55 +14,23 @@
 //! `xfs_repair` make of the same directories is
 //! `tests/leaf_directories_oracle.rs`.
 
-#[path = "common/sparse.rs"]
-mod sparse;
+mod common;
 
+use crate::common::volume::FileVolume;
 use fs_core::{BlockDevice, BlockRead};
 use fs_xfs::Filesystem;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 const BYTES: u64 = 300 * 1024 * 1024;
-const SECTOR: usize = 512;
 
-struct Sparse(Mutex<BTreeMap<u64, Box<[u8; SECTOR]>>>);
-
-impl BlockRead for Sparse {
-    fn read_at(&self, offset: u64, buf: &mut [u8]) -> fs_core::Result<()> {
-        let sectors = self.0.lock().unwrap();
-        let mut done = 0;
-        while done < buf.len() {
-            let at = offset + done as u64;
-            let (sector, within) = (at / SECTOR as u64, (at % SECTOR as u64) as usize);
-            let n = (SECTOR - within).min(buf.len() - done);
-            match sectors.get(&sector) {
-                Some(s) => buf[done..done + n].copy_from_slice(&s[within..within + n]),
-                None => buf[done..done + n].fill(0),
-            }
-            done += n;
-        }
-        Ok(())
-    }
-    fn size_bytes(&self) -> u64 {
-        BYTES
-    }
-}
-
-impl BlockDevice for Sparse {
-    fn write_at(&self, offset: u64, buf: &[u8]) -> fs_core::Result<()> {
-        let mut sectors = self.0.lock().unwrap();
-        sparse::write(&mut sectors, SECTOR, 0, offset, buf);
-        Ok(())
-    }
-    fn is_writable(&self) -> bool {
-        true
-    }
-}
-
-fn mounted() -> Filesystem {
-    let dev = Arc::new(Sparse(Mutex::new(BTreeMap::new())));
+/// A fresh volume, on disk, formatted and mounted for writing.
+fn mounted() -> (FileVolume, Filesystem) {
+    let volume = FileVolume::new("leaf-directories", BYTES);
+    let dev = volume.device();
     fs_xfs::mkfs::format(dev.as_ref(), &fs_xfs::mkfs::Options::default()).expect("mkfs");
-    Filesystem::mount_rw(dev as Arc<dyn BlockDevice>).expect("mount_rw")
+    let fs = Filesystem::mount_rw(dev as Arc<dyn BlockDevice>).expect("mount_rw");
+    (volume, fs)
 }
 
 fn name(i: usize) -> Vec<u8> {
@@ -101,7 +69,7 @@ fn is_leaf_form(fs: &Filesystem, dir: u64) -> bool {
 
 #[test]
 fn a_directory_grows_into_leaf_form_and_every_name_is_found() {
-    let fs = mounted();
+    let (_volume, fs) = mounted();
     let root = fs.superblock().rootino;
     let (dir, _) = fs.create_directory(root, b"big", 0o040755).expect("mkdir");
     let mut want = BTreeMap::new();
@@ -136,7 +104,7 @@ fn a_directory_grows_into_leaf_form_and_every_name_is_found() {
 
 #[test]
 fn subdirectories_in_a_leaf_form_directory_keep_their_links() {
-    let fs = mounted();
+    let (_volume, fs) = mounted();
     let root = fs.superblock().rootino;
     let (dir, _) = fs.create_directory(root, b"big", 0o040755).expect("mkdir");
     for i in 0..150 {
@@ -151,7 +119,7 @@ fn subdirectories_in_a_leaf_form_directory_keep_their_links() {
 
 #[test]
 fn removing_names_packs_a_leaf_form_directory_back_into_one_block() {
-    let fs = mounted();
+    let (_volume, fs) = mounted();
     let root = fs.superblock().rootino;
     let (dir, _) = fs.create_directory(root, b"big", 0o040755).expect("mkdir");
     let mut want = BTreeMap::new();
@@ -177,7 +145,7 @@ fn removing_names_packs_a_leaf_form_directory_back_into_one_block() {
 
 #[test]
 fn removing_some_names_keeps_leaf_form_with_fewer_data_blocks() {
-    let fs = mounted();
+    let (_volume, fs) = mounted();
     let root = fs.superblock().rootino;
     let (dir, _) = fs.create_directory(root, b"big", 0o040755).expect("mkdir");
     let mut want = BTreeMap::new();
@@ -204,7 +172,7 @@ fn removing_some_names_keeps_leaf_form_with_fewer_data_blocks() {
 
 #[test]
 fn a_name_is_removed_from_a_block_form_directory() {
-    let fs = mounted();
+    let (_volume, fs) = mounted();
     let root = fs.superblock().rootino;
     let (dir, _) = fs
         .create_directory(root, b"middling", 0o040755)
@@ -221,7 +189,7 @@ fn a_name_is_removed_from_a_block_form_directory() {
 
 #[test]
 fn a_subdirectory_is_removed_from_a_leaf_form_parent() {
-    let fs = mounted();
+    let (_volume, fs) = mounted();
     let root = fs.superblock().rootino;
     let (dir, _) = fs.create_directory(root, b"big", 0o040755).expect("mkdir");
     for i in 0..150 {
@@ -238,7 +206,7 @@ fn a_subdirectory_is_removed_from_a_leaf_form_parent() {
 
 #[test]
 fn a_name_is_renamed_in_leaf_and_block_form_directories() {
-    let fs = mounted();
+    let (_volume, fs) = mounted();
     let root = fs.superblock().rootino;
     for (dir_name, count) in [(&b"leafy"[..], 300), (&b"blocky"[..], 40)] {
         let (dir, _) = fs
@@ -270,7 +238,8 @@ fn a_name_is_renamed_in_leaf_and_block_form_directories() {
 
 #[test]
 fn a_create_refuses_a_leaf_block_that_names_another_address() {
-    let dev = Arc::new(Sparse(Mutex::new(BTreeMap::new())));
+    let volume = FileVolume::new("leaf-directories", BYTES);
+    let dev = volume.device();
     fs_xfs::mkfs::format(dev.as_ref(), &fs_xfs::mkfs::Options::default()).expect("mkfs");
     let fs = Filesystem::mount_rw(dev.clone() as Arc<dyn BlockDevice>).expect("mount_rw");
     let leaf_at = {

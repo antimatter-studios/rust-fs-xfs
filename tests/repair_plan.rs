@@ -9,71 +9,65 @@
 //! ownership that two structures claim.
 //!
 //! These cases need no tool and no fixture: the volume is made by this
-//! crate's own `mkfs` on a sparse in-memory device. What the reference
+//! crate's own `mkfs` on a sparse temporary file. What the reference
 //! tools say about real damage is `tests/cli_repair_plan_oracle.rs`.
 
-#[path = "common/sparse.rs"]
-mod sparse;
+mod common;
 
-use fs_core::{BlockDevice, BlockRead};
+use crate::common::volume::FileVolume;
+use fs_core::{BlockDevice, BlockRead, FileDevice};
 use fs_xfs::check::{Code, Report};
 use fs_xfs::repair::{self, Exclusive, Proposal, Rule, Status};
 use fs_xfs::Filesystem;
-use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 const BYTES: u64 = 300 * 1024 * 1024;
 const SECTOR: u64 = 512;
 
-/// A device that keeps only the sectors written to it, and counts every
-/// write and flush made after it is armed.
-struct Sparse {
-    sectors: Mutex<BTreeMap<u64, Vec<u8>>>,
+/// A volume on disk whose device counts every write and flush made after
+/// it is armed.
+struct Armed {
+    dev: Arc<FileDevice>,
     armed: std::sync::atomic::AtomicBool,
     writes: AtomicU64,
+    // Last, so the device is closed before the file is removed.
+    _volume: FileVolume,
 }
 
-impl Sparse {
+impl Armed {
     fn new() -> Arc<Self> {
-        Arc::new(Sparse {
-            sectors: Mutex::new(BTreeMap::new()),
+        let volume = FileVolume::new("repair-plan", BYTES);
+        Arc::new(Armed {
+            dev: volume.device(),
             armed: false.into(),
             writes: AtomicU64::new(0),
+            _volume: volume,
         })
     }
 }
 
-impl BlockRead for Sparse {
+impl BlockRead for Armed {
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> fs_core::Result<()> {
-        let sectors = self.sectors.lock().unwrap();
-        for (i, byte) in buf.iter_mut().enumerate() {
-            let at = offset + i as u64;
-            *byte = sectors
-                .get(&(at / SECTOR))
-                .map_or(0, |s| s[(at % SECTOR) as usize]);
-        }
-        Ok(())
+        self.dev.read_at(offset, buf)
     }
     fn size_bytes(&self) -> u64 {
-        BYTES
+        self.dev.size_bytes()
     }
 }
 
-impl BlockDevice for Sparse {
+impl BlockDevice for Armed {
     fn write_at(&self, offset: u64, buf: &[u8]) -> fs_core::Result<()> {
         if self.armed.load(Ordering::SeqCst) {
             self.writes.fetch_add(1, Ordering::SeqCst);
         }
-        let mut sectors = self.sectors.lock().unwrap();
-        sparse::write(&mut sectors, SECTOR as usize, 0, offset, buf);
-        Ok(())
+        self.dev.write_at(offset, buf)
     }
     fn flush(&self) -> fs_core::Result<()> {
         if self.armed.load(Ordering::SeqCst) {
             self.writes.fetch_add(1, Ordering::SeqCst);
         }
-        Ok(())
+        self.dev.flush()
     }
     fn is_writable(&self) -> bool {
         true
@@ -81,21 +75,21 @@ impl BlockDevice for Sparse {
 }
 
 /// A freshly formatted volume, armed so that any later write is counted.
-fn formatted() -> Arc<Sparse> {
-    let dev = Sparse::new();
+fn formatted() -> Arc<Armed> {
+    let dev = Armed::new();
     fs_xfs::mkfs::format(dev.as_ref(), &fs_xfs::mkfs::Options::default()).expect("mkfs");
     dev.armed.store(true, Ordering::SeqCst);
     dev
 }
 
-fn mount(dev: &Arc<Sparse>) -> Filesystem {
+fn mount(dev: &Arc<Armed>) -> Filesystem {
     Filesystem::mount(dev.clone() as Arc<dyn BlockRead>).expect("mount")
 }
 
 /// Set `bits` in the primary superblock's 32-bit field at `offset`, and
 /// stamp a checksum that covers the change, so the edit is the feature it
 /// names and not a checksum failure.
-fn set_sb_bits(dev: &Arc<Sparse>, offset: usize, bits: u32) {
+fn set_sb_bits(dev: &Arc<Armed>, offset: usize, bits: u32) {
     dev.armed.store(false, Ordering::SeqCst);
     let mut sb = vec![0u8; SECTOR as usize];
     dev.read_at(0, &mut sb).unwrap();

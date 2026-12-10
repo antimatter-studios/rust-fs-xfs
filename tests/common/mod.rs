@@ -79,6 +79,7 @@ pub mod freed_tree_block;
 pub mod image;
 pub mod sparse;
 pub mod unsynced;
+pub mod volume;
 
 /// Where `scripts/vm-setup.sh` installs the xfsprogs build that knows
 /// parent pointers (6.10 and newer; Debian 12 ships 6.1).

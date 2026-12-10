@@ -18,60 +18,20 @@
 //! bytes copied without an unmount. What the kernel's recovery makes of the
 //! same log is `tests/freed_tree_block_reuse_oracle.rs`.
 
+use crate::common::volume::FileVolume;
 use fs_core::{BlockDevice, BlockRead};
 use fs_xfs::Filesystem;
-use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 mod common;
 use common::freed_tree_block::shrink_then_reuse;
 
 const BYTES: u64 = 400 * 1024 * 1024;
-const SECTOR: usize = 512;
-
-struct Sparse(Mutex<BTreeMap<u64, Box<[u8; SECTOR]>>>);
-
-impl Sparse {
-    /// The device as it stands, as a crash would leave it.
-    fn crashed(&self) -> Sparse {
-        Sparse(Mutex::new(self.0.lock().unwrap().clone()))
-    }
-}
-
-impl BlockRead for Sparse {
-    fn read_at(&self, offset: u64, buf: &mut [u8]) -> fs_core::Result<()> {
-        let sectors = self.0.lock().unwrap();
-        let mut done = 0;
-        while done < buf.len() {
-            let at = offset + done as u64;
-            let (sector, within) = (at / SECTOR as u64, (at % SECTOR as u64) as usize);
-            let n = (SECTOR - within).min(buf.len() - done);
-            match sectors.get(&sector) {
-                Some(s) => buf[done..done + n].copy_from_slice(&s[within..within + n]),
-                None => buf[done..done + n].fill(0),
-            }
-            done += n;
-        }
-        Ok(())
-    }
-    fn size_bytes(&self) -> u64 {
-        BYTES
-    }
-}
-
-impl BlockDevice for Sparse {
-    fn write_at(&self, offset: u64, buf: &[u8]) -> fs_core::Result<()> {
-        common::sparse::write(&mut self.0.lock().unwrap(), SECTOR, 0, offset, buf);
-        Ok(())
-    }
-    fn is_writable(&self) -> bool {
-        true
-    }
-}
 
 #[test]
 fn a_file_given_a_block_a_shrunk_tree_freed_reads_back_after_a_crash() {
-    let dev = Arc::new(Sparse(Mutex::new(BTreeMap::new())));
+    let volume = FileVolume::new("freed-tree-block-reuse", BYTES);
+    let dev = volume.device();
     let options = fs_xfs::mkfs::Options {
         block_size: 1024,
         agcount: Some(1),
@@ -83,10 +43,11 @@ fn a_file_given_a_block_a_shrunk_tree_freed_reads_back_after_a_crash() {
     let (inode, raw) = fs.read_inode_raw(landed.ino).expect("inode");
     let live = fs.read_file(&inode, &raw).expect("read");
 
-    // THE CRASH: the device as it stands, never unmounted.
-    let crashed = Arc::new(dev.crashed());
+    // THE CRASH: the volume as it stands, never unmounted.
+    let crashed = volume.snapshot();
     drop(fs);
-    let after = Filesystem::mount(crashed as Arc<dyn BlockRead>).expect("mount after the crash");
+    let after =
+        Filesystem::mount(crashed.device() as Arc<dyn BlockRead>).expect("mount after the crash");
     let (inode, raw) = after
         .read_inode_raw(landed.ino)
         .expect("inode after recovery");

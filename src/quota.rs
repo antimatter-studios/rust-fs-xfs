@@ -284,6 +284,7 @@ fn usage_after(current: u64, delta: i64, what: &str) -> Result<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fs_core::test_support::FileVolume;
 
     #[test]
     fn linux_dquot_chunk_addresses_keep_padding_between_blocks() {
@@ -309,60 +310,17 @@ mod tests {
         record[DQ_CRC..DQ_CRC + 4].copy_from_slice(&crc.to_le_bytes());
     }
 
-    // Sparse pages keep the formatter's 320 MiB device and 64 MiB log
+    // A sparse file keeps the formatter's 320 MiB device and 64 MiB log
     // inexpensive without fixtures, a VM, or host filesystem tools.
-    #[derive(Default)]
-    struct MemoryDevice(std::sync::Mutex<BTreeMap<u64, Vec<u8>>>);
+    const VOLUME_BYTES: u64 = 320 * 1024 * 1024;
 
-    impl fs_core::BlockRead for MemoryDevice {
-        fn read_at(&self, offset: u64, buf: &mut [u8]) -> fs_core::Result<()> {
-            let pages = self.0.lock().unwrap();
-            let mut done = 0;
-            while done < buf.len() {
-                let at = offset as usize + done;
-                let within = at % 4096;
-                let count = (4096 - within).min(buf.len() - done);
-                if let Some(page) = pages.get(&(at as u64 / 4096)) {
-                    buf[done..done + count].copy_from_slice(&page[within..within + count]);
-                } else {
-                    buf[done..done + count].fill(0);
-                }
-                done += count;
-            }
-            Ok(())
-        }
-
-        fn size_bytes(&self) -> u64 {
-            320 * 1024 * 1024
-        }
-    }
-
-    impl fs_core::BlockDevice for MemoryDevice {
-        fn write_at(&self, offset: u64, buf: &[u8]) -> fs_core::Result<()> {
-            let mut pages = self.0.lock().unwrap();
-            let mut done = 0;
-            while done < buf.len() {
-                let at = offset as usize + done;
-                let within = at % 4096;
-                let count = (4096 - within).min(buf.len() - done);
-                let bytes = &buf[done..done + count];
-                let page_id = at as u64 / 4096;
-                if bytes.iter().any(|byte| *byte != 0) || pages.contains_key(&page_id) {
-                    pages.entry(page_id).or_insert_with(|| vec![0; 4096])[within..within + count]
-                        .copy_from_slice(bytes);
-                }
-                done += count;
-            }
-            Ok(())
-        }
-
-        fn is_writable(&self) -> bool {
-            true
-        }
-    }
-
-    fn quota_filesystem(blocksize: u32) -> (Filesystem, std::sync::Arc<MemoryDevice>, u64, u64) {
-        let dev = std::sync::Arc::new(MemoryDevice::default());
+    fn quota_filesystem(blocksize: u32) -> (Filesystem, FileVolume, u64, u64) {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tmp");
+        std::fs::create_dir_all(&root).expect("make the volume root");
+        let volume = FileVolume::new_sparse(&root, VOLUME_BYTES).expect("make a volume");
+        let dev = std::sync::Arc::new(
+            fs_core::FileDevice::open_rw(volume.path()).expect("open the volume"),
+        );
         crate::mkfs::format(
             dev.as_ref(),
             &crate::mkfs::Options {
@@ -371,7 +329,7 @@ mod tests {
             },
         )
         .unwrap();
-        let mut fs = Filesystem::mount_rw(dev.clone()).unwrap();
+        let mut fs = Filesystem::mount_rw(dev).unwrap();
         let root = fs.sb.rootino;
         let qino = fs.create_file(root, b"quota", 0o600).unwrap().0;
         let mut records = vec![0; blocksize as usize];
@@ -401,7 +359,7 @@ mod tests {
         let qblock = fs.data_extents(&qfile, &qraw).unwrap()[0].startblock;
         fs.sb.uquotino = qino;
         fs.sb.qflags = 3;
-        (fs, dev, victim, qblock)
+        (fs, volume, victim, qblock)
     }
 
     fn block_usage(fs: &Filesystem, qblock: u64, id: usize) -> u64 {
@@ -413,7 +371,7 @@ mod tests {
     #[test]
     fn one_filesystem_block_fits_the_linux_limit_and_truncate_returns_zero() {
         for blocksize in [4096, 2048, 1024] {
-            let (fs, dev, victim, qblock) = quota_filesystem(blocksize);
+            let (fs, volume, victim, qblock) = quota_filesystem(blocksize);
             let payload = vec![0x5a; blocksize as usize];
             fs.write_into_empty_file(victim, &payload)
                 .expect("one filesystem block must fit the Linux one-block limit");
@@ -421,7 +379,13 @@ mod tests {
             assert_eq!(fs.read_path("/victim").unwrap(), payload);
             fs.truncate_to_zero(victim).unwrap();
             assert_eq!(block_usage(&fs, qblock, 1), 0);
-            let before = dev.0.lock().unwrap().clone();
+            let before = FileVolume::snapshot_from(
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("tmp")
+                    .as_path(),
+                volume.path(),
+            )
+            .expect("snapshot the volume");
             let inode_before = fs.read_inode_raw(victim).unwrap().1;
             let free_before = fs.free_extents(0).unwrap();
             let dirty_before = fs.dirty_bytes();
@@ -429,11 +393,23 @@ mod tests {
                 .write_into_empty_file(victim, &vec![0x6b; 2 * blocksize as usize])
                 .expect_err("two filesystem blocks must exceed the one-block limit");
             assert!(error.to_string().contains("hard limit"), "{error}");
-            assert_eq!(
-                *dev.0.lock().unwrap(),
-                before,
-                "refusal changed data or journal"
-            );
+            {
+                use fs_core::{BlockRead, FileDevice};
+                let now = FileDevice::open(volume.path()).expect("open the volume");
+                let was = FileDevice::open(before.path()).expect("open the snapshot");
+                let len = std::fs::metadata(volume.path())
+                    .expect("stat the volume")
+                    .len();
+                let (mut a, mut b) = (vec![0u8; 1 << 20], vec![0u8; 1 << 20]);
+                let mut at = 0u64;
+                while at < len {
+                    let n = ((len - at) as usize).min(a.len());
+                    now.read_at(at, &mut a[..n]).expect("read the volume");
+                    was.read_at(at, &mut b[..n]).expect("read the snapshot");
+                    assert_eq!(a[..n], b[..n], "refusal changed data or journal at {at}");
+                    at += n as u64;
+                }
+            }
             assert_eq!(fs.read_inode_raw(victim).unwrap().1, inode_before);
             assert_eq!(fs.free_extents(0).unwrap(), free_before);
             assert_eq!(fs.dirty_bytes(), dirty_before);
@@ -444,7 +420,7 @@ mod tests {
     #[test]
     fn directory_growth_accounts_filesystem_blocks_at_every_geometry() {
         for blocksize in [4096, 2048, 1024] {
-            let (fs, _, _, qblock) = quota_filesystem(blocksize);
+            let (fs, _volume, _, qblock) = quota_filesystem(blocksize);
             let root = fs.sb.rootino;
             let initial = fs.read_inode(root).unwrap().nblocks;
             // Promotion allocates one 4 KiB directory block; subsequent

@@ -3,6 +3,7 @@
 
 mod common;
 
+use crate::common::volume::FileVolume;
 use fs_core::{BlockDevice, BlockRead, FileDevice};
 use fs_xfs::superblock::{incompat, offsets, ro_compat};
 use fs_xfs::{Error, Filesystem};
@@ -391,42 +392,15 @@ fn realtime_data_mutations_refuse_before_writes_with_named_errors() {
     assert_eq!(device.writes.load(Ordering::SeqCst), 0);
     assert_eq!(fixture_digest(), before);
 }
-/// A sparse in-memory device, for a volume this test makes and dirties.
-struct Memory(std::sync::Mutex<std::collections::BTreeMap<u64, Box<[u8; 512]>>>);
-
-impl BlockRead for Memory {
-    fn read_at(&self, offset: u64, buf: &mut [u8]) -> fs_core::Result<()> {
-        let sectors = self.0.lock().unwrap();
-        for (i, b) in buf.iter_mut().enumerate() {
-            let at = offset + i as u64;
-            *b = sectors
-                .get(&(at / 512))
-                .map_or(0, |s| s[(at % 512) as usize]);
-        }
-        Ok(())
-    }
-    fn size_bytes(&self) -> u64 {
-        300 << 20
-    }
-}
-
-impl BlockDevice for Memory {
-    fn write_at(&self, offset: u64, buf: &[u8]) -> fs_core::Result<()> {
-        let mut sectors = self.0.lock().unwrap();
-        common::sparse::write(&mut sectors, 512, 0, offset, buf);
-        Ok(())
-    }
-    fn is_writable(&self) -> bool {
-        true
-    }
-}
 
 /// A log that needs replay may hold items a log-incompatible bit
 /// describes, which have no recovery here: the read mount refuses it before
 /// reading a record.
 #[test]
 fn a_log_needing_replay_with_a_log_incompat_bit_is_refused() {
-    let dev = Arc::new(Memory(Default::default()));
+    // A volume on disk, which this test makes and dirties.
+    let volume = FileVolume::new("log-incompat", 300 << 20);
+    let dev = volume.device();
     fs_xfs::mkfs::format(dev.as_ref(), &fs_xfs::mkfs::Options::default()).expect("mkfs");
     {
         let fs = Filesystem::mount_rw(dev.clone() as Arc<dyn BlockDevice>).expect("mount_rw");

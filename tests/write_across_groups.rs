@@ -7,59 +7,20 @@
 //! free, read off that group's own free-space tree, has to be placed
 //! across groups.
 //!
-//! The volume is made by this crate's own `mkfs` on an in-memory device.
+//! The volume is made by this crate's own `mkfs` on a sparse volume file.
 //! What the kernel makes of a file placed across groups is
 //! `tests/write_across_groups_oracle.rs`.
 
-#[path = "common/sparse.rs"]
-mod sparse;
+mod common;
 
+use crate::common::volume::FileVolume;
 use fs_core::{BlockDevice, BlockRead};
 use fs_xfs::alloc_btree::{walk_from_agf, Order};
 use fs_xfs::Filesystem;
-use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex};
+use std::collections::BTreeSet;
+use std::sync::Arc;
 
 const BYTES: u64 = 300 * 1024 * 1024;
-const SECTOR: usize = 512;
-
-/// Only the sectors written are kept, copied a sector at a time.
-struct Sparse {
-    sectors: Mutex<BTreeMap<u64, Box<[u8; SECTOR]>>>,
-    bytes: u64,
-}
-
-impl BlockRead for Sparse {
-    fn read_at(&self, offset: u64, buf: &mut [u8]) -> fs_core::Result<()> {
-        let sectors = self.sectors.lock().unwrap();
-        let mut done = 0;
-        while done < buf.len() {
-            let at = offset + done as u64;
-            let (sector, within) = (at / SECTOR as u64, (at % SECTOR as u64) as usize);
-            let n = (SECTOR - within).min(buf.len() - done);
-            match sectors.get(&sector) {
-                Some(s) => buf[done..done + n].copy_from_slice(&s[within..within + n]),
-                None => buf[done..done + n].fill(0),
-            }
-            done += n;
-        }
-        Ok(())
-    }
-    fn size_bytes(&self) -> u64 {
-        self.bytes
-    }
-}
-
-impl BlockDevice for Sparse {
-    fn write_at(&self, offset: u64, buf: &[u8]) -> fs_core::Result<()> {
-        let mut sectors = self.sectors.lock().unwrap();
-        sparse::write(&mut sectors, SECTOR, 0, offset, buf);
-        Ok(())
-    }
-    fn is_writable(&self) -> bool {
-        true
-    }
-}
 
 fn pattern(len: usize) -> Vec<u8> {
     (0..len)
@@ -69,10 +30,8 @@ fn pattern(len: usize) -> Vec<u8> {
 
 #[test]
 fn a_write_larger_than_the_inodes_group_spans_groups() {
-    let dev = Arc::new(Sparse {
-        sectors: Mutex::default(),
-        bytes: BYTES,
-    });
+    let volume = FileVolume::new("write-across-groups", BYTES);
+    let dev = volume.device();
     let opts = fs_xfs::mkfs::Options {
         agcount: Some(4),
         ..fs_xfs::mkfs::Options::default()
@@ -124,6 +83,9 @@ fn a_write_larger_than_the_inodes_group_spans_groups() {
     );
 }
 
+/// The single-extent limit is refused before any of the payload is read
+/// (#728): a write that cannot fit in one extent record must not consume
+/// the source first, so a reader that panics is never reached.
 #[test]
 fn the_single_extent_limit_is_checked_before_reading_any_data() {
     struct Unreadable;
@@ -133,16 +95,14 @@ fn the_single_extent_limit_is_checked_before_reading_any_data() {
         }
     }
 
-    let dev = Arc::new(Sparse {
-        sectors: Mutex::default(),
-        bytes: 9 * 1024 * 1024 * 1024,
-    });
+    let volume = FileVolume::new("write-across-groups-limit", 9 * 1024 * 1024 * 1024);
+    let dev = volume.device();
     let opts = fs_xfs::mkfs::Options {
         agcount: Some(1),
         ..fs_xfs::mkfs::Options::default()
     };
     fs_xfs::mkfs::format(dev.as_ref(), &opts).expect("mkfs");
-    let fs = Filesystem::mount_rw(dev).expect("mount_rw");
+    let fs = Filesystem::mount_rw(dev.clone() as Arc<dyn BlockDevice>).expect("mount_rw");
     let (ino, _) = fs
         .create_file(fs.superblock().rootino, b"big", 0o100644)
         .unwrap();

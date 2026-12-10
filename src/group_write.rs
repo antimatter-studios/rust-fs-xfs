@@ -1405,6 +1405,8 @@ mod tests {
         const FREE_START: u32 = 100;
         const FREE_LEN: u32 = 500;
 
+        // In memory on purpose: one hand-built allocation group of about
+        // 4 MB (1000 blocks), modelling its free-space trees, not a volume.
         struct MemDev(Mutex<Vec<u8>>);
 
         impl fs_core::BlockRead for MemDev {

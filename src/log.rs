@@ -758,6 +758,8 @@ mod tests {
     use super::*;
     use std::sync::Mutex;
 
+    // In memory on purpose: about 80 KiB, a superblock's worth of space
+    // before a sixteen-block log and the log itself, never a volume.
     /// A device backed by a byte vector, so a log can be built exactly.
     struct MemDev(Mutex<Vec<u8>>);
 

@@ -10,66 +10,108 @@
 //! old last block's tail past the old end.
 //!
 //! These cases need no tool and no fixture: the volume is made by this
-//! crate's own `mkfs` on a sparse in-memory device, and each file is
+//! crate's own `mkfs` on a sparse volume file, and each file is
 //! compared byte for byte with a model built alongside it. Unwritten
 //! extents, which only the kernel makes, and the kernel's own reading of
 //! every case are `tests/write_holes_oracle.rs`.
 
-#[path = "common/sparse.rs"]
-mod sparse;
+mod common;
 
-use fs_core::{BlockDevice, BlockRead};
+use crate::common::volume::FileVolume;
+use fs_core::{BlockDevice, BlockRead, FileDevice};
 use fs_xfs::alloc_btree::{walk_from_agf, Order};
 use fs_xfs::{Error, Filesystem};
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+use std::ops::Range;
 use std::sync::{Arc, Mutex};
 
 const BYTES: u64 = 300 * 1024 * 1024;
+
 const SECTOR: u64 = 512;
 
 /// What a sector nobody has written reads as: not zero, so that a block
 /// taken without being zero-filled reads back as this rather than as the
-/// zeros a fresh device would hide the omission behind.
+/// zeros a fresh volume would hide the omission behind.
 const STALE: u8 = 0xEE;
 
-struct Sparse(Mutex<BTreeMap<u64, Vec<u8>>>);
+/// `len` bytes at `offset`, cut at sector boundaries: each piece's sector,
+/// and where it lies in the buffer.
+fn pieces(offset: u64, len: usize) -> impl Iterator<Item = (u64, Range<usize>)> {
+    let mut done = 0;
+    std::iter::from_fn(move || {
+        (done < len).then(|| {
+            let at = offset + done as u64;
+            let n = ((SECTOR - at % SECTOR) as usize).min(len - done);
+            let piece = (at / SECTOR, done..done + n);
+            done += n;
+            piece
+        })
+    })
+}
 
-impl BlockRead for Sparse {
+/// A volume on disk whose unwritten sectors read as [`STALE`]. Only a
+/// sector something wrote is read from the file; the rest are STALE without
+/// ever being written.
+struct Stale {
+    file: Arc<FileDevice>,
+    written: Mutex<BTreeSet<u64>>,
+    /// Removes the file when the device goes.
+    _volume: FileVolume,
+}
+
+impl Stale {
+    fn new(volume: FileVolume) -> Self {
+        Stale {
+            file: volume.device(),
+            written: Mutex::new(BTreeSet::new()),
+            _volume: volume,
+        }
+    }
+
+    /// Drop what is held for `len` bytes at `offset`, both multiples of
+    /// [`SECTOR`], so they read as [`STALE`] again.
+    fn forget(&self, offset: u64, len: u64) {
+        let mut written = self.written.lock().unwrap();
+        let held: Vec<u64> = written
+            .range(offset / SECTOR..(offset + len) / SECTOR)
+            .copied()
+            .collect();
+        for sector in held {
+            written.remove(&sector);
+        }
+    }
+}
+
+impl BlockRead for Stale {
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> fs_core::Result<()> {
-        let sectors = self.0.lock().unwrap();
-        for (i, byte) in buf.iter_mut().enumerate() {
-            let at = offset + i as u64;
-            *byte = sectors
-                .get(&(at / SECTOR))
-                .map_or(STALE, |s| s[(at % SECTOR) as usize]);
+        self.file.read_at(offset, buf)?;
+        let written = self.written.lock().unwrap();
+        for (sector, piece) in pieces(offset, buf.len()) {
+            if !written.contains(&sector) {
+                buf[piece].fill(STALE);
+            }
         }
         Ok(())
     }
     fn size_bytes(&self) -> u64 {
-        BYTES
+        self.file.size_bytes()
     }
 }
 
-impl Sparse {
-    /// Drop what is held for `len` bytes at `offset`, both multiples of
-    /// [`SECTOR`], so they read as [`STALE`] again.
-    fn forget(&self, offset: u64, len: u64) {
-        let mut sectors = self.0.lock().unwrap();
-        let held: Vec<u64> = sectors
-            .range(offset / SECTOR..(offset + len) / SECTOR)
-            .map(|(&sector, _)| sector)
-            .collect();
-        for sector in held {
-            sectors.remove(&sector);
-        }
-    }
-}
-
-impl BlockDevice for Sparse {
+impl BlockDevice for Stale {
     fn write_at(&self, offset: u64, buf: &[u8]) -> fs_core::Result<()> {
-        let mut sectors = self.0.lock().unwrap();
-        sparse::write(&mut sectors, SECTOR as usize, STALE, offset, buf);
-        Ok(())
+        let mut written = self.written.lock().unwrap();
+        for (sector, piece) in pieces(offset, buf.len()) {
+            // A sector written in part holds STALE in the rest of it.
+            if written.insert(sector) && piece.len() < SECTOR as usize {
+                self.file
+                    .write_at(sector * SECTOR, &[STALE; SECTOR as usize])?;
+            }
+        }
+        self.file.write_at(offset, buf)
+    }
+    fn flush(&self) -> fs_core::Result<()> {
+        self.file.flush()
     }
     fn is_writable(&self) -> bool {
         true
@@ -78,7 +120,7 @@ impl BlockDevice for Sparse {
 
 /// Every free run of the volume, as a byte offset and a length, read off
 /// each group's own free-space tree.
-fn free_runs(dev: &Sparse, fs: &Filesystem) -> Vec<(u64, u64)> {
+fn free_runs(dev: &Stale, fs: &Filesystem) -> Vec<(u64, u64)> {
     let sb = fs.superblock().clone();
     let bs = u64::from(sb.blocksize);
     let mut runs = Vec::new();
@@ -100,22 +142,21 @@ fn free_runs(dev: &Sparse, fs: &Filesystem) -> Vec<(u64, u64)> {
     runs
 }
 
-/// A mounted volume on a device whose unwritten sectors read as
-/// [`STALE`], so every free block holds bytes a skipped zero-fill would
-/// expose.
-fn mounted() -> (Arc<Sparse>, Filesystem) {
-    let dev = Arc::new(Sparse(Mutex::new(BTreeMap::new())));
+/// A mounted volume, on disk, whose every free block reads as [`STALE`].
+fn mounted() -> (Arc<Stale>, Filesystem) {
+    let dev = Arc::new(Stale::new(FileVolume::new("write-through-holes", BYTES)));
     fs_xfs::mkfs::format(dev.as_ref(), &fs_xfs::mkfs::Options::default()).expect("mkfs");
     // A sector nobody holds reads as STALE already. The first free blocks
     // are inside the megabyte mkfs zeroed, so what the device holds for the
     // free blocks, read off the volume's own free-space tree, is dropped
     // before the volume is mounted for writing. Nothing is written: a free
-    // run is most of a group.
+    // run is up to a whole group.
     {
         let fs = Filesystem::mount(dev.clone() as Arc<dyn BlockRead>).expect("mount");
         for (at, len) in free_runs(&dev, &fs) {
             dev.forget(at, len);
         }
+        dev.flush().expect("flush");
     }
     let fs = Filesystem::mount_rw(dev.clone() as Arc<dyn BlockDevice>).expect("mount_rw");
     (dev, fs)
@@ -195,12 +236,23 @@ fn every_free_block_of_a_mounted_volume_reads_as_stale() {
 fn a_mounted_volume_holds_nothing_for_its_free_blocks() {
     let (dev, fs) = mounted();
     let runs = free_runs(&dev, &fs);
-    let sectors = dev.0.lock().unwrap();
+    let written = dev.written.lock().unwrap();
     let held: usize = runs
         .iter()
-        .map(|&(at, len)| sectors.range(at / SECTOR..(at + len) / SECTOR).count())
+        .map(|&(at, len)| written.range(at / SECTOR..(at + len) / SECTOR).count())
         .sum();
     assert_eq!(held, 0, "sectors held for free blocks");
+}
+
+#[test]
+fn a_sector_written_in_part_keeps_stale_around_the_bytes_written() {
+    let dev = Stale::new(FileVolume::new("part-sector", 4 * SECTOR));
+    dev.write_at(SECTOR - 2, &[1, 2, 3, 4]).expect("write");
+    let mut got = vec![0u8; 4 * SECTOR as usize];
+    dev.read_at(0, &mut got).expect("read");
+    let mut want = vec![STALE; 4 * SECTOR as usize];
+    want[SECTOR as usize - 2..SECTOR as usize + 2].copy_from_slice(&[1, 2, 3, 4]);
+    assert_eq!(got, want);
 }
 
 #[test]
