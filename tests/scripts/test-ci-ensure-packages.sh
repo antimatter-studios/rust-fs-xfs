@@ -98,18 +98,18 @@ fi
 mkdir -p "$work/workflows"
 cp "$repo"/.github/workflows/*.yml "$work/workflows/"
 
-sed -i 's/ --via [^ ]*//' "$work/workflows/ci.yml"
+sed -i.bak 's/ --via [^ ]*//' "$work/workflows/ci.yml" && rm "$work/workflows/ci.yml.bak"
 if [[ -z "$(calls_without_via "$work/workflows")" ]]; then
     fail "the call-site guard passes a copy that calls the script without --via"
 fi
 cp "$repo"/.github/workflows/*.yml "$work/workflows/"
-sed -i 's/\.\.\/rust-fs-core\/scripts\/ci-ensure-packages\.sh/scripts\/ci-ensure-packages.sh/' \
-    "$work/workflows/ci.yml"
+sed -i.bak 's/\.\.\/rust-fs-core\/scripts\/ci-ensure-packages\.sh/scripts\/ci-ensure-packages.sh/' \
+    "$work/workflows/ci.yml" && rm "$work/workflows/ci.yml.bak"
 if [[ -z "$(copies_in_the_caller "$work/workflows")" ]]; then
     fail "the in-place guard passes a copy that runs the caller's own script"
 fi
 cp "$repo"/.github/workflows/*.yml "$work/workflows/"
-sed -i 's/ci-ensure-packages\.sh/apt-get install/' "$work/workflows/ci.yml"
+sed -i.bak 's/ci-ensure-packages\.sh/apt-get install/' "$work/workflows/ci.yml" && rm "$work/workflows/ci.yml.bak"
 if [[ -z "$(reaches_apt_directly "$work/workflows")" ]]; then
     fail "the apt-get guard passes a copy that installs by itself"
 fi
