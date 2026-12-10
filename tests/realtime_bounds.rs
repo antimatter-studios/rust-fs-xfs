@@ -16,7 +16,9 @@
 //! zeroed allocation is lazy on Linux, so a test that only waited for an
 //! abort could pass on one machine and kill the run on another.
 
-use fs_core::test_support::FileVolume;
+mod common;
+
+use crate::common::volume::FileVolume;
 use fs_core::{BlockDevice, BlockRead};
 use fs_xfs::superblock::offsets as sbo;
 use fs_xfs::Filesystem;
@@ -89,7 +91,7 @@ fn volume() -> FileVolume {
 #[test]
 fn checking_a_claimed_realtime_section_allocates_what_files_map_not_what_it_claims() {
     let volume = volume();
-    let fs = Filesystem::mount(volume.read_only() as Arc<dyn BlockRead>).expect("mount");
+    let fs = Filesystem::mount(Arc::new(volume.read_only()) as Arc<dyn BlockRead>).expect("mount");
     assert_eq!(
         fs.superblock().rextents,
         REXTENTS,

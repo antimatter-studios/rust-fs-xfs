@@ -18,7 +18,7 @@
 //! bytes copied without an unmount. What the kernel's recovery makes of the
 //! same log is `tests/freed_tree_block_reuse_oracle.rs`.
 
-use fs_core::test_support::FileVolume;
+use crate::common::volume::FileVolume;
 use fs_core::{BlockDevice, BlockRead};
 use fs_xfs::Filesystem;
 use std::sync::Arc;

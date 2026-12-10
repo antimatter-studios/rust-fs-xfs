@@ -7,7 +7,9 @@
 //! inheritance on create against the kernel's is
 //! `tests/create_default_acl_oracle.rs`.
 
-use fs_core::test_support::FileVolume;
+mod common;
+
+use crate::common::volume::FileVolume;
 use fs_core::BlockDevice;
 use fs_xfs::acl::{AclEntry, AclKind};
 use fs_xfs::format::acl::tag;

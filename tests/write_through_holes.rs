@@ -15,7 +15,9 @@
 //! extents, which only the kernel makes, and the kernel's own reading of
 //! every case are `tests/write_holes_oracle.rs`.
 
-use fs_core::test_support::FileVolume;
+mod common;
+
+use crate::common::volume::FileVolume;
 use fs_core::{BlockDevice, BlockRead, FileDevice};
 use fs_xfs::alloc_btree::{walk_from_agf, Order};
 use fs_xfs::{Error, Filesystem};

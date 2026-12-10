@@ -14,7 +14,7 @@
 mod common;
 
 use common::scratch::{copy_sparsely, WriteAt};
-use fs_core::test_support::FileVolume;
+use crate::common::volume::FileVolume;
 use std::fs::File;
 
 const LEN: u64 = 64 << 20;

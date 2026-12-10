@@ -8,7 +8,9 @@
 //! record. What `xfs_repair -n` and `xfs_logprint` make of it is
 //! `tests/clean_unmount_oracle.rs`.
 
-use fs_core::test_support::FileVolume;
+mod common;
+
+use crate::common::volume::FileVolume;
 use fs_core::{BlockDevice, BlockRead};
 use fs_xfs::log::LogState;
 use fs_xfs::Filesystem;
@@ -65,7 +67,7 @@ fn an_unmounted_volume_has_a_clean_log() {
 #[test]
 fn what_was_written_reads_back_and_the_counters_agree() {
     let (volume, files) = written_and_unmounted();
-    let fs = Filesystem::mount(volume.read_only() as Arc<dyn BlockRead>).expect("mount");
+    let fs = Filesystem::mount(Arc::new(volume.read_only()) as Arc<dyn BlockRead>).expect("mount");
     for (path, data) in &files {
         assert!(
             &fs.read_path(path).expect(path) == data,

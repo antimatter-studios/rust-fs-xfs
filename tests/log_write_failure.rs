@@ -20,7 +20,9 @@
 //! can fail one flush. What the kernel makes of the result is
 //! `tests/torn_checkpoint_oracle.rs`.
 
-use fs_core::test_support::FileVolume;
+mod common;
+
+use crate::common::volume::FileVolume;
 use fs_core::{BlockDevice, BlockRead, FileDevice};
 use fs_xfs::{Error, Filesystem};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};

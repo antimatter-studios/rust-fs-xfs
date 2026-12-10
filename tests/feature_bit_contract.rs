@@ -3,7 +3,7 @@
 
 mod common;
 
-use fs_core::test_support::FileVolume;
+use crate::common::volume::FileVolume;
 use fs_core::{BlockDevice, BlockRead, FileDevice};
 use fs_xfs::superblock::{incompat, offsets, ro_compat};
 use fs_xfs::{Error, Filesystem};

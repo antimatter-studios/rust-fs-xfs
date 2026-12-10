@@ -78,6 +78,7 @@ use std::sync::OnceLock;
 pub mod freed_tree_block;
 pub mod image;
 pub mod sparse;
+pub mod volume;
 pub mod unsynced;
 
 /// Where `scripts/vm-setup.sh` installs the xfsprogs build that knows
