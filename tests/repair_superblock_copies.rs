@@ -8,7 +8,9 @@
 //! written. What `xfs_db` and `xfs_repair -n` make of a repair is
 //! `tests/cli_superblock_repair_oracle.rs`.
 
-use fs_core::test_support::FileVolume;
+mod common;
+
+use crate::common::volume::FileVolume;
 use fs_core::{BlockDevice, BlockRead, FileDevice};
 use fs_xfs::check::Code;
 use fs_xfs::repair::{apply, plan, Exclusive, Status};

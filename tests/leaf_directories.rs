@@ -14,7 +14,9 @@
 //! `xfs_repair` make of the same directories is
 //! `tests/leaf_directories_oracle.rs`.
 
-use fs_core::test_support::FileVolume;
+mod common;
+
+use crate::common::volume::FileVolume;
 use fs_core::{BlockDevice, BlockRead};
 use fs_xfs::Filesystem;
 use std::collections::{BTreeMap, BTreeSet};

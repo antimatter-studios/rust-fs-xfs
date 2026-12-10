@@ -315,8 +315,12 @@ mod tests {
     const VOLUME_BYTES: u64 = 320 * 1024 * 1024;
 
     fn quota_filesystem(blocksize: u32) -> (Filesystem, FileVolume, u64, u64) {
-        let volume = FileVolume::new("quota", VOLUME_BYTES);
-        let dev = volume.device();
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tmp");
+        std::fs::create_dir_all(&root).expect("make the volume root");
+        let volume = FileVolume::new_sparse(&root, VOLUME_BYTES).expect("make a volume");
+        let dev = std::sync::Arc::new(
+            fs_core::FileDevice::open_rw(volume.path()).expect("open the volume"),
+        );
         crate::mkfs::format(
             dev.as_ref(),
             &crate::mkfs::Options {
@@ -375,7 +379,13 @@ mod tests {
             assert_eq!(fs.read_path("/victim").unwrap(), payload);
             fs.truncate_to_zero(victim).unwrap();
             assert_eq!(block_usage(&fs, qblock, 1), 0);
-            let before = volume.snapshot();
+            let before = FileVolume::snapshot_from(
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("tmp")
+                    .as_path(),
+                volume.path(),
+            )
+            .expect("snapshot the volume");
             let inode_before = fs.read_inode_raw(victim).unwrap().1;
             let free_before = fs.free_extents(0).unwrap();
             let dirty_before = fs.dirty_bytes();
@@ -383,7 +393,23 @@ mod tests {
                 .write_into_empty_file(victim, &vec![0x6b; 2 * blocksize as usize])
                 .expect_err("two filesystem blocks must exceed the one-block limit");
             assert!(error.to_string().contains("hard limit"), "{error}");
-            assert!(volume.same_as(&before), "refusal changed data or journal");
+            {
+                use fs_core::{BlockRead, FileDevice};
+                let now = FileDevice::open(volume.path()).expect("open the volume");
+                let was = FileDevice::open(before.path()).expect("open the snapshot");
+                let len = std::fs::metadata(volume.path())
+                    .expect("stat the volume")
+                    .len();
+                let (mut a, mut b) = (vec![0u8; 1 << 20], vec![0u8; 1 << 20]);
+                let mut at = 0u64;
+                while at < len {
+                    let n = ((len - at) as usize).min(a.len());
+                    now.read_at(at, &mut a[..n]).expect("read the volume");
+                    was.read_at(at, &mut b[..n]).expect("read the snapshot");
+                    assert_eq!(a[..n], b[..n], "refusal changed data or journal at {at}");
+                    at += n as u64;
+                }
+            }
             assert_eq!(fs.read_inode_raw(victim).unwrap().1, inode_before);
             assert_eq!(fs.free_extents(0).unwrap(), free_before);
             assert_eq!(fs.dirty_bytes(), dirty_before);

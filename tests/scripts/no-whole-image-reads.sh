@@ -34,6 +34,8 @@ REVIEWED='tests/common/mod.rs'
 REVIEWED_DEVICES='
 src/check/quota_tests.rs:Device
 src/cli/xfs/fs.rs:Preview
+# The block chunks a preview write touches, replayed over a real device.
+src/cli/xfs/fs.rs:Cut
 src/directory_repair.rs:Proposed
 src/group_write.rs:MemDev
 src/log.rs:MemDev
@@ -43,6 +45,10 @@ src/overlay.rs:Overlay
 src/overlay.rs:Writes
 src/write.rs:MemDev
 tests/feature_bit_contract.rs:Probe
+# A sparse in-memory device whose own doc says the volume is made and
+# filled thousands of times over, which on a file costs a minute of syncs
+# (rust-fs-xfs#706); it holds only the blocks the test wrote.
+tests/inode_log_cluster.rs:Counted
 tests/fs_refusals.rs:ScratchOverlay
 '
 

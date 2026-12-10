@@ -3548,7 +3548,9 @@ fn as_version(raw: &str) -> Option<String> {
 /// it because a lock is a pin too -- the one cargo actually builds from
 /// when nothing passes `--locked`.
 const FILES_THAT_PIN_AM_FS_CORE: &[(&str, usize)] = &[
-    ("Cargo.toml", 1),
+    // Twice: the dependency, and the test-support dev-dependency the
+    // suites read their volumes through.
+    ("Cargo.toml", 2),
     ("Cargo.lock", 1),
     ("fuzz/Cargo.lock", 1),
     ("chores.yml", 1),

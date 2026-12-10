@@ -28,7 +28,9 @@
 //! `a_free_space_btree_that_cannot_be_walked_is_a_partial_scan` in
 //! `tests/cli_fsck_oracle.rs`.
 
-use fs_core::test_support::FileVolume;
+mod common;
+
+use crate::common::volume::FileVolume;
 use fs_core::{BlockDevice, BlockRead, FileDevice};
 use fs_xfs::check::{Code, Report, Scan};
 use fs_xfs::Filesystem;

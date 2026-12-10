@@ -7,7 +7,9 @@
 //! kernel and `xfs_repair -n` make of every kind of directory repair is
 //! `tests/cli_directory_repair_kernel.rs`.
 
-use fs_core::test_support::FileVolume;
+mod common;
+
+use crate::common::volume::FileVolume;
 use fs_core::{BlockDevice, BlockRead, FileDevice};
 use fs_xfs::repair::{apply, plan, Exclusive, Status};
 use fs_xfs::Filesystem;

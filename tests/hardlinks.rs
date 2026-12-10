@@ -10,7 +10,9 @@
 //! crate's own `mkfs` on a sparse volume file. What the kernel and
 //! `xfs_repair` make of the same links is `tests/hardlinks_oracle.rs`.
 
-use fs_core::test_support::FileVolume;
+mod common;
+
+use crate::common::volume::FileVolume;
 use fs_core::BlockDevice;
 use fs_xfs::{Error, Filesystem};
 use std::sync::Arc;

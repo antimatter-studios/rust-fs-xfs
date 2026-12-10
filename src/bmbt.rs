@@ -911,7 +911,7 @@ mod tests {
     fn assert_read_rejects_bad_leaf_boundary(left: Extent, right: Extent) {
         use crate::inode::{offsets as di, Inode, XFS_DINODE_MAGIC, XFS_DINODE_V3_SIZE};
         use fs_core::test_support::FileVolume;
-        use fs_core::{BlockDevice, BlockRead};
+        use fs_core::{BlockDevice, BlockRead, FileDevice};
         use std::sync::Arc;
 
         let sb = v5_superblock();
@@ -931,8 +931,10 @@ mod tests {
         raw[di::CRC..di::CRC + 4].copy_from_slice(&crc.to_le_bytes());
         let inode = Inode::parse(&raw, &sb, ino).unwrap();
 
-        let volume = FileVolume::new("bmbt-leaf-boundary", 128 * BLOCK_SIZE as u64);
-        let device = volume.device();
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tmp");
+        std::fs::create_dir_all(&root).expect("make the volume root");
+        let volume = FileVolume::new_sparse(&root, 128 * BLOCK_SIZE as u64).expect("make a volume");
+        let device = Arc::new(FileDevice::open_rw(volume.path()).expect("open the volume"));
         device
             .write_at(42 * BLOCK_SIZE as u64, &leaf(&sb, ino, 42, &[left]))
             .unwrap();

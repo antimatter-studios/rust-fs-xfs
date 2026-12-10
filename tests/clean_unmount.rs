@@ -8,7 +8,9 @@
 //! record. What `xfs_repair -n` and `xfs_logprint` make of it is
 //! `tests/clean_unmount_oracle.rs`.
 
-use fs_core::test_support::FileVolume;
+mod common;
+
+use crate::common::volume::FileVolume;
 use fs_core::{BlockDevice, BlockRead};
 use fs_xfs::log::LogState;
 use fs_xfs::Filesystem;

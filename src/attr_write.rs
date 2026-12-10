@@ -1320,7 +1320,9 @@ mod tests {
 
     impl BlockRead for FaultyDevice {
         fn size_bytes(&self) -> u64 {
-            self.volume.len()
+            std::fs::metadata(self.volume.path())
+                .expect("stat the volume")
+                .len()
         }
 
         fn read_at(&self, offset: u64, bytes: &mut [u8]) -> fs_core::Result<()> {
@@ -1352,9 +1354,14 @@ mod tests {
     }
 
     fn formatted_device(block_size: u32) -> Arc<FaultyDevice> {
-        let volume = FileVolume::new("attr-write", crate::mkfs::MIN_DEVICE_BYTES);
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tmp");
+        std::fs::create_dir_all(&root).expect("make the volume root");
+        let volume =
+            FileVolume::new_sparse(&root, crate::mkfs::MIN_DEVICE_BYTES).expect("make a volume");
         let device = Arc::new(FaultyDevice {
-            device: volume.device(),
+            device: std::sync::Arc::new(
+                FileDevice::open_rw(volume.path()).expect("open the volume"),
+            ),
             volume,
             fail_remote: AtomicBool::new(false),
         });

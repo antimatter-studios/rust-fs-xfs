@@ -12,7 +12,9 @@
 //! crate's own `mkfs` on a sparse temporary file. What the reference
 //! tools say about real damage is `tests/cli_repair_plan_oracle.rs`.
 
-use fs_core::test_support::FileVolume;
+mod common;
+
+use crate::common::volume::FileVolume;
 use fs_core::{BlockDevice, BlockRead, FileDevice};
 use fs_xfs::check::{Code, Report};
 use fs_xfs::repair::{self, Exclusive, Proposal, Rule, Status};
