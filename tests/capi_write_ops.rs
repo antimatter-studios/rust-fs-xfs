@@ -12,8 +12,8 @@
 
 mod common;
 
-use fs_core::ffi::FsCoreDevice;
 use crate::common::volume::FileVolume;
+use fs_core::ffi::FsCoreDevice;
 use fs_core::{BlockDevice, BlockRead, FileDevice};
 use fs_xfs::capi::*;
 use fs_xfs::Filesystem;

@@ -13,8 +13,8 @@
 
 mod common;
 
-use common::scratch::{copy_sparsely, WriteAt};
 use crate::common::volume::FileVolume;
+use common::scratch::{copy_sparsely, WriteAt};
 use std::fs::File;
 
 const LEN: u64 = 64 << 20;
