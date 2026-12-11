@@ -53,4 +53,4 @@ jobs:
           echo "latest now points at $newest ($want), was ${have:-nothing}"
       - name: Report what the job held
         if: always()
-        run: scripts/job-memory.sh report
+        run: scripts/job-memory.sh report 4096

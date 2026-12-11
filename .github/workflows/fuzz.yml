@@ -135,4 +135,4 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p tmp/logs
-          scripts/job-memory.sh report 2>&1 | tee tmp/logs/job-memory.txt
+          scripts/job-memory.sh report 4096 2>&1 | tee tmp/logs/job-memory.txt
