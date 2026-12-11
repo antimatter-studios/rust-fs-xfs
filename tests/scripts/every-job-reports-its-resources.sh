@@ -15,13 +15,20 @@
 # that only picks a runner has no checkout either, so neither can run the
 # scripts -- both are measured once where the work actually runs. Nor can a
 # job whose only checkout is of another repository (a `repository:` key).
+#
+# EVERY REPORT IS HELD TO 4096 MiB, named in the call (#642). Without a
+# LIMIT_MIB argument `report` judges against the cgroup's own `memory.max`,
+# and four guest jobs run on runners whose cgroup sets none: they printed
+# `limit none` and could hold any amount without failing. The owner's
+# budget is 4 GiB for every job, guest included, whatever the runner sets.
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
 cd "$REPO"
 
 python3 - <<'PY'
-import glob, pathlib, sys, yaml
+import glob, pathlib, re, sys, yaml
+LIMIT='4096'
 bad=[]
 for path in sorted(glob.glob('.github/workflows/*.yml')):
     doc=yaml.safe_load(pathlib.Path(path).read_text())
@@ -40,6 +47,11 @@ for path in sorted(glob.glob('.github/workflows/*.yml')):
             bad.append(f'{path} job {name}: no "Sample the memory the job holds" step')
         if 'job-memory.sh report' not in text:
             bad.append(f'{path} job {name}: no "Memory the job held" step')
+        runs=' '.join(str(step.get('run','')) for step in steps)
+        for limit in re.findall(r'job-memory\.sh report(?:[ \t]+([0-9]+)(?![0-9>]))?', runs):
+            if limit != LIMIT:
+                bad.append(f'{path} job {name}: "job-memory.sh report" is judged against '
+                           f'{limit or "the cgroup memory.max"}, not {LIMIT} MiB')
 print('\n'.join(bad))
 sys.exit(bool(bad))
 PY
