@@ -249,7 +249,7 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p tmp/logs
-          scripts/job-memory.sh report 2>&1 | tee tmp/logs/job-memory.txt
+          scripts/job-memory.sh report 4096 2>&1 | tee tmp/logs/job-memory.txt
 
   # THE DEPENDENCIES ARE THE NEWEST RELEASE, always (owner policy): a
   # dependency here is a range, so Cargo.lock is the only place a version is
@@ -302,7 +302,7 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p tmp/logs
-          scripts/job-memory.sh report 2>&1 | tee tmp/logs/job-memory.txt
+          scripts/job-memory.sh report 4096 2>&1 | tee tmp/logs/job-memory.txt
 
   unit-gate:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
@@ -412,7 +412,7 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p tmp/logs
-          scripts/job-memory.sh report 2>&1 | tee tmp/logs/job-memory.txt
+          scripts/job-memory.sh report 4096 2>&1 | tee tmp/logs/job-memory.txt
 
   scripts-darwin-gate:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
@@ -485,7 +485,7 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p tmp/logs
-          scripts/job-memory.sh report 2>&1 | tee tmp/logs/job-memory.txt
+          scripts/job-memory.sh report 4096 2>&1 | tee tmp/logs/job-memory.txt
 
   fixtures-gate:
     if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && (needs.changes.outputs.code == 'true')
@@ -621,7 +621,7 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p tmp/logs
-          scripts/job-memory.sh report 2>&1 | tee tmp/logs/job-memory.txt
+          scripts/job-memory.sh report 4096 2>&1 | tee tmp/logs/job-memory.txt
 
   test-gate:
     if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && (needs.changes.outputs.code == 'true')
@@ -776,7 +776,7 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p tmp/logs
-          scripts/job-memory.sh report 2>&1 | tee tmp/logs/job-memory.txt
+          scripts/job-memory.sh report 4096 2>&1 | tee tmp/logs/job-memory.txt
 
   test-kernel-new-gate:
     if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && (needs.changes.outputs.code == 'true')
@@ -875,7 +875,7 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p tmp/logs
-          scripts/job-memory.sh report 2>&1 | tee tmp/logs/job-memory.txt
+          scripts/job-memory.sh report 4096 2>&1 | tee tmp/logs/job-memory.txt
 
   test-arm64-gate:
     if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && (needs.changes.outputs.code == 'true')
@@ -969,7 +969,7 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p tmp/logs
-          scripts/job-memory.sh report 2>&1 | tee tmp/logs/job-memory.txt
+          scripts/job-memory.sh report 4096 2>&1 | tee tmp/logs/job-memory.txt
 
   test-darwin-gate:
     if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && (needs.changes.outputs.code == 'true')
@@ -1089,7 +1089,7 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p tmp/logs
-          scripts/job-memory.sh report 2>&1 | tee tmp/logs/job-memory.txt
+          scripts/job-memory.sh report 4096 2>&1 | tee tmp/logs/job-memory.txt
 
   guest-smoke-gate:
     if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && (needs.changes.outputs.code == 'true')
@@ -1161,7 +1161,7 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p tmp/logs
-          scripts/job-memory.sh report 2>&1 | tee tmp/logs/job-memory.txt
+          scripts/job-memory.sh report 4096 2>&1 | tee tmp/logs/job-memory.txt
 
   cli-gate:
     if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && (needs.changes.outputs.code == 'true')
@@ -1263,7 +1263,7 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p tmp/logs
-          scripts/job-memory.sh report 2>&1 | tee tmp/logs/job-memory.txt
+          scripts/job-memory.sh report 4096 2>&1 | tee tmp/logs/job-memory.txt
 
   semver-gate:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
@@ -1326,7 +1326,7 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p tmp/logs
-          scripts/job-memory.sh report 2>&1 | tee tmp/logs/job-memory.txt
+          scripts/job-memory.sh report 4096 2>&1 | tee tmp/logs/job-memory.txt
 
   ci-ok-gate:
     if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && always()

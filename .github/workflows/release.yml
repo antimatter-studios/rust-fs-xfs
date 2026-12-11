@@ -92,7 +92,7 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p tmp/logs
-          scripts/job-memory.sh report 2>&1 | tee tmp/logs/job-memory.txt
+          scripts/job-memory.sh report 4096 2>&1 | tee tmp/logs/job-memory.txt
   ci:
     name: branch CI
     uses: ./.github/workflows/ci.yml
@@ -291,4 +291,4 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p tmp/logs
-          scripts/job-memory.sh report 2>&1 | tee tmp/logs/job-memory.txt
+          scripts/job-memory.sh report 4096 2>&1 | tee tmp/logs/job-memory.txt
