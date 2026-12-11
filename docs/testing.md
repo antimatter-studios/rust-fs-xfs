@@ -36,7 +36,7 @@ suite and died on the first comparison against `xfs_db`
 chore test:unit    # no tool, no fixture, no VM; green after `chore siblings`
 chore test:images  # adds the tests that read a fixture, still without a VM
 chore test         # everything, exactly as CI runs it
-./scripts/test.sh --test oracle_vm_fixtures -- --nocapture   # one suite, by hand
+./scripts/test.sh --test main -- suite::oracle_vm_fixtures:: --nocapture   # one suite, by hand
 ```
 
 Every tier is a task in `chores.yml`, and CI runs those same tasks; `AGENTS.md` lists
@@ -128,7 +128,7 @@ chore tools             # what the HOST needs: ripgrep and the VM. NOT xfsprogs
 chore fixtures          # every set but stress, built in the guest, into .vm-share/
 chore fixtures -- log truncate   # just those sets
 chore fixtures -- stress         # asked for by name; see below
-./scripts/test.sh --test oracle_vm_fixtures -- --nocapture
+./scripts/test.sh --test main -- suite::oracle_vm_fixtures:: --nocapture
 ```
 
 `chore tools` installs what the **host** needs — ripgrep, and Vagrant, QEMU and KVM/HVF

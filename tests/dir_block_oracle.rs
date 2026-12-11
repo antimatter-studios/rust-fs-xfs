@@ -36,7 +36,7 @@ use fs_xfs::Filesystem;
 use std::path::Path;
 use std::sync::Arc;
 
-mod common;
+use crate::common;
 
 /// The directory each fixture converts.
 const DIR: &str = "/d";

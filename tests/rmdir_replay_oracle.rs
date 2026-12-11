@@ -15,7 +15,7 @@
 //!   for byte as it was: its SHA-256 before and after must be equal, and
 //!   `xfs_repair -n` must still call it clean.
 
-mod common;
+use crate::common;
 
 use common::{kernel_run, oracle, repair, scratch};
 use fs_core::{BlockDevice, FileDevice};

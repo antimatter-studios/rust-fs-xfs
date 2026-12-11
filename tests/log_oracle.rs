@@ -31,7 +31,7 @@
 //! one suite whose whole claim rests on an image being dirty, and it
 //! spent long enough passing with no image at all.
 
-mod common;
+use crate::common;
 
 use common::share;
 use fs_core::FileDevice;

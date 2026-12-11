@@ -1,7 +1,7 @@
 //! The bounded-memory image helpers (`tests/common/image.rs`, #606): what they
 //! report is what the whole-file reads they replaced would have reported.
 
-mod common;
+use crate::common;
 
 use common::image::{self, Difference, Image, Snapshot, SMALL_FILE_LIMIT};
 use common::scratch::Volume;

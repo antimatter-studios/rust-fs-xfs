@@ -28,7 +28,7 @@
 //! against no superblock at all reads exactly like one performed
 //! against ten.
 
-mod common;
+use crate::common;
 
 use fs_xfs::super_write::apply;
 use fs_xfs::superblock::Superblock;

@@ -14,7 +14,7 @@
 //! builds it. An absent image is that build not having happened, so
 //! these fail and name the task instead of returning early.
 
-mod common;
+use crate::common;
 
 use fs_core::{BlockRead, FileDevice};
 use fs_xfs::{Error, Filesystem};

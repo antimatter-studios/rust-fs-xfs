@@ -19,7 +19,7 @@
 //! refuse to list it, refuse to look a name up in it, and refuse to create
 //! in it.
 
-mod common;
+use crate::common;
 
 use common::{kernel_run, scratch, share};
 

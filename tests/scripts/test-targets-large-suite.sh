@@ -51,7 +51,11 @@ tiers_claiming() {
             failed=1
             continue
         fi
-        if grep -qx 'large_oracle' <<<"$targets"; then
+        if [ "$tier" = unit ]; then
+            if ! grep -qx 'suite::large_oracle::' <<<"$targets"; then
+                printf '%s ' "$tier"
+            fi
+        elif grep -qx 'suite::large_oracle::' <<<"$targets"; then
             printf '%s ' "$tier"
         fi
     done

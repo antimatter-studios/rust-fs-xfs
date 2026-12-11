@@ -51,6 +51,10 @@ jobs:
           set -euo pipefail
           pin() { sed -n "s/^  $1: *//p" chores.yml | tr -d '\r'; }
           git clone --quiet --depth 1 --branch "$(pin FS_CORE_SCRIPTS_REF)" "$(pin FS_CORE_URL)" ../rust-fs-core
+      # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
+      # step, and the report at the end stops it.
+      - name: Sample the memory the job holds
+        run: scripts/job-memory.sh start
       - name: gh for the gated runner
         # A gated self-hosted runner has no GitHub CLI, and this job calls gh
         # (directly, or through scripts/kept-fixtures.sh).
@@ -60,3 +64,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash scripts/kept-fixtures.sh promote "$GITHUB_SHA"
+      - name: Memory the job held
+        # `always()`: a failed job is the reading worth having, so the report
+        # runs after a failed step and not only after a passed one. The limit
+        # is the job's own cgroup cap, so no budget is invented here.
+        if: always()
+        run: |
+          set -o pipefail
+          mkdir -p tmp/logs
+          scripts/job-memory.sh report 2>&1 | tee tmp/logs/job-memory.txt

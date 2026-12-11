@@ -27,8 +27,8 @@
 //! scan with no findings; a group whose header cannot be read reports a
 //! partial one; a volume that cannot be mounted reports no scan at all.
 
-mod cli_support;
-mod common;
+use crate::cli_support;
+use crate::common;
 
 use cli_support::*;
 use common::image::Snapshot;
@@ -163,7 +163,7 @@ fn report_of(image: &str) -> Report {
 /// Read through the shared check (#124): a report saying the tool ignored
 /// the log is neither clean nor damage, and is refused rather than counted.
 fn repair(image: &str) -> (bool, String) {
-    let out = oracle("xfs_repair").args(["-n", image]).output();
+    let out = oracle("xfs_repair").args(["-n", image]).repair();
     let report = out.repair_report();
     assert!(
         !common::repair::was_blind(&report),
@@ -183,7 +183,7 @@ fn every_volume_the_reference_calls_clean_is_clean() {
         let image = copy.path().to_str().unwrap();
         let report = oracle("xfs_repair")
             .args(["-n", image])
-            .output()
+            .repair()
             .repair_report();
         common::repair::assert_agreed(&report, &format!("{name}: the clean fixture"));
         let (code, said) = fsck(image);

@@ -21,8 +21,8 @@
 //! must be damage to `xfs_repair -n -r`, and `fsck.xfs` must exit 4 and
 //! report the code.
 
-mod cli_support;
-mod common;
+use crate::cli_support;
+use crate::common;
 
 use cli_support::*;
 use common::{kernel_run, oracle, repair, scratch, share};
@@ -76,7 +76,7 @@ fn repair_says(data: &scratch::Volume, rt: &scratch::Volume) -> (bool, String) {
         .args(["-n", "-r"])
         .arg(rt.path())
         .arg(data.path())
-        .output();
+        .repair();
     let report = out.repair_report();
     assert!(
         !repair::was_blind(&report),

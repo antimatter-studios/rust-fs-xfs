@@ -75,9 +75,33 @@ use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
 
+pub mod feature_expectations;
 pub mod freed_tree_block;
+pub mod held_writer;
 pub mod image;
+pub mod kill_window;
 pub mod sparse;
+pub const XFS_RECOVERY_PROBE: &str = r#"
+    mark_recovery_probe() {
+        recovery_marker="rust-fs-xfs recovery probe $(cat /proc/sys/kernel/random/uuid)"
+        printf '<6>%s\n' "$recovery_marker" > /dev/kmsg
+    }
+
+    recovery_messages() {
+        dmesg --notime --color=never |
+            awk -v marker="$recovery_marker" -v device="XFS (${1##*/}): " '
+                $0 == marker { marked = 1; next }
+                marked && index($0, device) == 1 && tolower($0) ~ /recovery/ { print }
+                END {
+                    if (!marked) {
+                        print "XFS recovery probe marker missing from the kernel log" > "/dev/stderr"
+                        exit 1
+                    }
+                }
+            '
+    }
+"#;
+
 pub mod unsynced;
 pub mod volume;
 
@@ -466,6 +490,55 @@ impl Oracle {
 
     /// Run it, and return what the tool did.
     #[track_caller]
+    pub fn repair(self) -> GuestOutput {
+        self.repair_search(&[], false)
+    }
+
+    pub fn repair_search(self, phrases: &[&str], ignore_case: bool) -> GuestOutput {
+        self.run(|command| {
+            let capture = repair::capture(&command, phrases, ignore_case);
+            format!("{capture}\nexit \"$repair_rc\"")
+        })
+    }
+
+    fn run(self, wrap: impl FnOnce(String) -> String) -> GuestOutput {
+        for argument in &self.args {
+            self.check_path(argument);
+        }
+        let mut line = String::new();
+        for (name, value) in &self.env {
+            line.push_str(&format!("{name}={} ", guest_quote(value)));
+        }
+        line.push_str(&guest_quote(&self.tool));
+        for argument in &self.args {
+            line.push(' ');
+            line.push_str(&guest_quote(argument));
+        }
+        let script = match &self.stdin {
+            Some(input) => format!("printf %s {} | {line}", guest_quote(input)),
+            None => line,
+        };
+        let out = guest_script(&wrap(script));
+        assert!(
+            out.status != 127,
+            "the oracle tool `{}` is not installed in the harness VM. It is \
+             provisioned by scripts/vm-setup.sh; `chore vm:provision` applies that \
+             script again. Tests never skip on a missing tool.\n{}{}",
+            self.tool,
+            out.stdout,
+            out.stderr
+        );
+        // The evidence a green run carries: every tool call and its
+        // verdict, kept in the tier's log by --nocapture.
+        println!(
+            "[oracle vm] {} {} -> {}",
+            self.tool,
+            self.args.join(" "),
+            out.status
+        );
+        out
+    }
+
     pub fn output(self) -> GuestOutput {
         for argument in &self.args {
             self.check_path(argument);
@@ -676,6 +749,38 @@ pub mod times {
 
 /// Asking `xfs_repair` about a volume, and reading the answer.
 pub mod repair {
+    pub fn capture(command: &str, phrases: &[&str], ignore_case: bool) -> String {
+        let retain = |phrase: &str, flags: &str| {
+            let phrase = super::guest_quote(phrase);
+            format!(
+                "if LC_ALL=C grep {flags} -- {phrase} \"$repair_log\"; then \
+                 printf 'xfs_repair reported: %s\n' {phrase}; fi"
+            )
+        };
+        let mut evidence = retain(IGNORED_THE_LOG, "-aFq");
+        let flags = if ignore_case { "-aFiq" } else { "-aFq" };
+        for phrase in phrases {
+            evidence.push('\n');
+            evidence.push_str(&retain(phrase, flags));
+        }
+        format!(
+            r#"
+        repair_log=$(mktemp) || exit 1
+        repair_rc=0
+        {{ {command}; }} >"$repair_log" 2>&1 || repair_rc=$?
+        if [ "$(wc -c <"$repair_log")" -le 65536 ]; then
+            cat "$repair_log"
+        else
+            head -c 32768 "$repair_log"
+            printf '\n[xfs_repair output truncated]\n'
+            {evidence}
+            tail -c 32768 "$repair_log"
+        fi
+        rm -f "$repair_log"
+        "#
+        )
+    }
+
     /// What `xfs_repair` said it was doing when it was asked about an
     /// image whose log had not been replayed.
     ///
@@ -697,7 +802,14 @@ pub mod repair {
         format!(
             r#"
         echo "REPAIR_BEGIN"
-        xfs_repair -n {img} 2>&1 && echo "REPAIR_RC=0" || echo "REPAIR_RC=$?"
+        # The status is kept in a variable as well as printed: a caller runs
+        # this under `set -u` and reads `$repair_rc` to decide whether to
+        # print its counters, and reading a name that only ever appeared in
+        # the text it printed failed the whole script with "repair_rc:
+        # unbound variable" (agfl_refill, x86_64 oracle run 48351142284).
+        repair_rc=0
+        xfs_repair -n {img} 2>&1 || repair_rc=$?
+        echo "REPAIR_RC=$repair_rc"
         echo "REPAIR_END"
         "#
         )

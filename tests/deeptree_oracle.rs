@@ -19,7 +19,7 @@
 //! rather than returning early — a suite that laid out no tree at all
 //! reported exactly the same green as one that laid out every tree.
 
-mod common;
+use crate::common;
 use common::{kernel_run, share};
 
 use fs_core::FileDevice;

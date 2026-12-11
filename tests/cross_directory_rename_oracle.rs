@@ -12,7 +12,7 @@
 //! and give `a` and `b` the link counts the move of `sub` leaves them;
 //! `xfs_repair -n` must call the volume clean.
 
-mod common;
+use crate::common;
 
 use common::{kernel_run, repair, scratch};
 use fs_core::{BlockDevice, FileDevice};

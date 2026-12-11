@@ -9,7 +9,7 @@
 //! reported where it was broken, and a whole-device scan still finds what
 //! the tree lost.
 
-mod common;
+use crate::common;
 
 use common::{fixture, fixtures_matching, scratch};
 use fs_core::FileDevice;

@@ -1,7 +1,7 @@
 //! Feature-mask refusals over an independently formatted fixture.
 //! Only the superblock sector is overlaid; the source image stays read-only.
 
-mod common;
+use crate::common;
 
 use crate::common::volume::FileVolume;
 use fs_core::{BlockDevice, BlockRead, FileDevice};

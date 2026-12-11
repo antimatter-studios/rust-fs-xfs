@@ -19,7 +19,7 @@
 //! crash the kernel mounts a copy, which replays the log, reports what it
 //! holds, and `xfs_repair -n` judges it.
 
-mod common;
+use crate::common;
 
 use common::{kernel_run, oracle, repair, scratch};
 use fs_core::{BlockDevice, BlockRead, FileDevice};

@@ -3,10 +3,8 @@
 //! file's other names would keep the old contents: the names that shared
 //! one file would silently hold two.
 
-mod cli_support;
-#[path = "common/image.rs"]
-#[allow(dead_code)]
-mod image;
+use crate::cli_support;
+use crate::common::image;
 
 use cli_support::{fs_write, ok, pattern, scratch_dir, stderr, tool};
 use image::Snapshot;

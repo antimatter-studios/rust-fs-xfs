@@ -21,8 +21,8 @@
 //! with a reverse-mapping btree is planned on (#442), since every rule
 //! keeps the reverse map.
 
-mod cli_support;
-mod common;
+use crate::cli_support;
+use crate::common;
 
 use cli_support::*;
 use common::{fixture, kernel_run, oracle, scratch, share};
@@ -105,7 +105,7 @@ fn image_hash(path: &std::path::Path) -> String {
 
 /// `xfs_repair -n` on `image`: whether it called the volume clean.
 fn reference_clean(image: &str) -> (bool, String) {
-    let out = oracle("xfs_repair").args(["-n", image]).output();
+    let out = oracle("xfs_repair").args(["-n", image]).repair();
     let report = out.repair_report();
     assert!(
         !common::repair::was_blind(&report),

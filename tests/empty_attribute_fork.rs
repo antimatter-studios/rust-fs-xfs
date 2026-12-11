@@ -5,7 +5,7 @@
 //! reader contracts set the in-memory fork fields explicitly. They do not
 //! claim that the fixture's kernel produced an empty attribute fork.
 
-mod common;
+use crate::common;
 
 use fs_core::FileDevice;
 use fs_xfs::extent::Extent;

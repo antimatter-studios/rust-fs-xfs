@@ -26,7 +26,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-mod common;
+use crate::common;
 use common::oracle;
 
 /// Create a sparse image file and format it with `mkfs.xfs $args`.

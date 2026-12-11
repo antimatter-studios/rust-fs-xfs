@@ -15,8 +15,6 @@
 //! the kernel's reading of every case, are
 //! `tests/rename_over_target_oracle.rs`.
 
-mod common;
-
 use crate::common::volume::FileVolume;
 use fs_core::{BlockDevice, BlockRead, FileDevice};
 use fs_xfs::{Error, Filesystem};

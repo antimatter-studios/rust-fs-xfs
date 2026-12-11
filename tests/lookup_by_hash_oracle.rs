@@ -22,7 +22,7 @@ use fs_xfs::Filesystem;
 use std::fmt::Write as _;
 use std::sync::Arc;
 
-mod common;
+use crate::common;
 use common::oracle;
 
 const COLLIDING: [&str; 2] = ["aaaaaaaa", "aaaqaaa`"];

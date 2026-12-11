@@ -19,7 +19,7 @@
 //! is corruption. The driver has to refuse to read the inode, and refuse
 //! the in-place overwrite the C ABI makes from that read, writing nothing.
 
-mod common;
+use crate::common;
 
 use common::{oracle, repair, scratch};
 use fs_core::{BlockDevice, BlockRead, FileDevice};
@@ -185,7 +185,7 @@ fn every_wrong_version_is_corruption_to_xfs_repair_and_refused_here() {
     // path in the guest. Graded by repair::assert_agreed rather than the
     // exit status alone: a clean exit beside a note that the log was
     // ignored is the tool declining to look (#124).
-    let judged = oracle("xfs_repair").arg("-n").arg(clean.path()).output();
+    let judged = oracle("xfs_repair").arg("-n").arg(clean.path()).repair();
     repair::assert_agreed(
         &judged.repair_report(),
         "the undamaged copy must be clean to xfs_repair -n, or nothing below means anything",
@@ -196,7 +196,7 @@ fn every_wrong_version_is_corruption_to_xfs_repair_and_refused_here() {
     for version in WRONG_VERSIONS {
         let volume = fresh_copy(&format!("oracle-v{version}"));
         set_version(volume.path(), at, version);
-        let judged = oracle("xfs_repair").arg("-n").arg(volume.path()).output();
+        let judged = oracle("xfs_repair").arg("-n").arg(volume.path()).repair();
         // A complaint from a tool that ignored the log is not a verdict
         // either, so it cannot stand as the corruption this needs.
         if repair::was_blind(&judged.repair_report()) {

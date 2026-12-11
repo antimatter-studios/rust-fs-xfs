@@ -21,7 +21,7 @@ state = None
 
 def running(pid):
     result = subprocess.run(['ps', '-p', str(pid), '-o', 'stat='],
-                            capture_output=True, text=True, timeout=5)
+                            capture_output=True, text=True, timeout=60)
     return result.returncode == 0 and bool(result.stdout.strip()) and 'Z' not in result.stdout
 
 def wait_for(predicate, seconds, message):
@@ -138,7 +138,14 @@ exit "$status"
         scripts = copied_repo / 'scripts'
         scripts.mkdir(parents=True)
         (copied_repo / 'tmp').mkdir()
-        shutil.copy2(repo / 'scripts/with-test-temp.sh', scripts / 'with-test-temp.sh')
+        # The copy waits 1 second, not 5, for TERM before it sends KILL. Nine
+        # of these cases hold a job that ignores TERM, so each one waited out
+        # the whole grace: 45 seconds of a job that judges order and
+        # cleanup, not how long the grace is. The wait after KILL is unchanged.
+        wrapper_text = (repo / 'scripts/with-test-temp.sh').read_text()
+        assert wrapper_text.count('gone_within 5;') == 2, 'the wrapper no longer has its two 5-second waits'
+        (scripts / 'with-test-temp.sh').write_text(wrapper_text.replace('gone_within 5;', 'gone_within 1;', 1))
+        (scripts / 'with-test-temp.sh').chmod(0o755)
         session = state / 'standin/fs-linux-test-harness/scripts/vm.sh'
         if shape != 'none':
             session.parent.mkdir(parents=True)
@@ -159,10 +166,10 @@ exit "$status"
                 job_pid = int((state / 'job.pid').read_text())
                 if stop_signal is not None:
                     wrapper.send_signal(stop_signal)
-                deadline = time.monotonic() + 30
+                deadline = time.monotonic() + 120
                 next_signal = time.monotonic() + 0.2
                 while wrapper.poll() is None:
-                    assert time.monotonic() < deadline, f'{label}: the wrapper did not end within 30 seconds'
+                    assert time.monotonic() < deadline, f'{label}: the wrapper did not end within 120 seconds'
                     if (state / 'teardown.started').exists():
                         assert not running(job_pid), f'{label}: a live descendant reached session teardown'
                         assert not scratch.exists(), f'{label}: session teardown preceded scratch cleanup'

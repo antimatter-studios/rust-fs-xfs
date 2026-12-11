@@ -16,8 +16,8 @@
 //! on the kernel's mount, and `fs.xfs mv` must refuse the same pair of
 //! paths for the same reason, leaving the image byte-identical.
 
-mod cli_support;
-mod common;
+use crate::cli_support;
+use crate::common;
 
 use cli_support::*;
 use common::image::Snapshot;

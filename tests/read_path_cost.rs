@@ -35,7 +35,7 @@
 //! this fails and names the task rather than reporting a measurement of
 //! nothing as a pass.
 
-mod common;
+use crate::common;
 use common::share;
 
 use fs_core::{CountingDevice, FileDevice};

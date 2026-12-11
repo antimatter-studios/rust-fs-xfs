@@ -15,8 +15,8 @@
 //! as root in the guest. A namespace the other side cannot hold is refused
 //! per item; the shell test `tests/cli/test-xattrs.sh` checks that.
 
-mod cli_support;
-mod common;
+use crate::cli_support;
+use crate::common;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

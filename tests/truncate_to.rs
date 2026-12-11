@@ -11,8 +11,6 @@
 //! shared extents, and the kernel's reading of every case are
 //! `tests/truncate_to_oracle.rs`.
 
-mod common;
-
 use crate::common::volume::FileVolume;
 use fs_core::BlockDevice;
 use fs_xfs::Filesystem;

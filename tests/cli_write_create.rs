@@ -1,4 +1,4 @@
-mod cli_support;
+use crate::cli_support;
 
 use cli_support::{fs_write, ok, pattern, scratch_dir, stderr, tool};
 use fs_core::FileDevice;

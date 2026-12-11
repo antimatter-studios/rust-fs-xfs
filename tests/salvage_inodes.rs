@@ -8,7 +8,7 @@
 //! to hash to what Linux hashed. The mounted driver is used only to say
 //! which inode a path is; nothing it reads is compared against.
 
-mod common;
+use crate::common;
 
 use common::{fixture, fixtures_matching, scratch};
 use fs_core::FileDevice;

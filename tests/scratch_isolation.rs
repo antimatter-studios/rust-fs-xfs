@@ -17,7 +17,7 @@
 //! them already placing the image somewhere safe and the rest not — so
 //! what this pins is that there is one of them.
 
-mod common;
+use crate::common;
 
 use common::{scratch, share};
 use std::path::{Path, PathBuf};

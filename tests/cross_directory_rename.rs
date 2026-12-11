@@ -12,8 +12,6 @@
 //! `xfs_repair` make of the same moves is
 //! `tests/cross_directory_rename_oracle.rs`.
 
-mod common;
-
 use crate::common::volume::FileVolume;
 use fs_core::BlockDevice;
 use fs_xfs::{Error, Filesystem};

@@ -5,7 +5,7 @@
 //! kernel refuses a cluster in which one of them does not end its unlinked list
 //! (`di_next_unlinked`, all ones). mkfs.xfs makes one chunk, so 200 files need more.
 
-mod common;
+use crate::common;
 
 use common::{kernel_run, repair, scratch};
 use fs_core::{BlockDevice, FileDevice};

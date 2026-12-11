@@ -1,7 +1,7 @@
 //! The CLI's truncates are clean before replay, free blocks, and leave
 //! exactly the lengths and zero-filled bytes the Linux kernel reads.
-mod cli_support;
-mod common;
+use crate::cli_support;
+use crate::common;
 
 use cli_support::*;
 use common::image::sha256_file;

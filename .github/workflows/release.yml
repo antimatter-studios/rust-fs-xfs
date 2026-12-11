@@ -47,6 +47,10 @@ jobs:
     runs-on: ${{ needs.verify-tag-gate.outputs.runner }}
     steps:
       - uses: actions/checkout@v5
+      # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
+      # step, and the report at the end stops it.
+      - name: Sample the memory the job holds
+        run: scripts/job-memory.sh start
       # CORE'S SCRIPTS, AT THE REF CHORES.YML PINS (read from there rather
       # than restated). A sibling is a branch, never a tag and never a
       # commit. The package guard below is core's one copy, run in place, so
@@ -78,6 +82,17 @@ jobs:
   # same guest a developer's `chore test` uses, so the release gate, the
   # branch gate and a local run are graded by one kernel and one
   # xfsprogs.
+      # WHAT THE JOB HELD, memory and disk, even when a step failed: the
+      # reading worth having is the one from the run that went wrong.
+      - name: Memory the job held
+        # `always()`: a failed job is the reading worth having, so the report
+        # runs after a failed step and not only after a passed one. The limit
+        # is the job's own cgroup cap, so no budget is invented here.
+        if: always()
+        run: |
+          set -o pipefail
+          mkdir -p tmp/logs
+          scripts/job-memory.sh report 2>&1 | tee tmp/logs/job-memory.txt
   ci:
     name: branch CI
     uses: ./.github/workflows/ci.yml
@@ -142,6 +157,10 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
+      # WHAT THIS JOB HELD, from its own cgroup: the sampler outlives every
+      # step, and the report at the end stops it.
+      - name: Sample the memory the job holds
+        run: scripts/job-memory.sh start
       # CORE'S SCRIPTS, AT THE REF CHORES.YML PINS (read from there rather
       # than restated). A sibling is a branch, never a tag and never a
       # commit. The package guard below is core's one copy, run in place, so
@@ -264,3 +283,12 @@ jobs:
             gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/release-notes.md"
           fi
           gh release upload "$GITHUB_REF_NAME" target/package/*.crate --clobber
+      - name: Memory the job held
+        # `always()`: a failed job is the reading worth having, so the report
+        # runs after a failed step and not only after a passed one. The limit
+        # is the job's own cgroup cap, so no budget is invented here.
+        if: always()
+        run: |
+          set -o pipefail
+          mkdir -p tmp/logs
+          scripts/job-memory.sh report 2>&1 | tee tmp/logs/job-memory.txt

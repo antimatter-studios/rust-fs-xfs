@@ -13,7 +13,7 @@
 //! kernel, which spreads new directories over the groups. Every step runs in
 //! the fs-linux-test-harness guest; a guest that cannot be reached fails the run.
 
-mod common;
+use crate::common;
 
 use common::{kernel_run, repair, scratch, share};
 use fs_core::FileDevice;

@@ -15,8 +15,8 @@
 //! `xfs_repair -n` must find each one, or the case is not damage and the
 //! test says so; then `fsck.xfs` must exit 4 and report the code.
 
-mod cli_support;
-mod common;
+use crate::cli_support;
+use crate::common;
 
 use cli_support::*;
 use common::{kernel_run, oracle, repair, scratch};
@@ -119,7 +119,7 @@ fn fsck(image: &str) -> (Option<i32>, String) {
 
 fn assert_found(name: &str, volume: &scratch::Volume, code: &str) {
     let image = volume.path().to_str().unwrap();
-    let out = oracle("xfs_repair").args(["-n", image]).output();
+    let out = oracle("xfs_repair").args(["-n", image]).repair();
     let report = out.repair_report();
     assert!(
         !repair::was_blind(&report),
@@ -142,7 +142,7 @@ fn a_volume_with_blocks_shared_three_ways_is_clean() {
     let volume = shared_volume("clean");
     let image = volume.path().to_str().unwrap();
     shared_record(image);
-    let out = oracle("xfs_repair").args(["-n", image]).output();
+    let out = oracle("xfs_repair").args(["-n", image]).repair();
     repair::assert_agreed(&out.repair_report(), "the shared volume");
     let (status, text) = fsck(image);
     assert_eq!(

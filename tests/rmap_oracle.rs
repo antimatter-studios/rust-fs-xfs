@@ -19,7 +19,7 @@
 //! covering it. So this asks the tree directly: after the kernel has
 //! replayed what this driver logged, is the record there or not?
 
-mod common;
+use crate::common;
 use common::{fixture, kernel_run, scratch};
 
 /// Where this suite's scratch volumes live, under
