@@ -358,37 +358,19 @@ fn pinned_toolchain() -> String {
         .expect("rust-toolchain.toml pins a channel")
 }
 
-/// The rust-fs-core version `Cargo.lock` resolves.
-///
-/// `Cargo.toml` names a range (`"0"`), which is a set of releases and not a tag.
-/// The tag `FS_CORE_REF` must be the one the lock resolves, so this reads the lock
-/// rather than the manifest — the same resolution the dependency check uses.
-fn manifest_core_version() -> String {
-    let lock = repo_file("Cargo.lock");
-    let mut lines = lock.lines();
-    while let Some(line) = lines.next() {
-        if line.trim() != "name = \"rust-fs-core\"" {
-            continue;
-        }
-        for line in lines.by_ref() {
-            if let Some(v) = line.trim().strip_prefix("version = ") {
-                return v.trim().trim_matches('"').to_owned();
-            }
-        }
-    }
-    panic!("Cargo.lock resolves rust-fs-core with a version");
-}
-
 /// Everything wrong with how `yaml` hands the tools' tarballs to
 /// rust-fs-core's release-cli workflow; empty when nothing is.
 ///
-/// One job calls it, pinned by commit SHA with the tag beside it as a
+/// One job calls it, pinned by commit SHA with the ref beside it as a
 /// comment, after the gate and after `publish` (the one job that creates
 /// the release), holding the three grants the called `attach` job needs,
-/// with `core-ref` the tag `FS_CORE_REF` and the manifest name and
-/// `toolchain` the one `rust-toolchain.toml` pins. No other job packages
-/// or attests a tarball of its own.
-fn core_call_gaps(yaml: &str, toolchain: &str, core_version: &str) -> Vec<String> {
+/// with `core-ref` the ref `FS_CORE_REF` names and `toolchain` the one
+/// `rust-toolchain.toml` pins. The ref is `latest`, the tag core's own
+/// release moves, so a fixed version here goes stale the moment core
+/// releases; `Cargo.lock` carries the version this crate is built
+/// against, and `ci_profile` holds the two to each other. No other job
+/// packages or attests a tarball of its own.
+fn core_call_gaps(yaml: &str, toolchain: &str) -> Vec<String> {
     let doc = load(yaml);
     let jobs = doc
         .as_mapping_get("jobs")
@@ -400,9 +382,9 @@ fn core_call_gaps(yaml: &str, toolchain: &str, core_version: &str) -> Vec<String
         .and_then(Yaml::as_str)
         .unwrap_or("");
     let mut gaps = Vec::new();
-    if core_ref != format!("v{core_version}") {
+    if core_ref != "latest" {
         gaps.push(format!(
-            "FS_CORE_REF is {core_ref:?}, not v{core_version}, the rust-fs-core Cargo.toml depends on"
+            "FS_CORE_REF is {core_ref:?}, not `latest`, the tag core's release moves"
         ));
     }
     let mut calls = 0;
@@ -435,7 +417,7 @@ fn core_call_gaps(yaml: &str, toolchain: &str, core_version: &str) -> Vec<String
             .any(|l| l.trim() == format!("uses: {uses} # {core_ref}"));
         if !commented {
             gaps.push(format!(
-                "job {name} does not name the tag of its pin as `uses: {uses} # {core_ref}`"
+                "job {name} does not name the ref of its pin as `uses: {uses} # {core_ref}`"
             ));
         }
         let with = job.as_mapping_get("with");
@@ -489,7 +471,7 @@ fn core_call_gaps(yaml: &str, toolchain: &str, core_version: &str) -> Vec<String
 
 #[test]
 fn the_release_workflow_packages_the_tools_through_core() {
-    let gaps = core_call_gaps(&workflow(), &pinned_toolchain(), &manifest_core_version());
+    let gaps = core_call_gaps(&workflow(), &pinned_toolchain());
     assert!(
         gaps.is_empty(),
         "{WORKFLOW} must hand the tools' tarballs to rust-fs-core's release-cli workflow: \
@@ -523,15 +505,15 @@ fn the_core_call_reader_discriminates() {
     let sha = "0123456789abcdef0123456789abcdef01234567";
     let good = format!(
         "permissions:\n  contents: read\n\
-         env:\n  FS_CORE_REF: v0.2.23\n\
+         env:\n  FS_CORE_REF: latest\n\
          jobs:\n  ci:\n    uses: ./.github/workflows/ci.yml\n\
          \x20 publish:\n    steps:\n      - run: cargo publish\n\
          \x20 cli:\n    needs: [ci, publish]\n\
          \x20   permissions:\n      contents: write\n      id-token: write\n      attestations: write\n\
-         \x20   uses: {CORE_RELEASE_CLI}{sha} # v0.2.23\n\
-         \x20   with:\n      core-ref: v0.2.23\n      toolchain: 1.95.0\n"
+         \x20   uses: {CORE_RELEASE_CLI}{sha} # latest\n\
+         \x20   with:\n      core-ref: latest\n      toolchain: 1.95.0\n"
     );
-    let gaps = |yaml: &str| core_call_gaps(yaml, "1.95.0", "0.2.23");
+    let gaps = |yaml: &str| core_call_gaps(yaml, "1.95.0");
     assert_eq!(gaps(&good), Vec::<String>::new(), "{good}");
     let expect = |yaml: String, want: &str| {
         let got = gaps(&yaml);
@@ -544,18 +526,18 @@ fn the_core_call_reader_discriminates() {
         good.replace("release-cli.yml@", "release-tools.yml@"),
         "0 jobs call",
     );
-    expect(good.replace(sha, "v0.2.23"), "pin a full commit SHA");
+    expect(good.replace(sha, "latest"), "pin a full commit SHA");
     expect(
-        good.replace(&format!("{sha} # v0.2.23"), sha),
-        "does not name the tag",
+        good.replace(&format!("{sha} # latest"), sha),
+        "does not name the ref",
     );
     expect(
-        good.replace("core-ref: v0.2.23", "core-ref: v0.2.18"),
+        good.replace("core-ref: latest", "core-ref: v0.2.18"),
         "passes core-ref",
     );
     expect(
-        good.replace("FS_CORE_REF: v0.2.23", "FS_CORE_REF: v0.2.18"),
-        "not v0.2.23",
+        good.replace("FS_CORE_REF: latest", "FS_CORE_REF: v0.2.18"),
+        "not `latest`",
     );
     expect(
         good.replace("toolchain: 1.95.0", "toolchain: stable"),

@@ -26,8 +26,7 @@ permissions:
 # no workflow pins, which is what catches them being raised apart.
 env:
   CI_APT_WRAPPER: sudo
-  FS_CORE_REF: v0.5.2
-
+  FS_CORE_REF: latest
 jobs:
   verify-tag-gate:
     runs-on: antimatter-vps-gate
@@ -111,10 +110,10 @@ jobs:
   # copy of all of it, and ten such copies had drifted
   # (antimatter-studios/rust-fs-core#193).
   #
-  # PINNED BY COMMIT SHA, with the tag beside it, at the core release
-  # FS_CORE_REF names; `with:` cannot read `env`, so core-ref repeats it,
-  # and tests/release_attestation.rs holds the three to one value. Anyone
-  # can check a download with
+  # PINNED BY COMMIT SHA, with the ref beside it, at the commit `latest`
+  # (the tag core's release moves) points at; `with:` cannot read `env`, so
+  # core-ref repeats FS_CORE_REF, and tests/release_attestation.rs holds the
+  # three to one value. Anyone can check a download with
   #
   #   gh attestation verify <tarball> --repo <owner>/<repo> \
   #       --signer-workflow antimatter-studios/rust-fs-core/.github/workflows/release-cli.yml
@@ -125,9 +124,9 @@ jobs:
       contents: write
       id-token: write
       attestations: write
-    uses: antimatter-studios/rust-fs-core/.github/workflows/release-cli.yml@8363514b6564b271cd72a6c845c91e2e62f7e6d4 # v0.5.2
+    uses: antimatter-studios/rust-fs-core/.github/workflows/release-cli.yml@33212d41df9e2d62ad3f5f14484e4a30b1857069 # latest
     with:
-      core-ref: v0.5.2
+      core-ref: latest
       toolchain: 1.95.0
 
   publish-gate:
