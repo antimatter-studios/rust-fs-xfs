@@ -704,6 +704,9 @@ fn kill_held_writes(base: &Path, tag: &str, args: &[&str], data: &[u8], attempts
     let run = held_writer::data_run(&calls, data.len() as u64).unwrap_or_else(|| {
         panic!("{tag}: the calls seen hold no write of all the data: {calls:?}")
     });
+    // Where the data starts on the image. A kill point is a call of the run and the
+    // bytes of that call written, so the tear is that far past the run's start.
+    let data_at = calls[run.start].at;
     let seed = u64::from(std::process::id()) ^ 0x581;
     let points = held_writer::kill_points(&calls, run, attempts, seed);
     let mut killed = 0;
@@ -733,8 +736,8 @@ fn kill_held_writes(base: &Path, tag: &str, args: &[&str], data: &[u8], attempts
         );
         if part > 0 {
             cut += 1;
-            let at = calls[number].at;
-            torn += usize::from(torn_at(victim.path(), base, at, data, part));
+            let written = calls[number].at - data_at + part;
+            torn += usize::from(torn_at(victim.path(), base, data_at, data, written));
         }
         grade_kill(victim.path(), tag, attempt, &[]);
     }
