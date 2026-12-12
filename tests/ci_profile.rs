@@ -3471,9 +3471,28 @@ fn am_fs_core_versions_declared(text: &str) -> Vec<(String, String)> {
                 found.push(("the rust-fs-core dependency's requirement".to_string(), v));
             }
         }
+        if let Some(rest) = line.split_once("FS_CORE_SCRIPTS_REF:") {
+            if let Some(v) = as_version(rest.1) {
+                found.push(("`FS_CORE_SCRIPTS_REF`".to_string(), v));
+            } else if as_latest(rest.1) {
+                found.push(("`FS_CORE_SCRIPTS_REF`".to_string(), "latest".to_string()));
+            }
+        }
         if let Some(rest) = line.split_once("FS_CORE_REF:") {
             if let Some(v) = as_version(rest.1) {
                 found.push(("`FS_CORE_REF`".to_string(), v));
+            } else if as_latest(rest.1) {
+                found.push(("`FS_CORE_REF`".to_string(), "latest".to_string()));
+            }
+        }
+        if let Some(rest) = line.split_once("core-ref:") {
+            if let Some(v) = as_version(rest.1) {
+                found.push(("the release-cli call's `core-ref`".to_string(), v));
+            } else if as_latest(rest.1) {
+                found.push((
+                    "the release-cli call's `core-ref`".to_string(),
+                    "latest".to_string(),
+                ));
             }
         }
         if line.contains("rust-fs-core") {
@@ -3511,8 +3530,32 @@ fn quoted_value_after(line: &str, key: &str) -> Option<String> {
     Some(inner[..end].to_string())
 }
 
+/// `latest` is the ref every sibling checkout is on (owner policy): the tag
+/// core's own release moves, so it follows the newest release by itself.
+fn as_latest(raw: &str) -> bool {
+    let t = raw.trim().trim_matches(|c| c == '"' || c == '\'');
+    let t = t
+        .split(|c: char| c.is_whitespace() || c == '#')
+        .next()
+        .unwrap_or("");
+    t == "latest"
+}
+
+/// Whether one of the spellings `am_fs_core_versions_declared` returns
+/// names a sibling *ref* rather than a version. A ref must be `latest`;
+/// every other spelling carries the version, and the versions agree.
+fn is_sibling_ref(spelling: &str) -> bool {
+    matches!(
+        spelling,
+        "`FS_CORE_REF`"
+            | "`FS_CORE_SCRIPTS_REF`"
+            | "the release-cli call's `core-ref`"
+            | "the `git clone --branch` ref"
+    )
+}
+
 /// `v0.2.13`, `"0.2.13"` and `0.2.13` are the same pin; `"$FS_CORE_REF"`
-/// and `main` are not pins at all.
+/// and `latest` are not pins at all.
 fn as_version(raw: &str) -> Option<String> {
     let t = raw.trim().trim_matches(|c| c == '"' || c == '\'');
     let t = t.strip_prefix('v').unwrap_or(t);
@@ -3541,9 +3584,10 @@ const FILES_THAT_PIN_AM_FS_CORE: &[(&str, usize)] = &[
     ("Cargo.toml", 2),
     ("Cargo.lock", 1),
     ("fuzz/Cargo.lock", 1),
-    ("chores.yml", 1),
-    (".github/workflows/release.yml", 1),
-    // NOT .github/workflows/fuzz.yml: its sibling is core's `main` branch
+    // Twice each: the crate ref and the sibling scripts ref, both `latest`.
+    ("chores.yml", 2),
+    (".github/workflows/release.yml", 2),
+    // NOT .github/workflows/fuzz.yml: its sibling is core's `latest` tag
     // (FS_CORE_SCRIPTS_REF in chores.yml), where the package script every
     // job runs in place lives, and the fuzz crate takes core from crates.io,
     // so that file names no version of it at all.
@@ -3598,10 +3642,19 @@ fn every_declaration_of_the_am_fs_core_pin_names_the_same_version() {
 
     // Cargo.toml REQUIRES A RANGE, `version = "0"`, and the lock is where
     // the version is written: so the manifest only has to admit the version
-    // every other file names, and the others have to name the same one.
+    // the lockfiles name. A sibling ref is not a version at all: it has to
+    // be `latest`, the tag core's release moves, and a fixed tag there is
+    // the drift this guard exists to catch.
     let (ranges, exact): (Vec<_>, Vec<_>) = declared
         .iter()
         .partition(|(file, _, _)| *file == "Cargo.toml");
+    let (refs, exact): (Vec<_>, Vec<_>) = exact
+        .into_iter()
+        .partition(|(_, spelling, _)| is_sibling_ref(spelling));
+    assert!(
+        !refs.is_empty(),
+        "no declaration is a sibling ref, so nothing here says `latest`"
+    );
     let agreed = &exact[0].2;
     let disagreeing: Vec<String> = exact
         .iter()
@@ -3625,7 +3678,17 @@ fn every_declaration_of_the_am_fs_core_pin_names_the_same_version() {
     assert!(
         refusing.is_empty(),
         "the rust-fs-core requirement does not admit {agreed}, the version the \
-         lockfiles and refs name: {refusing:?}"
+         lockfiles name: {refusing:?}"
+    );
+    let stale: Vec<String> = refs
+        .iter()
+        .filter(|(_, _, v)| *v != "latest")
+        .map(|(file, spelling, v)| format!("{file}: {spelling} says {v}"))
+        .collect();
+    assert!(
+        stale.is_empty(),
+        "every sibling ref must be `latest`, the tag core's release moves; \
+         {stale:?} is a fixed ref that goes stale"
     );
 }
 

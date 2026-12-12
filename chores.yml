@@ -138,16 +138,18 @@ vars:
   # that does not exist, builds on Rust 1.89, and carries agent-core v8.
   # v0.5.0 is the release with the three API layers (`layers` feature)
   # that src/layers.rs implements, and carries agent-core v10; v0.5.1 is
-  # the first of them on crates.io.
-  FS_CORE_REF: v0.5.2
+  # the first of them on crates.io. `latest` is the tag core's own release
+  # moves, so this follows every release with the one ref and never has to
+  # be re-pointed by hand; Cargo.lock carries the version this crate is
+  # built against, and tests/ci_profile.rs holds the two to each other.
+  FS_CORE_REF: latest
   # The sibling supplies the shared scripts from rust-fs-core #557, where a
   # passing tier warns up to 10% over budget and fails above that.
-  # `main` is core's branch, whose scripts/ci-ensure-packages.sh is the one
-  # copy of the package install every job runs in place. A sibling is a
-  # branch, never a tag and never a commit, so this names `main` rather than
-  # the commit it pointed at on the day: a commit here is a pin no release
-  # carries, and it goes stale the moment core moves.
-  FS_CORE_SCRIPTS_REF: main
+  # `latest` is the tag core's own release moves, so the scripts follow the
+  # newest release by themselves, and the copy of the package install every
+  # job runs in place (scripts/ci-ensure-packages.sh) is never a commit or a
+  # fixed tag that stops carrying what the jobs need.
+  FS_CORE_SCRIPTS_REF: latest
   LINUX_HARNESS_URL: https://github.com/antimatter-studios/fs-linux-test-harness.git
   # v0.3.0 is the release with `vm.sh session`, which the test runner runs
   # cargo through so a run ends its use of the VM however it ends; v0.2.0
