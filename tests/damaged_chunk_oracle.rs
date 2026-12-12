@@ -104,12 +104,17 @@ fn a_file_is_not_created_where_linux_cannot_read_it() {
                 m=$(mktemp -d)
                 mount -o loop,nouuid "$img" "$m" && echo MOUNT_OK
                 if [ "$(cat "$m/new" 2>/dev/null)" = new ]; then echo NEW_READ; fi
-                umount "$m" || true
+                umount "$m" || echo UMOUNT_FAILED
                 rmdir "$m" || true
                 rm -f "$img"
                 echo DONE
                 "#
             ));
+            assert!(
+                !out.contains("UMOUNT_FAILED"),
+                "the kernel never finished with a volume it read, so its summary \
+                 counters are not its own:\n{out}"
+            );
             assert!(
                 out.contains("NEW_READ"),
                 "a file was created where the kernel cannot read it:\n{out}"
