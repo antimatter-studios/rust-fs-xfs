@@ -31,15 +31,9 @@ env:
   CI_APT_WRAPPER: sudo
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
-  # The shared guest's size. The harness (v0.8.0 and later) sizes it by a host
-  # resource profile, which on a GitHub-hosted runner is a small guest (2G, 2
-  # CPUs). The suites build and run release test binaries in it, and with that
-  # size the kernel SIGKILLs one (cli_superblock_repair_oracle in the merge
-  # queue, runs 44920185368, 44927412283 and 44935207374) and the arbitrary-kill
-  # tests' calibrated kill window stops matching their runs. Use 2G so the
-  # guest, QEMU overhead and host reserve fit the runner memory limit.
-  FLTH_SHARED_MEMORY: 2G
-  FLTH_SHARED_CPUS: "4"
+  # The shared guest is the harness's `low` profile, with no override: a suite
+  # fits it by capping concurrency, never by enlarging the guest
+  # (fs-linux-test-harness#290).
 
 jobs:
   stress-gate:
