@@ -129,21 +129,34 @@ if command -v setsid >/dev/null 2>&1; then
     # The sampler stops when the job reports.
     stat 100 0 10 0
     printf 'oom_kill 0\n' >"$cg/memory.events"
+    # alive <pid> -- is that process still the sampler, rather than a zombie
+    # its parent has not reaped yet or a number no live process holds? A
+    # killed process answers kill -0 until it is reaped, and a reused number
+    # answers for a process that is not the sampler at all, so the state
+    # decides; kill -0 is the fallback for a host with no ps.
+    alive() {
+        local st
+        if st="$(ps -o stat= -p "$1" 2>/dev/null)"; then
+            st="${st// /}"
+            [ -n "$st" ] && [ "${st#Z}" = "$st" ]
+        else
+            kill -0 "$1" 2>/dev/null
+        fi
+    }
     jm start >/dev/null
     pid="$(cat "$sandbox/state.pid")"
     jm report >/dev/null
-    # A killed process answers kill -0 until its parent reaps it, and under
-    # load that is not instant: give it ten seconds before saying it lives.
-    # Three was not enough: on CI (run 48223012780) the sampler was still
-    # there 3 s after the report, on a runner that was also running the
-    # clippy jobs, so the check failed for the runner's load and not for
-    # the report. Waiting longer weakens nothing: a sampler the report did
-    # not stop is still there after ten seconds.
+    # The report stops the sampler it started. Ten seconds, not three: on CI
+    # (run 48223012780) the sampler was still there 3 s after the report, on
+    # a runner that was also running the clippy jobs. The wait is not what
+    # makes this pass -- start's removing the previous pid from the file is
+    # (run 48951861375 held a recycled pid for ten seconds) -- but a sampler
+    # the report did not stop is still there after ten.
     for _ in $(seq 50); do
-        kill -0 "$pid" 2>/dev/null || break
+        alive "$pid" || break
         sleep 0.2
     done
-    if kill -0 "$pid" 2>/dev/null; then fail "the sampler $pid outlived the report"; else ok "the report stops the sampler"; fi
+    if alive "$pid"; then fail "the sampler $pid outlived the report"; else ok "the report stops the sampler"; fi
     unset JOB_MEMORY_CGROUP
 else
     echo "skip the sampler half: this host has no setsid (macOS), so the workflow half runs alone"
