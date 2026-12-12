@@ -126,6 +126,11 @@ impl Filesystem {
         if !src.is_dir() || !dst.is_dir() {
             return Err(Error::NotADirectory);
         }
+        self.refuse_damaged_cluster(
+            to_dir,
+            crate::create::Change::Rename,
+            crate::create::Holder::Folder,
+        )?;
         // Both names through the hash index, not a listing, which reads
         // every data block of a directory however big it is.
         let moved_ino = self
@@ -606,6 +611,11 @@ impl Filesystem {
             return Err(Error::NotADirectory);
         }
         self.refuse_unnameable(ino)?;
+        self.refuse_damaged_cluster(
+            dir_ino,
+            crate::create::Change::Link,
+            crate::create::Holder::Folder,
+        )?;
         let (inode, raw) = self.read_inode_raw(ino)?;
         if inode.is_dir() {
             return Err(Error::UnsupportedFeature(format!(

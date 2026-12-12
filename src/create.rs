@@ -722,6 +722,58 @@ impl Filesystem {
         Ok(made)
     }
 
+    /// Refuse a cluster of inodes an older release damaged.
+    ///
+    /// It wrote a new chunk's inodes with a zero `di_next_unlinked`, which ends no
+    /// unlinked list and names no inode. Linux reads the whole cluster at once and
+    /// refuses all of it over one such inode, so a new file there, or a name in a
+    /// directory there, would be lost to it: mending one slot alone is not enough.
+    pub(crate) fn refuse_damaged_cluster(
+        &self,
+        ino: u64,
+        change: Change,
+        holder: Holder,
+    ) -> Result<()> {
+        use crate::inode::{offsets, XFS_DINODE_MAGIC};
+
+        let size = usize::from(self.sb.inodesize);
+        // The cluster Linux reads to get `ino` (`xfs_imap`'s arithmetic).
+        let buffer = self.inode_buffer(ino)?;
+        let mut cluster = vec![0u8; buffer.len as usize * 512];
+        self.device().read_at(buffer.blkno * 512, &mut cluster)?;
+        let first = ino - u64::from(buffer.boffset) / size as u64;
+        for (i, slot) in cluster.chunks_exact(size).enumerate() {
+            let at = offsets::NEXT_UNLINKED;
+            let here = first + i as u64;
+            let is_inode = slot[offsets::MAGIC..offsets::MAGIC + 2]
+                == XFS_DINODE_MAGIC.to_be_bytes()
+                && slot[offsets::INO..offsets::INO + 8] == here.to_be_bytes();
+            if is_inode && slot[at..at + 4] == [0; 4] {
+                let holder = match holder {
+                    Holder::NewInode => {
+                        format!("inode {ino}, which the {} would use", change.noun())
+                    }
+                    Holder::Folder => format!(
+                        "the folder the {} would change (inode {ino})",
+                        change.noun()
+                    ),
+                };
+                // Not an error of its own: a new value in the public list of them
+                // breaks callers that match on every one.
+                return Err(Error::Io(format!(
+                    "{}: inode {here} has a zero di_next_unlinked, and Linux cannot read it or \
+                     the inodes stored beside it, among them {holder}. The {} was refused, and \
+                     nothing was changed. Copy the files off with this driver, then reformat \
+                     the volume and copy them back. Do not run xfs_repair on it: it deletes \
+                     the names of the files Linux cannot read.",
+                    crate::error::DAMAGED_VOLUME,
+                    change.noun()
+                )));
+            }
+        }
+        Ok(())
+    }
+
     fn create(
         &self,
         parent: u64,
@@ -752,6 +804,8 @@ impl Filesystem {
         if !dir_inode.is_dir() {
             return Err(Error::NotADirectory);
         }
+        // The create changes the directory, which Linux has to be able to read.
+        self.refuse_damaged_cluster(parent, Change::Create, Holder::Folder)?;
         // THE NEW INODE'S PARENT POINTER (#373). On a volume with parent
         // pointers every name an inode has is also an attribute of the
         // inode, naming the directory and its generation, so the new inode
@@ -1082,6 +1136,7 @@ impl Filesystem {
             // a sound-looking new inode. This is the last point at which it
             // can be told apart.
             crate::inode::verify_free_slot(&new_raw, &self.sb, ino)?;
+            self.refuse_damaged_cluster(ino, Change::Create, Holder::NewInode)?;
         }
         // A new directory's fork is the short-form header alone: no
         // entries, and the parent it belongs to. `.` and `..` are not
@@ -1389,6 +1444,33 @@ fn empty_short_form_dir(parent: u64) -> Vec<u8> {
     out
 }
 
+/// What a change refused over a damaged cluster would have done.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Change {
+    Create,
+    Link,
+    Rename,
+}
+
+impl Change {
+    fn noun(self) -> &'static str {
+        match self {
+            Change::Create => "create",
+            Change::Link => "link",
+            Change::Rename => "rename",
+        }
+    }
+}
+
+/// Whose cluster a refusal looks at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Holder {
+    /// The inode a create takes.
+    NewInode,
+    /// The folder a change puts a name in.
+    Folder,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1546,5 +1628,82 @@ mod tests {
             "di_ino"
         );
         assert_eq!(&core[DI_UUID..DI_UUID + 16], &[0xab; 16], "di_uuid");
+    }
+
+    /// Linux counts an inode's cluster from the start of its allocation group
+    /// (`xfs_imap`), not from the start of the device. The two differ in every group
+    /// after the first when a group is not a whole number of clusters long, and a
+    /// window counted from the device reads half of one Linux cluster and half of the
+    /// next, missing damage in the other half.
+    #[test]
+    fn the_damaged_cluster_is_counted_from_the_start_of_its_group() {
+        use crate::inode::{offsets, XFS_DINODE_MAGIC};
+        use crate::mkfs::{format, Options};
+        use fs_core::{BlockDevice, FileDevice};
+        use std::sync::Arc;
+
+        struct Removed(std::path::PathBuf);
+        impl Drop for Removed {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.0);
+            }
+        }
+
+        // 1 KiB blocks and 512-byte inodes: a cluster is 16 KiB, 16 blocks. Groups
+        // of 262,152 blocks, 8 more than a whole number of clusters, so group 1
+        // starts half a cluster into the device's count of them.
+        const AGBLOCKS: u64 = 262_152;
+        let image = Removed(
+            std::env::temp_dir().join(format!("cluster-window-{}.img", std::process::id())),
+        );
+        let file = std::fs::File::create(&image.0).expect("create");
+        file.set_len(2 * AGBLOCKS * 1024).expect("size");
+        let device = || FileDevice::open_rw(image.0.to_str().unwrap()).expect("open");
+        let opts = Options {
+            block_size: 1024,
+            agcount: Some(2),
+            ..Options::default()
+        };
+        format(&device(), &opts).expect("format");
+        let fs = Filesystem::mount_rw(Arc::new(device()) as Arc<dyn BlockDevice>).expect("mount");
+        let sb = fs.superblock().clone();
+        let blocks_per_cluster = u64::from(sb.inode_cluster_bytes() / sb.blocksize);
+        assert_eq!((sb.agcount, u64::from(sb.agblocks)), (2, AGBLOCKS));
+        assert_eq!(blocks_per_cluster, 16);
+        assert_eq!(AGBLOCKS % blocks_per_cluster, 8);
+
+        // A cluster of group 1 well inside the group, by Linux's count: blocks
+        // 1600 to 1615 of the group. The device's count puts its window at 1592 to 1607.
+        let ino_at = |agbno: u32| sb.join_ino(1, agbno << sb.inopblog);
+        let damage = |ino: u64| {
+            let mut slot = vec![0u8; usize::from(sb.inodesize)];
+            slot[offsets::MAGIC..offsets::MAGIC + 2]
+                .copy_from_slice(&XFS_DINODE_MAGIC.to_be_bytes());
+            slot[offsets::INO..offsets::INO + 8].copy_from_slice(&ino.to_be_bytes());
+            // `di_next_unlinked` stays zero, as the older releases wrote it.
+            device()
+                .write_at(fs.inode_offset(ino).expect("offset"), &slot)
+                .expect("write");
+        };
+        let target = ino_at(1602);
+
+        // In the target's own cluster, in the half a window counted from the device
+        // missed: Linux refuses the target with it.
+        damage(ino_at(1612));
+        let why = fs
+            .refuse_damaged_cluster(target, Change::Create, Holder::NewInode)
+            .expect_err("a file was let into a cluster Linux cannot read");
+        assert!(
+            why.to_string()
+                .contains(&format!("inode {} has a zero", ino_at(1612))),
+            "{why}"
+        );
+
+        // In the cluster before the target's, by Linux's count (blocks 1616 to
+        // 1631), though the device's count reads it with the target at 1634: Linux
+        // reads the target's cluster without it, and the create is not refused.
+        damage(ino_at(1628));
+        fs.refuse_damaged_cluster(ino_at(1634), Change::Create, Holder::NewInode)
+            .expect("damage in the cluster before is not the target's");
     }
 }
