@@ -25,6 +25,7 @@ mod suite {
     mod clean_unmount;
     mod clean_unmount_oracle;
     mod cli_corrupt_oracle;
+    mod cli_damaged_chunk;
     mod cli_directory_repair_kernel;
     mod cli_dispatch;
     mod cli_docs;
@@ -59,6 +60,8 @@ mod suite {
     mod cross_directory_rename;
     mod cross_directory_rename_oracle;
     mod crossag_oracle;
+    mod damaged_chunk;
+    mod damaged_chunk_oracle;
     mod deeptree_oracle;
     mod dir_block_identity_oracle;
     mod dir_block_oracle;
