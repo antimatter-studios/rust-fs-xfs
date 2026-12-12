@@ -8,7 +8,7 @@
 # leaves a sampler behind; `report`, as its last step (with `if: always()`),
 # stops it and prints one block:
 #
-#   memory: limit 4096 MiB; held at most 2104 MiB (anon 1980, shmem 12, kernel 112), sampled every 2 s
+#   memory: limit 4096 MiB (cgroup limit 4096 MiB); held at most 2104 MiB (anon 1980, shmem 12, kernel 112), sampled every 2 s
 #   memory: cgroup peak 4096 MiB including reclaimable page cache; 0 OOM kills, 3 times at the limit
 #   disk: read 812 MiB (851443712 bytes); wrote 3104 MiB (3254779904 bytes); workspace 2950 MiB (3093299200 bytes)
 #
@@ -176,7 +176,11 @@ report)
         esac
     fi
     case "$peak" in '' | *[!0-9]*) shown_peak="unknown" ;; *) shown_peak="$(($peak / 1048576)) MiB" ;; esac
-    held_line="memory: cgroup limit $shown_max; held at most $(mib "$total") MiB (anon $(mib "$anon"), shmem $(mib "$shmem"), kernel $(mib "$kernel")), sampled every ${interval} s"
+    # The limit the job is judged by leads the line, with the cgroup's own cap
+    # beside it: a runner whose cgroup sets none is still held to LIMIT_MIB,
+    # and the line says so instead of "limit none" (#642).
+    if [ -n "$limit_mib" ]; then shown_limit="$limit_mib MiB"; else shown_limit="none"; fi
+    held_line="memory: limit $shown_limit (cgroup limit $shown_max); held at most $(mib "$total") MiB (anon $(mib "$anon"), shmem $(mib "$shmem"), kernel $(mib "$kernel")), sampled every ${interval} s"
     peak_line="memory: cgroup peak $shown_peak including reclaimable page cache; ${oom_kills:-0} OOM kills, ${at_max:-0} times at the limit"
     echo "$held_line"
     echo "$peak_line"

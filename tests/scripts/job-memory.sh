@@ -114,6 +114,33 @@ if command -v setsid >/dev/null 2>&1; then
     fi
     echo $((4096 * mib)) >"$cg/memory.max"
 
+    # A runner whose cgroup sets no cap is still judged by LIMIT_MIB, and the
+    # line names that limit, not "none" (#642); over it still fails.
+    echo max >"$cg/memory.max"
+    stat 100 0 10 0
+    jm start >/dev/null
+    stat 1700 250 50 0
+    sleep 0.5
+    out="$(jm report 4096 2>&1)"
+    status=$?
+    if [ "$status" -eq 0 ] && [[ "$out" == *"memory: limit 4096 MiB (cgroup limit none); held at most 2000 MiB"* ]]; then
+        ok "an uncapped cgroup is reported against the limit it is judged by"
+    else
+        fail "status $status on an uncapped cgroup with a limit: $out"
+    fi
+    stat 100 0 10 0
+    jm start >/dev/null
+    stat 4000 200 100 0
+    sleep 0.5
+    out="$(jm report 4096 2>&1)"
+    status=$?
+    if [ "$status" -ne 0 ] && [[ "$out" == *"over its 4096 MiB (#855)"* ]]; then
+        ok "an uncapped cgroup over the limit it is judged by fails"
+    else
+        fail "status $status over the limit on an uncapped cgroup: $out"
+    fi
+    echo $((4096 * mib)) >"$cg/memory.max"
+
     # An OOM kill fails, whatever the sample.
     stat 100 0 10 0
     printf 'max 9\noom 1\noom_kill 1\n' >"$cg/memory.events"
