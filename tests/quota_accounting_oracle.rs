@@ -24,6 +24,7 @@ fn usage(image: &str) -> (Usage, Usage) {
         if ! mount -o loop,nouuid,uquota {image} "$m"; then
             echo MOUNT_FAILED
             dmesg | tail -12
+            echo DONE
             exit 0
         fi
         report() {{
@@ -91,6 +92,7 @@ fn expect_block_units(image: &str, blocksize: u32, blocks: u64, limited: &str, s
         if ! mount -o loop,nouuid,uquota,gquota,pquota {image} "$m"; then
             echo MOUNT_FAILED
             dmesg | tail -12
+            echo DONE
             exit 0
         fi
         for owner in u:65534 g:65534 p:7; do
