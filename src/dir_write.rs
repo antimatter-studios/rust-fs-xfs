@@ -108,6 +108,11 @@ impl Filesystem {
         if !dir.is_dir() {
             return Err(Error::NotADirectory);
         }
+        self.refuse_damaged_cluster(
+            dir_ino,
+            crate::create::Change::Rename,
+            crate::create::Holder::Folder,
+        )?;
         let (fork_start, fork_end) = dir.data_fork_range(usize::from(self.sb.inodesize));
         let mut allocations = crate::group_write::Allocations::new();
         // A directory in its inode is renamed in its fork; one past its

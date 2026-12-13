@@ -5,6 +5,9 @@
 
 use std::fmt;
 
+/// How a message about damage on the volume itself begins.
+pub(crate) const DAMAGED_VOLUME: &str = "this XFS volume is damaged";
+
 /// Everything that can go wrong reading or writing an XFS volume.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
@@ -122,6 +125,8 @@ pub enum Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            // Damage found by reading, not a device that failed to read.
+            Error::Io(m) if m.starts_with(DAMAGED_VOLUME) => f.write_str(m),
             Error::Io(m) => write!(f, "device I/O failed: {m}"),
             Error::NotXfs { magic } => {
                 write!(f, "not an XFS volume (superblock magic {magic:#010x})")

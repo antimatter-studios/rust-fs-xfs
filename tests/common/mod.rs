@@ -75,6 +75,7 @@ use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
 
+pub mod damaged;
 pub mod feature_expectations;
 pub mod freed_tree_block;
 pub mod held_writer;
