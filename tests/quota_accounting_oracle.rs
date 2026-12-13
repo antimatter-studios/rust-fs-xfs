@@ -24,6 +24,7 @@ fn usage(image: &str) -> (Usage, Usage) {
         if ! mount -o loop,nouuid,uquota {image} "$m"; then
             echo MOUNT_FAILED
             dmesg | tail -12
+            echo DONE
             exit 0
         fi
         report() {{
@@ -84,11 +85,16 @@ fn expect_usage(got: Usage, expected: Usage, who: &str, action: &str) {
 
 // xfs_quota reports KiB; xfs_db exposes the filesystem-block counters
 // and limits actually stored in each Linux-created dquot.
-fn expect_block_units(image: &str, blocksize: u32, blocks: u64, limited: &str) {
+fn expect_block_units(image: &str, blocksize: u32, blocks: u64, limited: &str, step: &str) {
     let out = kernel_run(&format!(
         r##"
         m=$(mktemp -d)
-        mount -o loop,nouuid,uquota,gquota,pquota {image} "$m"
+        if ! mount -o loop,nouuid,uquota,gquota,pquota {image} "$m"; then
+            echo MOUNT_FAILED
+            dmesg | tail -12
+            echo DONE
+            exit 0
+        fi
         for owner in u:65534 g:65534 p:7; do
             kind=${{owner%:*}}
             id=${{owner#*:}}
@@ -107,6 +113,10 @@ fn expect_block_units(image: &str, blocksize: u32, blocks: u64, limited: &str) {
         echo DONE
         "##
     ));
+    assert!(
+        !out.contains("MOUNT_FAILED"),
+        "Linux could not mount the quota boundary volume (block size {blocksize}, owner kind {limited}, step {step}):\n{out}"
+    );
     for kind in ["u", "g", "p"] {
         let limit = u64::from(kind == limited);
         let kib = u64::from(blocksize) / 1024;
@@ -175,7 +185,7 @@ fn filesystem_block_quota_boundaries_match_linux_for_every_owner_and_geometry() 
                 "#
             ));
             assert!(setup.contains("DONE"), "{setup}");
-            expect_block_units(&image, blocksize, 0, kind);
+            expect_block_units(&image, blocksize, 0, kind, "after setup");
             let ino = stage(&path, |fs| {
                 assert_eq!(fs.superblock().blocksize, blocksize);
                 let ino = fs.lookup_path("/boundary").unwrap().ino;
@@ -183,9 +193,9 @@ fn filesystem_block_quota_boundaries_match_linux_for_every_owner_and_geometry() 
                     .expect("one filesystem block must fit the Linux one-block hard limit");
                 ino
             });
-            expect_block_units(&image, blocksize, 1, kind);
+            expect_block_units(&image, blocksize, 1, kind, "after one-block write");
             stage(&path, |fs| fs.truncate_to_zero(ino).unwrap());
-            expect_block_units(&image, blocksize, 0, kind);
+            expect_block_units(&image, blocksize, 0, kind, "after truncate");
 
             // Refusal must leave the entire image unchanged, including data,
             // allocator metadata, quota records, and the journal.
@@ -202,7 +212,7 @@ fn filesystem_block_quota_boundaries_match_linux_for_every_owner_and_geometry() 
                 before,
                 "refused {kind} quota write changed the image"
             );
-            expect_block_units(&image, blocksize, 0, kind);
+            expect_block_units(&image, blocksize, 0, kind, "after refused write");
             let out = kernel_run(&format!(
                 "echo REPAIR_BEGIN\nxfs_repair -n {image} 2>&1 && echo REPAIR_RC=0 || echo REPAIR_RC=$?\necho REPAIR_END\necho DONE"
             ));
