@@ -57,11 +57,13 @@ export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
 # git/autoconf/automake/libtool/gettext -- fstests generates its own
 #   configure script rather than shipping one.
+# make, gcc, libc6-dev -- the guest carries no compiler: vm-setup.sh no
+#   longer builds xfsprogs inside it (#724), so these are installed here.
 # uuid-dev, libattr1-dev, libacl1-dev, libaio-dev, libgdbm-dev,
 #   libssl-dev, libcap-dev, xfslibs-dev, libext2fs-dev -- what the two
 #   generators and the small support library they link against need.
 apt-get install -y -qq \
-    git autoconf automake libtool libtool-bin gettext pkg-config \
+    git make gcc libc6-dev autoconf automake libtool libtool-bin gettext pkg-config \
     uuid-dev libattr1-dev libacl1-dev libaio-dev libgdbm-dev \
     libssl-dev libcap-dev xfslibs-dev libext2fs-dev python3
 
