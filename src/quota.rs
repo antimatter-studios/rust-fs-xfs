@@ -4,6 +4,7 @@ mod record;
 pub use record::{Kind, Record, Resource, RECORD_SIZE};
 
 use crate::error::{Error, Result};
+use crate::format::log_items::BBSIZE;
 use crate::fs::Filesystem;
 use crate::log_write::Op;
 use std::collections::BTreeMap;
@@ -78,7 +79,7 @@ impl QuotaLogItem {
     }
 
     pub(crate) fn apply_overlay(&self, fs: &Filesystem) -> Result<()> {
-        let at = self.blkno * 512;
+        let at = self.blkno * BBSIZE as u64;
         let mut block = vec![0u8; fs.sb.blocksize as usize];
         fs.device.read_at(at, &mut block)?;
         let start = self.offset as usize;
@@ -173,7 +174,6 @@ fn update_dquot(
     // Quota inodes are internal sparse metadata files. Linux maps their
     // extents directly without updating or bounding reads by di_size.
     // A missing cluster remains an error below; its allocation is separate.
-    let blocksize = u64::from(fs.sb.blocksize);
     let (logical, within) = record_address(fs.sb.blocksize, id)?;
     let extents = fs.data_extents(&qfile, &qraw)?;
     let extent = crate::extent::lookup(&extents, logical).ok_or_else(|| {
@@ -194,9 +194,8 @@ fn update_dquot(
         inodes,
         enforce,
     )?;
-    let blkno = fsblock
-        .checked_mul(blocksize / 512)
-        .ok_or_else(|| Error::UnsupportedFeature("quota buffer address overflowed".into()))?;
+    // The log takes a linear disk address, while the extent packs the AG number.
+    let blkno = fs.block_offset(fsblock) / BBSIZE as u64;
     Ok(QuotaLogItem {
         blkno,
         offset: within as u32,
@@ -366,6 +365,28 @@ mod tests {
         let block = fs.read_fsblock(qblock).unwrap();
         let at = id * DQBLK_SIZE + DQ_BCOUNT;
         u64::from_be_bytes(block[at..at + 8].try_into().unwrap())
+    }
+
+    #[test]
+    fn dquot_log_item_addresses_the_second_allocation_group() {
+        let (fs, _volume, _, quota_block) = quota_filesystem(2048);
+        let quota_inode = fs.sb.uquotino;
+        let (inode, raw) = fs.read_inode_raw(quota_inode).unwrap();
+        let mut extent = fs.data_extents(&inode, &raw).unwrap()[0];
+
+        // The 320 MiB volume has four 80 MiB groups. Move the quota
+        // extent to block ten of AG 1, where padded and linear addresses differ.
+        extent.startblock = (1 << fs.sb.agblklog) + 10;
+        let expected_daddr = (80 * 1024 * 1024 + 10 * 2048) / 512;
+        let block = fs.read_fsblock(quota_block).unwrap();
+        fs.logged_buffer(expected_daddr * 512, &block);
+        fs.logged_inode(quota_inode, &raw, &extent.to_bytes().unwrap())
+            .unwrap();
+
+        let item = update_dquot(&fs, quota_inode, 1, DQ_USER, 1, 0, true).unwrap();
+        let [format, _] = item.ops();
+        let daddr = u64::from_ne_bytes(format.data[8..16].try_into().unwrap());
+        assert_eq!(daddr, expected_daddr);
     }
 
     #[test]
