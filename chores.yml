@@ -606,7 +606,7 @@ tasks:
     # so 80 lines / 3,000 bytes. On the x86_64 CI runner, cold, the same
     # suite printed 103 lines / 4,715 bytes (run 38488415326, the tier's own
     # log): a line per crate compiled. Half as much again of that, so 155
-    # lines / 7,100 bytes. The Ryzen CI runner measured 8,063 bytes in
+    # lines / 7,100 bytes. The homelab CI runner measured 8,063 bytes in
     # run 46288492316, job 141426728854 (2026-11-29). Allow roughly 14%
     # above that measurement, rounded up to 9,200 bytes. The floor remains 2.
     cmds:
