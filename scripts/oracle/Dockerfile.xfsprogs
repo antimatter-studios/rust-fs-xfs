@@ -29,7 +29,7 @@ WORKDIR /build
 # rather than by a compile half way through.
 RUN curl -sSfL --retry 5 --retry-all-errors --connect-timeout 30 --max-time 600 \
         -o xfsprogs.tar.xz \
-        "https://mirrors.edge.kernel.org/pub/linux/utils/fs/xfs/xfsprogs/xfsprogs-${version}.tar.xz" \
+        "https://www.kernel.org/pub/linux/utils/fs/xfs/xfsprogs/xfsprogs-${version}.tar.xz" \
     && echo "${sha256}  xfsprogs.tar.xz" | sha256sum -c - \
     && tar -xJf xfsprogs.tar.xz
 RUN cd "xfsprogs-${version}" \
