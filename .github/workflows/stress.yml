@@ -31,6 +31,7 @@ env:
   CI_APT_WRAPPER: sudo
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
+  FLTH_ENGINE: qemu
   # The shared guest is the harness's `low` profile, with no override: a suite
   # fits it by capping concurrency, never by enlarging the guest
   # (fs-linux-test-harness#290).
@@ -77,15 +78,8 @@ jobs:
         # non-UTF-8 xattr name (fs-linux-test-harness #274). The tag must
         # match LINUX_HARNESS_REF in chores.yml.
         uses: antimatter-studios/fs-linux-test-harness/.github/actions/install-virtiofsd@latest
-      - name: KVM, QEMU and Vagrant
-        id: vm-host
+      - name: Set up KVM and QEMU
         run: ../fs-linux-test-harness/scripts/ci-setup-linux.sh
-
-      - name: Cache the Vagrant box
-        uses: actions/cache@v4
-        with:
-          path: ~/.vagrant.d/boxes
-          key: ${{ steps.vm-host.outputs.box-cache-key }}
 
       # The stress corpus itself, plus the geometry and log sets the
       # suites below also read. `stress` is not part of `chore fixtures`
