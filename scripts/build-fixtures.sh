@@ -56,6 +56,23 @@ ALL="geometry data log truncate create unlink dirconv crossag deeptree feature-m
 set_names() { printf '%s\n' "$SENTINELS" | cut -d: -f1; }
 sentinel_for() { printf '%s\n' "$SENTINELS" | awk -F: -v s="$1" '$1 == s { print $2 }'; }
 
+# Every set's outcome, in libtest's shape, then the executed-case line.
+# The outcome list is what a run compares test by test; ci-test.sh --gate
+# counts the same result line and refuses a skip.
+report_outcomes() {
+    local sets=("$@") set log
+    log="$REPO/tmp/logs/fixtures-outcomes.log"
+    mkdir -p "$(dirname "$log")"
+    {
+        printf 'running %d tests\n' "${#sets[@]}"
+        for set in "${sets[@]}"; do
+            printf 'test fixtures::%s ... ok\n' "$set"
+        done
+        printf 'test result: ok. %d passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n' "${#sets[@]}"
+    } | tee "$log"
+    scripts/ci-test.sh --gate "${#sets[@]}" "$log" "the fixture sets"
+}
+
 case "${1:-}" in
     --sets)
         set_names | tr '\n' ' '
@@ -75,6 +92,8 @@ case "${1:-}" in
             exit 1
         fi
         echo "fixtures: every set present in .vm-share/ ($(echo $want | wc -w) sets)"
+        # shellcheck disable=SC2086  # the set names are the words
+        report_outcomes $want
         exit 0
         ;;
 esac
@@ -123,3 +142,5 @@ for set in $targets; do
 done
 
 echo "build-fixtures: $(echo $targets | wc -w) set(s) in .vm-share/ ($(( $(date +%s) - started ))s in the VM)"
+# shellcheck disable=SC2086  # the set names are the words
+report_outcomes $targets

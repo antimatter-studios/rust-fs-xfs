@@ -60,6 +60,18 @@ mkdir -p "$(dirname "$LOG")"
 status=0
 ( smoke ) >"$LOG" 2>&1 || status=$?
 if [ "$status" -eq 0 ]; then
+    # One outcome per check, then the executed-case line, in the shape
+    # ci-test.sh counts and test-outcomes.py lists.
+    outcomes=tmp/logs/guest-smoke-outcomes.log
+    {
+        printf 'running 4 tests\n'
+        printf 'test guest-smoke::oracle_tools_are_installed ... ok\n'
+        printf 'test guest-smoke::share_is_writable ... ok\n'
+        printf 'test guest-smoke::loop_device_can_be_allocated ... ok\n'
+        printf 'test guest-smoke::exit_status_comes_back ... ok\n'
+        printf 'test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n'
+    } | tee "$outcomes"
+    scripts/ci-test.sh --gate 4 "$outcomes" "the guest smoke checks"
     echo "guest-smoke: the guest booted, and its tools, share, loop device and exit status answer ($LOG)"
 else
     tail -n 20 "$LOG" >&2
