@@ -26,7 +26,7 @@
 #                Linux also uses bindfs and fusermount for a rootless test mount
 #                with it; a check written around a missing rg reports
 #                PASS having matched nothing
-#   the VM       Vagrant, QEMU and KVM/HVF — checked by the harness
+#   the VM       QEMU and KVM/HVF — checked by the harness
 #                itself (../fs-linux-test-harness/scripts/host-tools.sh,
 #                also `chore vm:host:check`), which knows what it needs
 #                on each platform

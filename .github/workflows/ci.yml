@@ -135,6 +135,7 @@ permissions:
 env:
   CI_APT_WRAPPER: sudo
   CARGO_TERM_COLOR: always
+  FLTH_ENGINE: qemu
   # The shared guest is the harness's `low` profile, with no override: a suite
   # fits it by capping concurrency, never by enlarging the guest
   # (fs-linux-test-harness#290).
@@ -565,16 +566,9 @@ jobs:
         # match LINUX_HARNESS_REF in chores.yml.
         if: steps.source.outputs.kept != 'true'
         uses: antimatter-studios/fs-linux-test-harness/.github/actions/install-virtiofsd@latest
-      - name: KVM, QEMU and Vagrant
-        id: vm-host
+      - name: Set up KVM and QEMU
         if: steps.source.outputs.kept != 'true'
         run: ../fs-linux-test-harness/scripts/ci-setup-linux.sh
-      - name: Cache the Vagrant box
-        if: steps.source.outputs.kept != 'true'
-        uses: actions/cache@v4
-        with:
-          path: ~/.vagrant.d/boxes
-          key: ${{ steps.vm-host.outputs.box-cache-key }}
       - name: chore fixtures
         env:
           # kept=true means a release holds this tree's key, and its digest
@@ -683,14 +677,8 @@ jobs:
         # non-UTF-8 xattr name (fs-linux-test-harness #274). The tag must
         # match LINUX_HARNESS_REF in chores.yml.
         uses: antimatter-studios/fs-linux-test-harness/.github/actions/install-virtiofsd@latest
-      - name: KVM, QEMU and Vagrant
-        id: vm-host
+      - name: Set up KVM and QEMU
         run: ../fs-linux-test-harness/scripts/ci-setup-linux.sh
-      - name: Cache the Vagrant box
-        uses: actions/cache@v4
-        with:
-          path: ~/.vagrant.d/boxes
-          key: ${{ steps.vm-host.outputs.box-cache-key }}
       - name: chore tools
         run: chore tools
       - uses: actions/download-artifact@v4
@@ -768,9 +756,8 @@ jobs:
 
   # THE DEBIAN 13 GUEST (#374): kernel 6.12 and xfsprogs 6.13, for the
   # suites Debian 12's 6.1 cannot mount, parent pointers and exchange-range.
-  # Its own machine and its own box cache, keyed on that guest, so it never
-  # restores the Debian 12 box the other jobs boot. No fixtures: its suites
-  # build their own volumes in the guest.
+  # It boots separately from the Debian 12 guest. Its suites build their
+  # own volumes in the guest.
 
       - name: Memory the job held
         # `always()`: a failed job is the reading worth having, so the report
@@ -833,16 +820,10 @@ jobs:
         # non-UTF-8 xattr name (fs-linux-test-harness #274). The tag must
         # match LINUX_HARNESS_REF in chores.yml.
         uses: antimatter-studios/fs-linux-test-harness/.github/actions/install-virtiofsd@latest
-      - name: KVM, QEMU and Vagrant
-        id: vm-host
+      - name: Set up KVM and QEMU
         env:
           FLTH_VM_GUEST: debian-13
         run: ../fs-linux-test-harness/scripts/ci-setup-linux.sh
-      - name: Cache the Vagrant box
-        uses: actions/cache@v4
-        with:
-          path: ~/.vagrant.d/boxes
-          key: ${{ steps.vm-host.outputs.box-cache-key }}
       - name: chore tools
         run: chore tools
       - name: Make the runner's own xfsprogs unusable
@@ -1128,14 +1109,8 @@ jobs:
         # non-UTF-8 xattr name (fs-linux-test-harness #274). The tag must
         # match LINUX_HARNESS_REF in chores.yml.
         uses: antimatter-studios/fs-linux-test-harness/.github/actions/install-virtiofsd@latest
-      - name: KVM, QEMU and Vagrant
-        id: vm-host
+      - name: Set up KVM and QEMU
         run: ../fs-linux-test-harness/scripts/ci-setup-linux.sh
-      - name: Cache the Vagrant box
-        uses: actions/cache@v4
-        with:
-          path: ~/.vagrant.d/boxes
-          key: ${{ steps.vm-host.outputs.box-cache-key }}
       # THE WHOLE SUITE IS NOT COMPILED AND RUN IN THE GUEST HERE. It runs in
       # the jobs above, so `chore test:vm` would repeat every test they run.
       # This is the thin check that the path itself still works: the guest's

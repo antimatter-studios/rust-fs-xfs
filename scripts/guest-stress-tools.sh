@@ -45,8 +45,8 @@ FSTESTS_URL="https://git.kernel.org/pub/scm/fs/xfs/xfstests-dev.git"
 SRC="/opt/fstests-src"
 STAMP="/usr/local/share/fstests-generators.version"
 
-# Idempotent: a re-provision with the same tag is a no-op, which keeps
-# `vagrant provision` cheap on a box that already has them.
+# Provisioning skips the build when the guest already has both tools
+# from the same tag.
 if [ -x /usr/local/bin/fsstress ] && [ -x /usr/local/bin/fsx ] &&
    [ "$(cat "$STAMP" 2>/dev/null || true)" = "$FSTESTS_TAG" ]; then
     echo "fsstress and fsx already built from $FSTESTS_TAG"
