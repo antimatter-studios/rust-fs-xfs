@@ -393,8 +393,8 @@ test reaches a tool any other way.
 
 The VM belongs to
 [fs-linux-test-harness](https://github.com/antimatter-studios/fs-linux-test-harness),
-a sibling checkout at `../fs-linux-test-harness` that `chore siblings` moves to the tag
-pinned in `chores.yml`. Thirteen VM scripts of this repository's own went with it, and
+a sibling checkout at `../fs-linux-test-harness` that `chore siblings` checks out at
+the ref set in `chores.yml`. Thirteen VM scripts of this repository's own went with it, and
 every repository on a host now shares the harness's one guest. This repository configures
 it in `fs-linux-test-harness.toml` and drives it through the tasks the harness supplies,
 included here as `vm`:
@@ -422,21 +422,16 @@ They are gitignored, and a missing one **fails** the test that wanted it naming 
 task. It used to print a skip line and return `ok`, which is how `truncate.rs` came to
 sit at 5% line coverage underneath a green oracle suite.
 
-### Three VM traps, all paid for here
+### QEMU host prerequisites
 
-They belong to `../fs-linux-test-harness/vagrant/Vagrantfile` now — this repository's own
-`tests/vagrant/debian/Vagrantfile` is gone — and
-`../fs-linux-test-harness/tests/vagrantfile.sh` asserts every one of them, which is the
-reason they moved rather than being re-learned by the next repository:
-
-1. **Never set `config.notify_forwarder.enable = false`.** The plugin's `up` hook
-   truncates the QEMU boot chain — the VM imports successfully and then never boots,
-   printing no error at all. Either leave it enabled or don't load the plugin.
-2. **`qe.virtiofs_guest_uid`/`gid` must match the box's `vagrant` user** (1001 on this
-   box, not the plugin's 1000 default), or the shared folder is read-only to the guest
-   and every fixture build fails with a bare permission error.
-3. **`generic/debian12` is deliberately not used** — it was rebuilt upstream without its
-   UEFI bootloader and no longer boots on a fresh clone. The box is `cloud-image/debian-12`.
+Set `FLTH_ENGINE=qemu` in your shell before running `chore tools` and the VM tasks
+locally. Run `chore vm:host:check` to see which prerequisites the harness needs.
+On Linux, install the QEMU system emulator for the guest architecture, `qemu-img`,
+and the harness-supported `virtiofsd`. Give your user read-write access to `/dev/kvm`
+for hardware acceleration. An arm64 Linux guest also needs AAVMF UEFI firmware.
+On Apple Silicon, use the harness's Homebrew builds of QEMU and `virtiofsd`, with
+arm64 UEFI firmware and HVF acceleration. The [harness configuration](https://github.com/antimatter-studios/fs-linux-test-harness/blob/latest/README.md#environment)
+describes `FLTH_ENGINE`, firmware paths, and supported `virtiofsd` versions.
 
 
 ## Adding a parsed structure

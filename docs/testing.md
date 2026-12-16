@@ -124,17 +124,18 @@ mount, such as parent pointers and exchange-range.
 
 ```sh
 chore siblings          # ../rust-fs-core and ../fs-linux-test-harness at their pinned refs
-chore tools             # what the HOST needs: ripgrep and the VM. NOT xfsprogs
+export FLTH_ENGINE=qemu # use the same QEMU engine as CI
+chore tools             # install host tools and check VM prerequisites
 chore fixtures          # every set but stress, built in the guest, into .vm-share/
 chore fixtures -- log truncate   # just those sets
 chore fixtures -- stress         # asked for by name; see below
 ./scripts/test.sh --test main -- suite::oracle_vm_fixtures:: --nocapture
 ```
 
-`chore tools` installs what the **host** needs — ripgrep, and Vagrant, QEMU and KVM/HVF
-for the VM — and says what each is for. It deliberately installs no xfsprogs: a
-workstation that has none is a workstation on which no test can quietly ask the wrong
-oracle, and `tests/test_contract.rs` fails the suite if one tries.
+`chore tools` installs ripgrep and the Linux test-mount tools, then checks the
+host prerequisites for the selected VM engine. See the [QEMU host prerequisites](../AGENTS.md#qemu-host-prerequisites)
+and the [harness configuration](https://github.com/antimatter-studios/fs-linux-test-harness/blob/latest/README.md#environment).
+`tests/test_contract.rs` keeps the oracle calls inside the guest, where xfsprogs is installed.
 
 The harness's own tasks are available as `chore vm:up`, `vm:down`, `vm:status`,
 `vm:run -- <cmd>`, `vm:exec -- <cmd>`, `vm:provision`, `vm:destroy` and
