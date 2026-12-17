@@ -465,6 +465,13 @@ to get wrong, and which bugs they caused here.
 
 The latest releases; every release, with the reasoning behind each change, is in [CHANGELOG.md](CHANGELOG.md).
 
+### v0.15.0 — 2026-12-17
+
+- Every release ships a `linux-arm64` tarball beside darwin-arm64 and linux-x86_64, with the same checksum and attestation.
+- `fs.xfs` gains atomic write, streaming import and export, `mv`, `rm`, `rmdir`, `mkdir --parents`, `ln`, `truncate`, `xattr`, `ls --recursive` and `stat`; `fs_xfs::salvage` reads damaged volumes without a mount, and the XFS volume and salvage types implement the shared layers.
+- `chore prove` runs every Linux CI task in turn and ends with a verdict naming each task and its log.
+- Files are readable on Linux after a clean unmount, `fsck.xfs -y` repairs on Windows, and a change whose log record cannot be written is refused before file data is written.
+
 ### v0.14.2 — 2026-10-17
 
 - Volumes with parent pointers are written: every namespace change keeps them, past short form and beside values stored in blocks of their own, and `Filesystem::parent_pointers` reads them.

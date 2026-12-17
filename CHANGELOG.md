@@ -9,6 +9,198 @@ pull request; a release gathers them into a section here.
 
 ## [Unreleased]
 
+## [0.15.0] — 2026-12-17
+
+### Added
+
+- `chore prove` runs every task the Linux CI jobs run (unit, lint, the script tests, fixtures, tools, the image, full, new-kernel and VM tiers, the staged CLI and semver) one after another, keeps going after a failure, and ends with a verdict naming each task and its log. A script test fails when a Linux CI command has no task in `prove`.
+
+- **A linux-arm64 tarball ships with every release.** Beside darwin-arm64 and
+  linux-x86_64, each release attaches `rust-fs-xfs-<version>-linux-arm64.tar.gz`
+  with the same checksum and attestation. Its packaged tools answer `--version`
+  on an aarch64 host before the tarball is attached.
+
+- `fs.xfs TARGET write --atomic PATH` replaces a file in one step: the bytes on stdin go to a temporary file beside PATH, private to its owner until it has PATH's owner, attributes and ACL, then given PATH's mode and renamed over PATH in one logged record, so a crash leaves the old file or the new one, never a mix and never no file. The new contents may be any length. The new file does not keep PATH's inode flags, project id, creation or access time. It refuses with exit 3 and changes nothing on a v4 volume, for a file with more than one name, an immutable or append-only file, a real-time file, a file whose extents are in a B+tree, a file not owned by root while quota accounting is on, and when the new contents need more than one extent. `write` without `--atomic` still overwrites in place, and the help and README now say that a crash during `write --at` can leave the range half written.
+
+- `fs.xfs TARGET export [--recursive] PATH DEST` copies a file, or a directory tree, out of the image through rust-fs-core's shared transfer: fixed chunks, a local file published only when complete, no replacing without `--replace`, `--verify`, `--preserve=links,times,sparse`, and every item of a tree reported as completed, skipped, refused or failed.
+
+- `fs.xfs import --preserve=times,links` keeps modification and access times, hard links to a file already published, and symbolic links, which are created and never followed. A link or a time the format or the driver cannot hold is refused for that item in the shared report.
+
+- `fs.xfs TARGET import [--recursive] [--replace] [--verify] SOURCE PATH` streams a local file, stdin or a local tree into the image through rust-fs-core's shared import: the bytes go to a staged file beside PATH, the volume is released clean, and the staged file is renamed to PATH only when complete. `--replace` replaces an existing PATH in that one rename, a failed import removes its staged file and leaves PATH as it was, and `--verify` reads the persisted file back before publishing.
+
+- `fs.xfs TARGET ln TARGETPATH PATH` creates hard links, and `ln -s TARGETTEXT PATH` creates symbolic links on v5 volumes, with read-only refusal checks and a clean journal release.
+
+- **`fs.xfs mv SOURCE PATH` gives a name a new one** through the driver's
+  journalled `rename`: in place or into another directory, a directory with
+  its `..`, and over a name already at PATH as `rename(2)` replaces it, a
+  file by a file and an empty directory by a directory. PATH is the new name
+  itself, not a directory to move into. It reports
+  `{"path": ..., "moved": true}` and releases the volume clean, so
+  `get dirty` is `false` afterwards. A missing SOURCE or parent, the root,
+  `.` and `..`, a directory moved beneath itself, a file over a directory, a
+  directory over anything else or over one with entries are refused for the
+  reason the Linux kernel gives, and a v4 volume (exit 3) and a log holding
+  records are refused too, all before the image is opened for writing; a
+  replacement the driver does not make is refused with its reason (exit 3)
+  before anything is written (#520).
+
+- `fs.xfs TARGET truncate PATH SIZE` changes a regular file's byte length, releases blocks past a shorter end and reads zeros after growth, with read-only refusal checks and a clean release.
+
+- `fs.xfs xattr PATH` lists extended attribute names and byte sizes as JSON or text; `xattr PATH NAME` reads a raw value to stdout or `-o FILE`, without writing the image.
+
+- `fs.xfs export --recursive --preserve=xattrs` writes each item's extended attributes to the host, and `fs.xfs import --recursive --preserve=xattrs` stores the host's attributes in the image. An attribute in a namespace XFS cannot hold, or one the host refuses, refuses its item in the shared report and is never dropped; `--preserve=xattrs` without `--recursive`, or with `sparse`, is a usage error.
+
+- `fs.xfs ls --recursive` (`-R`) walks a tree in byte-sorted depth-first order with finite depth and entry bounds, volume-absolute paths, symlink and directory-loop safety, and partial reports on failure.
+
+- `fs.xfs mkdir --parents` (`-p`) creates missing directory chains on one writable mount and releases the volume clean. Existing directories succeed without writing; files, symlinks and invalid names are refused before creating any part of the chain.
+
+- **`fs.xfs rm PATH` and `fs.xfs rmdir PATH` remove a name** through the
+  driver's journalled `unlink_file` and `remove_directory`. `rm` takes away
+  a name that is not a directory (a symlink, never what it points at), and
+  the file goes with its last name; `rmdir` takes away an empty directory.
+  Both report `{"path": ..., "removed": true}` and release the volume clean,
+  so `get dirty` is `false` afterwards. A missing path, a directory given to
+  `rm`, anything but a directory given to `rmdir`, a directory with entries,
+  `.`, `..` and the root are refused for the reason the Linux kernel gives,
+  and a v4 volume (exit 3) and a log holding records are refused too, all
+  before the image is opened for writing (#519).
+
+- `fs_xfs::salvage::inode_chunks` and `free_extents` walk an allocation group's inode and free-space B+trees without a mount, using a block that fails only its checksum and reporting and skipping one that belongs elsewhere, so the records of every intact leaf are kept.
+- `fs_xfs::salvage::find_inodes_in_chunks` scans only the inode chunks a tree names, far less to read than a scan of the whole device.
+
+- `fs_xfs::salvage` reads the superblocks, allocation group headers and log of a damaged volume without mounting it: each structure is decoded past a failed checksum or a wrong identity where its bytes allow, every failure is returned as a finding with its kind, severity and byte range, and the volume's geometry is chosen from the copies that agree, scanning for them when the primary is unreadable. Nothing is written.
+- `Superblock::parse_lenient`, `Superblock::checksum_matches`, `Superblock::geometry_differences`, `Superblock::ag_offset`, `Agf::decode` and `Agi::decode` expose the pieces those reads are built from.
+
+- `fs_xfs::salvage::find_inodes` scans any byte range for inode records, live, free and damaged, each with its checksum result and its damage, and `read_inode` reads one by number without a mount.
+- `fs_xfs::salvage::walk_extents` follows an inode's data fork (inline data, an extent list, or a block-map B+tree) as far as it can be followed: a map block that fails only its checksum is used and reported, one that belongs elsewhere is reported and skipped, and the walk says why it ended. `read_mapped` reads the file through that map.
+- `Inode::decode_unverified` decodes an inode core without its checksum, identity and structural checks.
+
+- `fs_xfs::salvage::directory_entries` reads the names a directory holds without a mount, from a short-form directory or every data block its map reaches; a record that does not check out is reported and skipped, the read resuming at the next record boundary, and a block another directory owns is reported and not read.
+- `fs_xfs::salvage::rebuild_tree` rebuilds parent claims among scanned inodes from those listings, so files whose directory is destroyed are kept as orphans rather than lost.
+
+- `fs.xfs stat PATH` reports identity, type, permissions, owner, links, size,
+  allocated bytes, device numbers, symlink targets and every timestamp to the
+  nanosecond. XFS inode metadata is nested under `xfs`, unknown flag bits are
+  retained as hex, and v4 creation times are null. Symlinks are reported without
+  following them; paths retain their raw byte handling (#517).
+
+- `fs_xfs::layers::XfsVolume` implements rust-fs-core's `VolumeAPI`, `OpenVolume`, `PrimitiveAPI` and `FileAPI`, so a caller reads an XFS volume the way it reads every other rust-fs driver. `open` mounts strictly, replaying a dirty log in memory; `open_for_salvage` opens whatever survives.
+- `fs_xfs::layers::XfsSalvage` implements the shared salvage verbs over inode records: find candidates, walk extents, rebuild the tree, report damage, read by extent and materialize. Walks carry file offsets, so a sparse file rebuilds in place through `ExtentWalk::plan()`, and every parent claim carries its directory entry's name.
+
+- `fs.xfs TARGET write --at BYTES PATH` writes stdin into an existing regular file starting at that byte, in place and without truncating it, and reports `{"path", "at", "bytes", "size"}`. Writing past the end, or into a hole or an unwritten extent, is refused with exit 3, and every refusal leaves the image byte-identical.
+
+### Changed
+
+- `fs.xfs write` and `write --at` avoid forcing their temporary stdin copies to disk, reducing disk writes while keeping the image's durability guarantees.
+
+- `fs.xfs ls --recursive` uses rust-fs-core 0.4.3's shared arguments, help, defaults and bound-reached errors. The defaults remain depth 64 and 100000 entries, and a reached bound retains the same partial report, error wording and exit status.
+
+- `fs_xfs::salvage::read_mapped` retries a failed read a sector at a time, so a bad sector or the end of a truncated image loses only the sectors that do not read, not the whole piece of the file.
+
+- `fs_xfs::salvage` speaks rust-fs-core's evidence types (`Extent`, `Damage`, `DamageKind`, `Severity`, `Integrity`, `WalkEnd`).
+- rust-fs-core moves to =0.5.1 from crates.io with its `layers` feature, and serde is a dependency, for the candidate detail.
+
+- **A missing path is the `not_found` error kind.** `fs.xfs`'s `ls`, `ls -R`, `stat` and `read` report a path that does not exist with `"kind": "not_found"` beside `error` and `code` in the JSON error, still exit 1, so a script tells it by that field rather than by the message. Built on rust-fs-core 0.4.2, for `CliError::not_found`.
+
+- **`fs.xfs`'s namespace verbs exit 4 when the volume's state refuses them
+  (#573).** `rm`, `rmdir`, `mv`, `ln`, `mkdir` and `truncate` return
+  `refused`, exit 4, with `"code": 4` in the JSON error, when they meet a
+  directory that is not empty, a name already there, a missing target or a
+  part of the path that is not a directory. They returned 1 before. Every
+  other failure keeps its status, as the CLI contract has it.
+- **Built on rust-fs-core 0.3.17**, for `CliError::refused_by_state`.
+
+- **Logging an inode on a volume without inode alignment reads one inode
+  B+tree path.** On a volume made with `-i align=0`, or a v4 volume without
+  the align bit, finding a logged inode's cluster reads the group's inode
+  header and the inode B+tree blocks from root to leaf, as Linux's
+  `xfs_imap_lookup` does, instead of both inode trees in full, twice. A
+  create and unlink loop on such a volume reads about a fifth less from the
+  device.
+
+### Deprecated
+
+- `InodeBuffer::containing(offset, cluster_bytes)` counts from the start of
+  the device and is exact only in group 0 or when groups are whole clusters.
+  Use `Filesystem::inode_buffer(ino)`, or `InodeBuffer::in_chunk` with the
+  chunk's start.
+
+### Fixed
+
+- `chore staticlib` copies the archive from Cargo's resolved target directory, including when configured with `CARGO_TARGET_DIR` or `build.target-dir`.
+
+- Removing or replacing a file no longer lists a new free-inode tree block as free when the same change grows that tree.
+- A damaged volume's free space, file maps and names no longer let a change write over, hand out or free the volume's own structures, or write over a file the reverse map shows as the owner.
+- A directory is not removed or moved through an entry that is not its own, and a name for the root, a quota file or a realtime file is refused.
+- A change whose log record cannot be written is refused before any file data is written.
+- `fs.xfs write` of a new file that does not fit, and `fs.xfs mkdir --parents` that stops partway, leave the image byte for byte as it was.
+
+- **A block a group's inode tree gives back is cancelled in that record.** When the free-inode or inode tree shrank, its old block went back to free space with no `XFS_BLF_CANCEL` item, and the mount kept the old tree node for it in memory. A file given that block then read the tree node back instead of its data, on the same mount and after a crash, when recovery (ours or the kernel's) replayed the earlier record over it. Every tree block a shrink frees, to free space or to the group's free list, is now cancelled in the record that frees it, as the kernel's `xfs_btree_free_block` does, unless the same record takes it again.
+
+- **A logged inode names the cluster Linux replays, in every allocation
+  group.** An inode log item's cluster buffer was counted from the start of
+  the device. Linux counts it from the start of the inode's allocation group,
+  so on a volume whose groups are not a whole number of inode clusters long
+  (for example 1 KiB blocks with 512-byte inodes and 262,152 blocks a group),
+  every change to an inode in group 1 or later named a buffer straddling two
+  clusters, and the kernel's log recovery read and wrote the wrong range. The
+  buffer is now found as `xfs_imap` finds it: with Linux's cluster size,
+  which falls back to 8 KiB when `sb_inoalignmt` cannot hold the scaled one,
+  and from the inode B+tree where chunks are not aligned. A change to an
+  inode whose cluster would run past the end of its group is refused before
+  anything is written (#670, #674).
+
+- **A v4 volume without inode alignment opens its inode B+tree.**
+  `inode_btree::Trees::open` held every inode chunk to `sb_inoalignmt`
+  even when the superblock's align bit was clear, so a v4 volume with the
+  bit clear, a nonzero `sb_inoalignmt` and a chunk off it was refused as
+  corrupt. The alignment now applies where Linux's `xfs_has_align` says it
+  does: every v5 volume, and a v4 volume with the align bit set (#678).
+
+- `fs.xfs write` and `write --at` spool stdin to a host temporary file and write in bounded chunks, keeping memory use independent of the input length.
+
+- Builds without a lockfile now resolve a compatible rust-fs-core version for the XFS C ABI (#749).
+
+- File reads return a corruption error when extents are out of order or
+  overlap across block-map tree leaves.
+
+- `fsck.xfs` help, tool description and generated manual disclose that `-y` and `-p` write repairs, distinguish the modes that write nothing, and list corrected and partially corrected exit statuses 1 and 5.
+
+- **`import --replace` refuses a file with more than one name.** It replaced the file by renaming the new one over PATH, so the file's other names kept the old contents and the names that shared one file silently held two. It now refuses with exit 3, before the image is opened for writing, and the image is unchanged (#672).
+
+- `inode::flags::EXTSIZE` selects the extent-size hint bit (`0x0800`) instead of the immutable bit (`0x0008`), matching the flags written by Linux and reported by xfsprogs (#533).
+
+- The job memory sampler's `start` removes the previous sampler's pid file
+  before it starts its own. The wait for the file to appear therefore waited
+  for the sampler it had just made; before, a start after another one returned
+  at once on the old file, and `report` then stopped the pid that was written
+  there — a dead process, or, once the kernel reused the number, one that was
+  not the sampler — while the sampler this job had started kept running.
+  `chore test:scripts` measured it as "the sampler N outlived the report" ten
+  seconds after the report, on a pull request that changed nothing in the
+  sampler. The check also reads the process state now: a killed process answers
+  `kill -0` until its parent reaps it, and a reused number answers for a
+  process that is not the sampler, so `ps` decides and `kill -0` stays the
+  fallback for a host with no `ps`.
+
+- **Files are readable on Linux after a clean unmount.** Once a volume needed a new batch of 64 inodes, the driver wrote them in a form Linux refuses, and files in that batch could not be read on Linux. No crash was needed, and nothing reported an error. **Do not run `xfs_repair` on a volume written by an affected release: it deletes the names of those files. Copy the files off with this driver first.** It still reads them. Release 0.14.2 has this fault, and from their code so do 0.8.0 to 0.14.1. The fix does not mend a volume already written.
+
+- Quota updates on volumes with non-power-of-two allocation groups record the correct quota block address for journal replay.
+
+- `fs.xfs rm` and `rmdir` release the volume through the same helper as
+  `write` and `mkdir`, so a failed clean unmount reports the same error
+  for all four verbs.
+
+- **`fsck.xfs -y` repairs images on Windows.** The repair's exclusive claim locked the whole file, and Windows file locks are enforced for every handle, including the repair's own device handle, so every repair read failed with "another process has locked a portion of the file". On Windows the claim now locks only the last representable byte, outside any image data, as rust-fs-core's transfer lock does. A repair still refuses an image another program has locked.
+- **On Windows, a path argument that is not valid Unicode is refused.** `fs.xfs` read such an argument (an unpaired UTF-16 surrogate) as the empty path, so the verb went ahead on that instead of refusing. It is now a usage error (exit 2) that names the argument.
+
+- **`fs.xfs write` and `mkdir` leave the volume clean.** A journalled write,
+  a mkdir and a write refused after its file was made release the volume
+  through `Filesystem::unmount`, so `get dirty` is false afterwards and the
+  next write follows on the same image without Linux mounting it first.
+
+- **No file is created where Linux cannot read it.** v0.14.2 and earlier releases could damage a batch of inodes, and Linux refuses every file in it. A create there, or a new name in a directory there, is now refused, nothing is changed, and the message says what to do: copy the files off with this driver, then reformat the volume and copy them back. With this damage, do not run `xfs_repair`.
+
 ## [0.14.2] — 2026-10-17
 
 ### Added
@@ -1259,6 +1451,7 @@ compatibility boundary. Nothing existing changed — every low-level
 - Inode parsing is cross-validated against the reference XFS debugger.
 - The C ABI, with its tests written alongside it.
 
+[0.15.0]: https://github.com/antimatter-studios/rust-fs-xfs/compare/v0.14.2...v0.15.0
 [0.14.2]: https://github.com/antimatter-studios/rust-fs-xfs/compare/v0.14.1...v0.14.2
 [0.14.1]: https://github.com/antimatter-studios/rust-fs-xfs/compare/v0.14.0...v0.14.1
 [0.14.0]: https://github.com/antimatter-studios/rust-fs-xfs/compare/v0.13.0...v0.14.0
