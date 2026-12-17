@@ -724,20 +724,20 @@ fn carries_a_non_gating_key(keys: &[String]) -> bool {
 /// (rust-fs-core v0.3.8, `scripts/code-changed.sh`).
 const PATH_GATE: &str = "needs.changes.outputs.code == 'true'";
 
-/// The draft guard every job carries: true on every event but a draft pull
-/// request's own push, which is not a change being judged. It decides
-/// whether a runner is allocated, not whether the result is read, so it is
-/// not a condition that weakens the gate.
-const DRAFT_GUARD: &str = "github.event_name != 'pull_request' || !github.event.pull_request.draft";
+/// The run-pipeline gate every other job carries (#743): true on every
+/// event but a draft pull request without the label. It decides whether a
+/// runner is allocated, not whether the result is read, so it is not a
+/// condition that weakens the gate.
+const RUN_GATE: &str = "needs.run-pipeline.outputs.run == 'true'";
 
-/// `condition` with the draft guard in front taken off. Every job in the
-/// workflow writes it that way: `scripts/check-ready-ci-gate.sh` strips the
-/// same text back off before handing the file to rust-fs-core's checker.
+/// `condition` with the run-pipeline gate in front taken off. Every job in
+/// the workflow writes it that way: `scripts/check-ready-ci-gate.sh` strips
+/// the same text back off before handing the file to rust-fs-core's checker.
 fn without_draft_guard(condition: &str) -> &str {
-    if condition == DRAFT_GUARD {
+    if condition == RUN_GATE {
         return "";
     }
-    let prefix = format!("({DRAFT_GUARD}) && (");
+    let prefix = format!("({RUN_GATE}) && (");
     condition
         .strip_prefix(prefix.as_str())
         .and_then(|c| c.strip_suffix(')'))
