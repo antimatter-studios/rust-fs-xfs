@@ -17,17 +17,16 @@ events = doc.get("on", doc.get(True))
 assert {"pull_request", "merge_group", "workflow_dispatch"} <= set(events)
 assert not (events.get("pull_request") or {}).get("branches"), "all stack bases need PR checks"
 jobs = doc["jobs"]
-# Every job carries the draft guard: true on every event but a draft pull
-# request's own push, which is not a change being judged. What the job's
+# Every other job is gated on the one run-pipeline answer (#743): true on
+# every event but a draft pull request without the label. What the job's
 # condition says beyond it is what these checks read.
-DRAFT_GUARD = ("github.event_name != 'pull_request' "
-               "|| !github.event.pull_request.draft")
+RUN = "needs.run-pipeline.outputs.run == 'true'"
 def without_guard(condition):
     if condition is None:
         return None
-    if condition == DRAFT_GUARD:
+    if condition == RUN:
         return None
-    prefix = f"({DRAFT_GUARD}) && ("
+    prefix = f"({RUN}) && ("
     if condition.startswith(prefix) and condition.endswith(")"):
         return condition[len(prefix):-1]
     return condition
@@ -50,7 +49,9 @@ assert set(jobs["ci-ok"]["needs"]) == set(jobs) - {"ci-ok"}
 scripts = jobs["scripts-darwin"]
 assert scripts["runs-on"] == "${{ needs.scripts-darwin-gate.outputs.runner }}"  # picked by the runner gate, as a macOS runner
 assert scripts["timeout-minutes"] <= 5
-assert not without_guard(scripts.get("if")) and scripts.get("needs") in ("scripts-darwin-gate", ["scripts-darwin-gate"]), "shell guards must run on every PR without fixtures"
+scripts_needs = scripts.get("needs")
+scripts_needs = [scripts_needs] if isinstance(scripts_needs, str) else scripts_needs
+assert not without_guard(scripts.get("if")) and set(scripts_needs) == {"run-pipeline", "scripts-darwin-gate"}, "shell guards must run on every PR without fixtures"
 scripts_step = next(step for step in scripts["steps"] if step.get("id") == "scripts")
 before_scripts = scripts["steps"][:scripts["steps"].index(scripts_step)]
 assert any("brew install --quiet ripgrep" in step.get("run", "")
@@ -165,8 +166,9 @@ with tempfile.TemporaryDirectory() as tmp:
         assert plan(work, "push", "refs/heads/main", PUSH_BEFORE=before,
                     PUSH_AFTER=docs) == ["code=true"], before
 
-def verdict(code, results):
-    env = dict(os.environ, CODE=code, NEEDS=json.dumps(results), FULL_JOBS=json.dumps(sorted(full)))
+def verdict(code, results, run="true"):
+    env = dict(os.environ, CODE=code, NEEDS=json.dumps(results),
+               FULL_JOBS=json.dumps(sorted(full)), RUN=run)
     return subprocess.run(["bash", "-c", aggregate["run"]], env=env,
                           capture_output=True, text=True)
 
@@ -178,6 +180,8 @@ for code, results in [("true", success), ("false", quick)]:
 
 for code in ["", "invalid"]:
     assert verdict(code, success).returncode != 0, "a missing decision must fail closed"
+assert verdict("true", success, run="false").returncode != 0, \
+    "a draft without run-pipeline:true must fail ci-ok, never skip it"
 for name in success:
     for state in ["failure", "cancelled", "skipped"]:
         bad = dict(success)

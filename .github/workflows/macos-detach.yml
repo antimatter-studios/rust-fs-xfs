@@ -3,14 +3,53 @@ on:
   # A draft pull request runs nothing until it is ready for review; the
   # types keep a push, a reopen and a ready switch as the runs that matter.
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft, labeled, unlabeled]
   push:
     branches: [main]
   merge_group:
 
 jobs:
+  # The run-pipeline gate (#743), as in ci.yml: a draft without the label
+  # `run-pipeline:true` takes no runner here.
+  run-pipeline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    outputs:
+      run: ${{ steps.decide.outputs.run }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      # The job's own cgroup is what it held: sampled from here, after
+      # the checkout that provides the script.
+      - name: Sample the memory the job holds
+        run: scripts/job-memory.sh start
+      - id: decide
+        env:
+          EVENT: ${{ github.event_name }}
+          DRAFT: ${{ github.event.pull_request.draft }}
+          LABELLED: ${{ contains(github.event.pull_request.labels.*.name, 'run-pipeline:true') }}
+        run: |
+          # Default: run. Only a draft without the label is held back.
+          run=true
+          if [ "$EVENT" = pull_request ] && [ "$DRAFT" = true ] && [ "$LABELLED" != true ]; then
+            run=false
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+          echo "run-pipeline=$run (event=$EVENT draft=$DRAFT label=$LABELLED)" >> "$GITHUB_STEP_SUMMARY"
+      - name: Memory the job held
+        # `always()`: a failed job is the reading worth having, so the report
+        # runs after a failed step and not only after a passed one. The limit
+        # is the job's own cgroup cap, so no budget is invented here.
+        if: always()
+        run: |
+          set -o pipefail
+          mkdir -p tmp/logs
+          scripts/job-memory.sh report 4096 2>&1 | tee tmp/logs/job-memory.txt
+
   detach:
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    if: needs.run-pipeline.outputs.run == 'true'
+    needs: run-pipeline
     runs-on: macos-26
     timeout-minutes: 60
     steps:
