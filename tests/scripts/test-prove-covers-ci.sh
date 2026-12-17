@@ -77,7 +77,7 @@ for name, job in jobs.items():
 
     if name.endswith("-gate") and any(line.startswith("runner-gate pick ") for line in lines):
         omission = "*-gate"
-    elif name in {"changes", "ci-ok"} or re.search(r"\b(?:macos|windows)-", labels):
+    elif name in {"changes", "ci-ok", "run-pipeline"} or re.search(r"\b(?:macos|windows)-", labels):
         omission = name
     else:
         omission = name if re.search(r"\blinux-arm64\b", labels) else None
