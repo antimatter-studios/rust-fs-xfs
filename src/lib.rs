@@ -37,6 +37,10 @@ pub mod attr_write;
 pub mod bmbt;
 mod bmbt_write;
 pub mod buf_write;
+// C ABI exports — surface defined in `include/fs_xfs.h`.
+// Off by default, so a Rust crate depending on this one never compiles
+// core's `#[no_mangle]` symbols a second time (rust-fs-core#639, #641).
+#[cfg(feature = "ffi")]
 pub mod capi;
 pub mod check;
 pub mod create;
