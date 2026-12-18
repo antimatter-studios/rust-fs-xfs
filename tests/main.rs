@@ -15,9 +15,13 @@ mod suite {
     mod block_form_insert;
     mod bmbt_two_level_oracle;
     mod buf_item_oracle;
+    #[cfg(feature = "ffi")]
     mod capi;
+    #[cfg(feature = "ffi")]
     mod capi_after_a_logged_change;
+    #[cfg(feature = "ffi")]
     mod capi_write_ops;
+    #[cfg(feature = "ffi")]
     mod capi_write_ops_oracle;
     mod checkpoint_boundary_crash_oracle;
     mod chore_manifest;
@@ -93,6 +97,7 @@ mod suite {
     mod hardlinks;
     mod hardlinks_oracle;
     mod header_declares_every_entry_point;
+    #[cfg(feature = "ffi")]
     mod header_sentinels_match_the_abi;
     // The whole file is ptrace and /proc: it holds a writer at its own
     // calls, which no other platform offers, so it does not build to a test
@@ -195,6 +200,7 @@ mod suite {
     mod write_holes_oracle;
     mod write_oracle;
     mod write_through_holes;
+    #[cfg(feature = "ffi")]
     mod xattr_capi;
     mod xattr_oracle;
     mod xattr_write_oracle;

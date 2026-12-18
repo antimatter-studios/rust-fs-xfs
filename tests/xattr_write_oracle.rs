@@ -233,6 +233,7 @@ fn invalid_and_missing_operations_leave_the_inode_unchanged() {
 }
 
 #[test]
+#[cfg(feature = "ffi")]
 fn c_abi_preserves_binary_names_values_and_buffer_contracts() {
     use fs_xfs::capi::*;
     use std::{ffi::CString, ptr};

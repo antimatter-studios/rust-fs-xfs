@@ -10,6 +10,7 @@ use damaged::{mount, Image, CLUSTER};
 use fs_core::FileDevice;
 use fs_xfs::{Error, Filesystem};
 use image::Snapshot;
+#[cfg(feature = "ffi")]
 use std::ffi::{CStr, CString};
 
 fn refused(fs: &Filesystem, damaged: u64) {
@@ -86,6 +87,7 @@ fn a_sound_volume_takes_files_across_new_chunks() {
 
 /// Through the C interface: an I/O error, with the whole message.
 #[test]
+#[cfg(feature = "ffi")]
 fn the_c_interface_says_what_is_wrong() {
     use fs_xfs::capi::*;
     let image = Image::new("capi");

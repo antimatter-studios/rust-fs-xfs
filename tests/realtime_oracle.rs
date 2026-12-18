@@ -196,9 +196,13 @@ fn files_on_a_realtime_section_read_back_as_the_kernel_reads_them() {
 
     // THE C ABI (#291): the same reads, through both of its realtime
     // mounts, and the same refusals, as a C caller sees them.
-    let digests: Vec<(&str, String)> = FILES.iter().map(|(f, _)| (*f, report("SHA", f))).collect();
-    capi::reads_through_both_realtime_mounts(data.path(), rt.path(), &digests);
-    capi::refuses_as_the_rust_api_does(data.path(), small_rt.path(), &digests);
+    #[cfg(feature = "ffi")]
+    {
+        let digests: Vec<(&str, String)> =
+            FILES.iter().map(|(f, _)| (*f, report("SHA", f))).collect();
+        capi::reads_through_both_realtime_mounts(data.path(), rt.path(), &digests);
+        capi::refuses_as_the_rust_api_does(data.path(), small_rt.path(), &digests);
+    }
 
     // The kernel put "small" on the realtime device. Neither operation
     // may free its extents as though they belonged to the data device.
@@ -228,6 +232,7 @@ fn files_on_a_realtime_section_read_back_as_the_kernel_reads_them() {
 }
 
 /// The realtime volume read through the C ABI (#291).
+#[cfg(feature = "ffi")]
 mod capi {
     use super::{sha256_hex, FILES};
     use fs_xfs::capi::*;

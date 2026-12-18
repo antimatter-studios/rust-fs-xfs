@@ -205,10 +205,12 @@ test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
     exit "$fail"
 fi
 
-# `--features cli` BUILDS THE COMMAND-LINE TOOLS TOO. The `rust-fs-xfs`
-# target requires it, and without it cargo leaves the target out without a
-# word: the tests that run the tools (tests/cli_*.rs) would then fail
-# naming the flag, and the tools' own unit tests would not run at all.
+# `--features cli,ffi` BUILDS THE COMMAND-LINE TOOLS AND THE C ABI TOO.
+# The `rust-fs-xfs` target requires `cli`, and without it cargo leaves the
+# target out without a word: the tests that run the tools (tests/cli_*.rs)
+# would then fail naming the flag, and the tools' own unit tests would not
+# run at all. `ffi` builds src/capi.rs and rust-fs-core's `ffi` beneath it
+# (rust-fs-core#641).
 #
 # THROUGH with-test-temp.sh, always. The oracle tools run inside the
 # fs-linux-test-harness VM, which sees this repository and nothing else
@@ -236,7 +238,7 @@ done
 if [ "$has_separator" -eq 0 ]; then
     set -- "$@" --
 fi
-"$REPO/scripts/with-test-temp.sh" cargo test --locked --profile test-opt --features cli "$@" --nocapture 2>&1 |
+"$REPO/scripts/with-test-temp.sh" cargo test --locked --profile test-opt --features cli,ffi "$@" --nocapture 2>&1 |
     tee "$kept" && status=0 || status=${PIPESTATUS[0]}
 out=$(cat "$kept")
 
