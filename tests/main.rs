@@ -79,6 +79,7 @@ mod suite {
     mod feature_bit_contract;
     mod feature_matrix_oracle;
     mod feature_operation_contract;
+    mod ffi_is_opt_in;
     mod file_handle_oracle;
     mod file_write_replay_oracle;
     mod final_unlink;

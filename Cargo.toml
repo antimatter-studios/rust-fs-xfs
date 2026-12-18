@@ -111,6 +111,9 @@ sha2 = "0.10"
 # deprecated and wraps unsafe-libyaml. Test-only, like sha2 above: it
 # never reaches a consumer of this crate.
 saphyr = "0.0.12"
+# Reads this manifest in tests/ffi_is_opt_in.rs (rust-fs-core#641).
+# MIT OR Apache-2.0, test-only.
+toml = "1.1.5"
 # The same rust-fs-core as above, with its test volumes: a sparse file in
 # the temporary directory for every test that needs a volume of its own,
 # so no test holds a disk image in memory. Test-only, like sha2 above.
