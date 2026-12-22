@@ -14,6 +14,9 @@ else:
     finish
 fi
 
+# The host's own words for a file that is not there.
+no_such_file='no such file'
+if command -v cygpath >/dev/null 2>&1; then no_such_file='cannot find the file'; fi
 for mode in write write-at; do
     args=(write /file)
     if [ "$mode" = write-at ]; then args=(write --at 0 /file); fi
@@ -22,6 +25,7 @@ for mode in write write-at; do
     # connected to the surrounding pipeline and redirects.
     head -c 100000000 /dev/zero |
         python3 -I -c '
+import shutil
 import subprocess
 import sys
 
@@ -42,7 +46,9 @@ if sys.platform == "win32":
     query = kernel32.K32GetProcessMemoryInfo
     query.argtypes = [wintypes.HANDLE, ctypes.POINTER(Counters), wintypes.DWORD]
     query.restype = wintypes.BOOL
-    result = subprocess.Popen(sys.argv[2:])
+    # CreateProcess adds .exe only to a name without a dot; fs.xfs has one.
+    program = shutil.which(sys.argv[2] + ".exe") or sys.argv[2]
+    result = subprocess.Popen([program] + sys.argv[3:])
     result.wait()
     counters = Counters(cb=ctypes.sizeof(Counters))
     if not query(int(result._handle), ctypes.byref(counters), counters.cb):
@@ -64,7 +70,7 @@ sys.exit(status if status >= 0 else 128 - status)
     peak_kib="$(<"$SANDBOX/rss")"
     check "$mode consumes the full input" test "${pipeline[0]}" -eq 0
     check "$mode refuses the absent image" test "${pipeline[1]}" -eq 1
-    check "$mode names the absent image" grep -qi 'no such file' "$SANDBOX/err"
+    check "$mode names the absent image" grep -qi "$no_such_file" "$SANDBOX/err"
     check "$mode peak RSS is under 32 MiB (measured ${peak_kib} KiB)" test "${peak_kib:-0}" -lt 32768
     check "$mode measured nonzero peak RSS" test "${peak_kib:-0}" -gt 0
 done
