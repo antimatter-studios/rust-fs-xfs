@@ -36,14 +36,15 @@
 //!
 //! Each is refused by name rather than attempted:
 //!
-//! - a file whose extents live in more than one allocation group;
-//! - a data fork in B+tree format, whose own tree blocks would have to
-//!   be freed as well as the file's data;
-//! - an allocation group whose free-space trees are more than one level
-//!   deep, where inserting a record can split a node;
-//! - a tree root with no room for another record, for the same reason;
+//! - a v4 filesystem;
+//! - a file with no extents, which has nothing to free;
+//! - an inode the volume keeps for itself;
 //! - a real-time file, whose blocks are not in an allocation group at
 //!   all.
+//!
+//! A file whose extents are in several allocation groups, or in a B+tree,
+//! is freed whole, the tree's own blocks included (#222), and each group's
+//! trees are edited at whatever depth they are.
 
 use crate::alloc_btree::FreeExtent;
 use crate::error::{Error, Result};

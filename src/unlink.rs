@@ -40,15 +40,17 @@
 //!
 //! Each is refused by name rather than attempted:
 //!
-//! - a file that still holds blocks, which would have to free extents as
-//!   well and is a bigger transaction than this one;
-//! - a file with more than one link, where the inode survives and only
-//!   the count moves;
-//! - inode trees more than one level deep, or a root with no room for
-//!   the chunk this may put back;
+//! - a v4 filesystem;
+//! - a directory, through [`Filesystem::unlink_file`];
+//!   [`Filesystem::remove_directory`] removes an empty one;
+//! - the root directory, and an inode the volume keeps for itself;
+//! - the last name of a file whose extents are in a B+tree;
 //! - the last name of a real-time file, whose extents are on the
-//!   real-time device, with no group to go back to (#675);
-//! - a v4 filesystem.
+//!   real-time device, with no group to go back to (#675).
+//!
+//! A file that still holds blocks gives them back in the same record, and
+//! one with another name keeps its inode and loses a link (#384). The
+//! group's trees are edited at whatever depth they are.
 
 use crate::create::clock_now;
 use crate::dir;

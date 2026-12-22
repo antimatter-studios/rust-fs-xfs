@@ -36,19 +36,40 @@
 //!
 //! # What it will not do
 //!
-//! Each is refused by name rather than attempted:
+//! Each is refused before anything is written:
 //!
-//! - a group with no free inode, which needs a whole new chunk and so
-//!   needs to allocate blocks as well;
-//! - a parent that is not a short-form directory. A short-form parent
-//!   with no room left is NOT refused: it is converted to block form
-//!   (see `convert_to_block_form`), which is a feature of this module
-//!   rather than a limit of it;
+//! - a v4 filesystem;
+//! - a name no directory entry can hold: empty, longer than 255 bytes,
+//!   `.` or `..`, or holding a `/` or a NUL;
 //! - a name that is already in the directory;
-//! - inode trees more than one level deep. A root with no room is not
-//!   checked here — the capacity refusal lives in `unlink`, and this
-//!   list previously promised a guard `create` does not have;
-//! - a v4 filesystem.
+//! - a mode whose type bits are another kind's;
+//! - a symlink target that is empty, longer than 1023 bytes, or holds a
+//!   NUL;
+//! - a parent that is not a directory;
+//! - a new inode chunk, or a short-form directory's first block, that the
+//!   **parent's own group** has no single free run for, even when another
+//!   group has one. A long symlink target needs a run there too;
+//! - a new inode chunk where a block holds more than the chunk's 64
+//!   inodes, as 64 KiB blocks of 512-byte inodes do;
+//! - a name in a short-form directory whose next entry offset is past the
+//!   two bytes that hold it;
+//! - an inode or a block past a quota's hard limit, or charged to an id
+//!   whose quota record is not allocated;
+//! - a parent, or a free inode, in a cluster of inodes an older release
+//!   damaged (see `refuse_damaged_cluster`);
+//! - a slot the inode trees call free that does not check out as a free
+//!   inode, and any other group, inode or directory block that does not.
+//!
+//! What a parent's default ACL passes on is written after the create, in
+//! records of its own, so a refusal there leaves the new inode behind,
+//! with its mode already narrowed.
+//!
+//! A group with no free inode is not on the list: the create allocates a
+//! chunk of 64. Nor is a parent past short form, or a short-form one with
+//! no room left: the first is changed in whichever form it is in
+//! (`edit_directory`), the second is moved to a block of its own
+//! (`convert_to_block_form`). The group's trees are edited at whatever
+//! depth they are.
 //!
 //! # What it is given, and what it makes of it
 //!

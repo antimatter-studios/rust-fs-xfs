@@ -1,7 +1,7 @@
-//! Renaming an entry inside one short-form directory.
+//! Renaming an entry inside one directory.
 //!
-//! The smallest change a journalled filesystem can make that is not a
-//! single inode's core. Two items, five item operations, no buffer item,
+//! In a short-form directory this is the smallest change a journalled
+//! filesystem can make that is not a single inode's core. Two items, five item operations, no buffer item,
 //! no allocator metadata — see `docs/transaction-shapes.md`, where the
 //! shapes of twelve operations are compared and this is the one to write
 //! first.
@@ -13,10 +13,12 @@
 //!
 //! # What it will not do yet
 //!
-//! Only within one directory, only short form, only when the new name is
-//! free. Moving between directories logs the two parents and adjusts
-//! link counts; a directory past short form logs a buffer item for the
-//! block it lives in. Both are worth doing and neither is this.
+//! Only within one directory, and only when the new name is free:
+//! [`Filesystem::rename`] moves a name between directories and over an
+//! existing target. In a short-form directory the new name has to fit the
+//! inode, since a rename does not move the directory to a block. A
+//! directory past short form is changed in whichever form it is in
+//! (#366, #367), and logs its blocks as well.
 //!
 //! # The two things the record said that guessing would not have
 //!

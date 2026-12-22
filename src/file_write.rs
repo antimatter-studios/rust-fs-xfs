@@ -55,14 +55,16 @@
 //!
 //! Each is refused by name rather than attempted:
 //!
+//! - a v4 filesystem;
 //! - a file that already has extents, since appending to one means
 //!   merging with or following the extents it has;
-//! - a file too large for one extent, or for the room the inode has to
-//!   record one;
-//! - a group whose free-space trees are more than one level deep, or
-//!   whose root has no room for another record;
-//! - no single free run long enough, which needs more than one extent;
-//! - a real-time file and a v4 filesystem.
+//! - a write of no bytes, or of more than one extent can hold;
+//! - no single free run long enough in the inode's own group, which needs
+//!   more than one extent or another group's space;
+//! - an inode the volume keeps for itself;
+//! - a real-time file.
+//!
+//! The group's trees are edited at whatever depth they are.
 
 use crate::error::{Error, Result};
 use crate::extent::{Extent, BLOCKCOUNT_MAX};

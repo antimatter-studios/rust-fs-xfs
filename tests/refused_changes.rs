@@ -838,3 +838,42 @@ fn an_operation_of_one_record_that_finds_no_space_writes_nothing() {
         });
     }
 }
+
+/// What `create.rs` says a create will not make is refused, and costs
+/// nothing: a name no entry can hold, a name that is taken in a directory
+/// still in its inode, a parent that is not a directory, and a symlink
+/// target no symlink can hold.
+#[test]
+fn a_create_refuses_what_its_documentation_lists() {
+    use fs_xfs::Error;
+    let disk = formatted(4096);
+    let fs = disk.mount();
+    let root = fs.superblock().rootino;
+    let (f, _) = fs.create_file(root, b"f", 0o100644).unwrap();
+    fs.unmount().unwrap();
+
+    for bad in [&b""[..], b".", b"..", b"a/b", b"a\0b", &[b'x'; 256]] {
+        refused(&disk, "a name no entry can hold", |fs| {
+            let made = fs.create_file(root, bad, 0o100644);
+            assert!(matches!(made, Err(Error::UnsupportedFeature(_))));
+            made
+        });
+    }
+    refused(&disk, "a name that is taken", |fs| {
+        let made = fs.create_directory(root, b"f", 0o040755);
+        assert!(matches!(made, Err(Error::AlreadyExists)));
+        made
+    });
+    refused(&disk, "a parent that is a file", |fs| {
+        let made = fs.create_file(f, b"n", 0o100644);
+        assert!(matches!(made, Err(Error::NotADirectory)));
+        made
+    });
+    for target in [&b""[..], b"a\0b", &[b'x'; 1024]] {
+        refused(&disk, "a target no symlink can hold", |fs| {
+            let made = fs.create_symlink(root, b"l", target);
+            assert!(matches!(made, Err(Error::UnsupportedFeature(_))));
+            made
+        });
+    }
+}
