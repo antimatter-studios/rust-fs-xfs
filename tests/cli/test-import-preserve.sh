@@ -33,7 +33,14 @@ done
 check "the three names are one inode" test "$(sort -u "$SANDBOX/inodes" | wc -l | tr -d ' ')" -eq 1
 fs.xfs "$img" ls /t >"$SANDBOX/ls.json"
 jq_check "the relative link has its target" '[.[] | select(.name == "rel" and .type == "symlink" and .target == "f1")] | length == 1' "$SANDBOX/ls.json"
-jq_check "the absolute link has its target" '[.[] | select(.name == "abs" and .type == "symlink" and .target == "/abs/target")] | length == 1' "$SANDBOX/ls.json"
+# What the host holds: on Windows, Git Bash's ln writes the Windows path it
+# takes /abs/target to be, and Python, not this tool, says which that is.
+abs=/abs/target
+if command -v cygpath >/dev/null 2>&1; then
+    abs="$(python3 -I -c 'import os, sys; print(os.readlink(sys.argv[1]).removeprefix("\\\\?\\"))' "$tree/abs" | tr -d '\r')"
+fi
+jq_check "the absolute link has its target ($abs)" \
+    "$(jq -n -r --arg t "$abs" '"[.[] | select(.name == \"abs\" and .type == \"symlink\" and .target == \($t | tojson))] | length == 1"')" "$SANDBOX/ls.json"
 want="$(stat -c %Y "$tree/f1" 2>/dev/null || stat -f %m "$tree/f1")"
 for p in /t/f1 /t/d; do
     fs.xfs "$img" stat "$p" >"$SANDBOX/s.json"
