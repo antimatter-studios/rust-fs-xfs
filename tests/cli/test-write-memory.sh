@@ -3,8 +3,14 @@
 # of the fixture and excludes filesystem allocation from the measurement.
 source "$(dirname "$0")/lib.sh"
 
-if ! python3 -I -c 'import resource'; then
-    fail "peak RSS measurement requires python3 with the resource module"
+# Windows has no resource module; the kernel keeps a process's peak working set
+# until its last handle closes, so it is asked for that instead.
+if ! python3 -I -c 'import sys
+if sys.platform == "win32":
+    import ctypes
+else:
+    import resource'; then
+    fail "peak RSS measurement requires python3 with the resource module, or ctypes on Windows"
     finish
 fi
 
@@ -16,17 +22,39 @@ for mode in write write-at; do
     # connected to the surrounding pipeline and redirects.
     head -c 100000000 /dev/zero |
         python3 -I -c '
-import resource
 import subprocess
 import sys
 
-if sys.platform not in ("linux", "darwin"):
+if sys.platform not in ("linux", "darwin", "win32"):
     sys.exit(f"no peak RSS measurement for {sys.platform}")
 
-result = subprocess.run(sys.argv[2:])
-peak_kib = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
-if sys.platform == "darwin":
-    peak_kib //= 1024  # macOS reports bytes, Linux reports KiB.
+if sys.platform == "win32":
+    import ctypes
+    from ctypes import wintypes
+
+    class Counters(ctypes.Structure):  # PROCESS_MEMORY_COUNTERS
+        _fields_ = [("cb", wintypes.DWORD), ("faults", wintypes.DWORD)] + [
+            (name, ctypes.c_size_t)
+            for name in ("peak", "now", "a", "b", "c", "d", "e", "f")
+        ]
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    query = kernel32.K32GetProcessMemoryInfo
+    query.argtypes = [wintypes.HANDLE, ctypes.POINTER(Counters), wintypes.DWORD]
+    query.restype = wintypes.BOOL
+    result = subprocess.Popen(sys.argv[2:])
+    result.wait()
+    counters = Counters(cb=ctypes.sizeof(Counters))
+    if not query(int(result._handle), ctypes.byref(counters), counters.cb):
+        raise ctypes.WinError(ctypes.get_last_error())
+    peak_kib = counters.peak // 1024
+else:
+    import resource
+
+    result = subprocess.run(sys.argv[2:])
+    peak_kib = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
+    if sys.platform == "darwin":
+        peak_kib //= 1024  # macOS reports bytes, Linux reports KiB.
 with open(sys.argv[1], "w") as rss:
     print(peak_kib, file=rss)
 status = result.returncode
