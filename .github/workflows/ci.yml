@@ -1377,12 +1377,20 @@ jobs:
       # Windows has none: MSYS2's man-db is the same program. The wrapper
       # hands it MANPATH as an argument, because Git Bash would rewrite the
       # variable into Windows paths on the way.
-      - name: MSYS2 with man-db
+      - name: MSYS2, for man-db
         id: msys2
         uses: msys2/setup-msys2@v2
         with:
           msystem: MSYS
-          install: man-db
+      # The keyring first: on the self-hosted Windows runner a fresh MSYS2
+      # comes up without one, and pacman then rejects every database.
+      - name: man-db, from MSYS2's signed packages
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          pacman-key --init
+          pacman-key --populate msys2
+          pacman --noconfirm -Sy --needed man-db
       - name: man, first on PATH
         env:
           MSYS2_ROOT: ${{ steps.msys2.outputs.msys2-location }}
@@ -1428,22 +1436,15 @@ jobs:
       # `fs.xfs IMG ls /` included. MSYS_NO_PATHCONV turns that off, so the
       # suite hands the tools their own paths.
       - name: test:cli, the tools from the zip
-        id: tier
         env:
           MSYS_NO_PATHCONV: "1"
+          # chore has no Windows build, so no `chore test*` step is here for a
+          # log upload to wait on; a failure prints its whole log instead.
+          OUTPUT_BUDGET_FAIL_TAIL: "2000"
         run: |
           set -euo pipefail
           ../rust-fs-core/scripts/tier.sh test:cli cli 87 2900 -- scripts/test-cli.sh
           scripts/ci-test.sh --gate 2567 tmp/logs/cli.log "the cli tier"
-      - name: Keep the tier logs
-        # Not before the tier ran: there is no log then, and this step's red
-        # would hide the real one.
-        if: always() && steps.tier.outcome != 'skipped'
-        uses: actions/upload-artifact@v4
-        with:
-          name: tier-logs-cli-windows-x86_64
-          path: tmp/logs/*.log
-          if-no-files-found: error
       - name: Memory the job held
         if: always()
         shell: bash
@@ -1521,12 +1522,20 @@ jobs:
       # Windows has none: MSYS2's man-db is the same program. The wrapper
       # hands it MANPATH as an argument, because Git Bash would rewrite the
       # variable into Windows paths on the way.
-      - name: MSYS2 with man-db
+      - name: MSYS2, for man-db
         id: msys2
         uses: msys2/setup-msys2@v2
         with:
           msystem: MSYS
-          install: man-db
+      # The keyring first: on the self-hosted Windows runner a fresh MSYS2
+      # comes up without one, and pacman then rejects every database.
+      - name: man-db, from MSYS2's signed packages
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          pacman-key --init
+          pacman-key --populate msys2
+          pacman --noconfirm -Sy --needed man-db
       - name: man, first on PATH
         env:
           MSYS2_ROOT: ${{ steps.msys2.outputs.msys2-location }}
@@ -1572,22 +1581,15 @@ jobs:
       # `fs.xfs IMG ls /` included. MSYS_NO_PATHCONV turns that off, so the
       # suite hands the tools their own paths.
       - name: test:cli, the tools from the zip
-        id: tier
         env:
           MSYS_NO_PATHCONV: "1"
+          # chore has no Windows build, so no `chore test*` step is here for a
+          # log upload to wait on; a failure prints its whole log instead.
+          OUTPUT_BUDGET_FAIL_TAIL: "2000"
         run: |
           set -euo pipefail
           ../rust-fs-core/scripts/tier.sh test:cli cli 87 2900 -- scripts/test-cli.sh
           scripts/ci-test.sh --gate 2567 tmp/logs/cli.log "the cli tier"
-      - name: Keep the tier logs
-        # Not before the tier ran: there is no log then, and this step's red
-        # would hide the real one.
-        if: always() && steps.tier.outcome != 'skipped'
-        uses: actions/upload-artifact@v4
-        with:
-          name: tier-logs-cli-windows-arm64
-          path: tmp/logs/*.log
-          if-no-files-found: error
       - name: Memory the job held
         if: always()
         shell: bash
