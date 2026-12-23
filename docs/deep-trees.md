@@ -1,19 +1,23 @@
 # Writing to a group whose trees are more than one block
 
-Every write path in this driver refuses when one of an allocation
-group's four B+trees is more than one level deep:
+**This is done.** Every write path edits a group's B+trees at whatever
+depth they are, through `group_write::GroupAlloc` and
+`inode_btree::Trees`; what follows is the design it was built from.
+
+Before it, every write path in this driver refused when one of an
+allocation group's four B+trees was more than one level deep:
 
 > allocation group 0's by-block free-space tree is 2 levels deep, where
 > taking a record out can collapse a node; only a single-level tree is
 > supported
 
-There are 27 such refusals across `group_write`, `create`, `unlink`,
-`truncate` and `file_write`. They are honest, and they are also the most
-limiting thing about the driver: a 4 KiB root holds 505 free-space
+There were 27 such refusals across `group_write`, `create`, `unlink`,
+`truncate` and `file_write`. They were honest, and they were also the
+most limiting thing about the driver: a 4 KiB root holds 505 free-space
 records or 252 inode records, so *any* filesystem with real
-fragmentation has a level-2 tree and gets a refusal where it should get
-a write. Reading was fixed separately (`ag_btree::walk`); this is about
-changing one.
+fragmentation has a level-2 tree and got a refusal where it should have
+got a write. Reading was fixed separately (`ag_btree::walk`); this is
+about changing one.
 
 ## What the shape of a fix has to deal with
 
