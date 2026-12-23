@@ -23,6 +23,12 @@
 # it, or replace it while it waits. That ci-ok fails, and never skips, on such
 # a draft is held by ci-depth.sh and tests/ci_profile.rs.
 #
+# A RUN THAT IS NOT A PULL REQUEST'S IS A GROUP OF ITS OWN (#786). Every push,
+# merge_group, workflow_dispatch and schedule run is wanted, two on one commit
+# included: in one group a third would replace a second still waiting for a
+# runner. ci.yml has no schedule of its own; fixtures-fresh.yml calls it on one,
+# and a called workflow sees its caller's event.
+#
 # The concurrency expressions are evaluated here as GitHub evaluates them
 # (startsWith ignores case; && and || return an operand; null reads as '';
 # format fills {0}, {1} ...),
@@ -113,9 +119,14 @@ if not fix_cancels or fix_group != fix_again:
     problems.append("an ordinary pull request run no longer cancels the run it supersedes")
 if red_group == fix_group:
     problems.append("the red run and the fix push share group %r, so the fix push cancels the red run" % fix_group)
-for event in ("push", "merge_group"):
+OTHER_EVENTS = ("push", "merge_group", "workflow_dispatch", "schedule")
+for event in OTHER_EVENTS:
     if run(event)[1]:
         problems.append("a %s run is cancelled by a newer one" % event)
+    for other in OTHER_EVENTS:
+        group = run(event)[0]
+        if group == run(other)[0]:
+            problems.append("a %s run and a %s run of one commit share group %r, so one can replace the other while it waits" % (event, other, group))
 
 TITLE = "the run-end bound is checked"
 RED = "red: " + TITLE
@@ -145,4 +156,4 @@ if problems:
     sys.exit("\n".join("FAIL  " + p for p in dict.fromkeys(problems)))
 PY
 
-echo "red runs: a red: pull request's run is never cancelled; other pull request runs still are; a held-back draft's run shares no group"
+echo "red runs: a red: pull request's run is never cancelled; other pull request runs still are; a held-back draft's run shares no group; a run that is not a pull request's is a group of its own"
