@@ -430,6 +430,36 @@ pub(crate) fn reset_flags(core: &mut [u8]) {
         .copy_from_slice(&(flags2 & (DI_FLAGS2_BIGTIME | DI_FLAGS2_NREXT64)).to_be_bytes());
 }
 
+/// Give the slot a new inode is made in the encoding the volume uses (#773):
+/// `BIGTIME` and `NREXT64` in `di_flags2` as `features_incompat` has them,
+/// and extent counts of zero wherever either encoding keeps them.
+///
+/// The slot cannot be asked. One no file has used has both bits clear on
+/// every volume, and the kernel's own create sets them there: see
+/// `tests/create_encoding_flags_kernel.rs`. What a slot with other bits
+/// holds at the counts belongs to the other encoding, so it is cleared
+/// rather than carried over.
+///
+/// `core` is a v3 core, the only kind a create writes.
+fn set_encoding_flags(core: &mut [u8], features_incompat: u32) {
+    use crate::format::log_items::log_dinode::flags2::{DI_FLAGS2_BIGTIME, DI_FLAGS2_NREXT64};
+    use crate::superblock::incompat;
+    let mut flags2 = crate::endian::be64(core, FLAGS2) & !(DI_FLAGS2_BIGTIME | DI_FLAGS2_NREXT64);
+    for (feature, flag) in [
+        (incompat::BIGTIME, DI_FLAGS2_BIGTIME),
+        (incompat::NREXT64, DI_FLAGS2_NREXT64),
+    ] {
+        if features_incompat & feature != 0 {
+            flags2 |= flag;
+        }
+    }
+    core[FLAGS2..FLAGS2 + 8].copy_from_slice(&flags2.to_be_bytes());
+    // `di_big_nextents`, then `di_nextents` or `di_big_anextents`, and
+    // `di_anextents`.
+    core[24..32].fill(0);
+    core[inode_offsets::NEXTENTS..inode_offsets::ANEXTENTS + 2].fill(0);
+}
+
 /// A symlink's target, refused before anything is read if no symlink
 /// can hold it: empty, longer than XFS stores, or holding a NUL, which
 /// would end it early for every reader that takes it as a C string.
@@ -1265,6 +1295,8 @@ impl Filesystem {
             crate::inode::verify_free_slot(&new_raw, &self.sb, ino)?;
             self.refuse_damaged_cluster(ino, Change::Create, Holder::NewInode)?;
         }
+        // Before the core is built: the times are encoded by these bits.
+        set_encoding_flags(&mut new_raw, self.sb.features_incompat);
         // A new directory's fork is the short-form header alone: no
         // entries, and the parent it belongs to. `.` and `..` are not
         // entries in this form — the parent lives in the header and the
@@ -1755,6 +1787,34 @@ mod tests {
             assert_eq!(crate::endian::be32(&core, offsets::EXTSIZE), 0);
             assert_eq!(crate::endian::be32(&core, offsets::COWEXTSIZE), 0);
             assert_eq!(crate::endian::be16(&core, offsets::FLAGS), want);
+        }
+    }
+
+    /// The volume decides the encoding bits, whatever the slot has, and a
+    /// count the slot held in the other encoding does not survive (#773).
+    #[test]
+    fn the_encoding_flags_are_the_volumes() {
+        use crate::format::log_items::log_dinode::flags2::{DI_FLAGS2_BIGTIME, DI_FLAGS2_NREXT64};
+        use crate::superblock::incompat;
+        for slot in [0, DI_FLAGS2_BIGTIME, DI_FLAGS2_BIGTIME | DI_FLAGS2_NREXT64] {
+            for (features, want) in [
+                (0, 0),
+                (incompat::BIGTIME, DI_FLAGS2_BIGTIME),
+                (incompat::NREXT64, DI_FLAGS2_NREXT64),
+                (
+                    incompat::FTYPE | incompat::BIGTIME | incompat::NREXT64,
+                    DI_FLAGS2_BIGTIME | DI_FLAGS2_NREXT64,
+                ),
+            ] {
+                let mut core = vec![0u8; 176];
+                core[FLAGS2..FLAGS2 + 8].copy_from_slice(&slot.to_be_bytes());
+                core[24..32].fill(0xff);
+                core[76..82].fill(0xff);
+                set_encoding_flags(&mut core, features);
+                assert_eq!(crate::endian::be64(&core, FLAGS2), want);
+                assert_eq!(core[24..32], [0; 8], "di_big_nextents");
+                assert_eq!(core[76..82], [0; 6], "di_nextents and di_anextents");
+            }
         }
     }
 
