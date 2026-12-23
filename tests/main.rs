@@ -164,6 +164,7 @@ mod suite {
     mod repair_plan;
     mod repair_superblock_copies;
     mod repair_verdict;
+    mod reused_inode_owner;
     mod rmap_check_oracle;
     mod rmap_oracle;
     mod rmdir_replay_oracle;
