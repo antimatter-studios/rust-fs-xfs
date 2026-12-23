@@ -255,7 +255,7 @@ pub mod flags {
     /// Extent size hint is set, matching the independently measured
     /// [`crate::format::log_items::log_dinode::flags::DI_FLAG_EXTSIZE`].
     pub const EXTSIZE: u16 = 1 << 11;
-    /// Directory entries are hashed rather than sorted.
+    /// No symlink may be created in this directory (`chattr +n`).
     pub const NOSYMLINKS: u16 = 1 << 10;
 }
 
