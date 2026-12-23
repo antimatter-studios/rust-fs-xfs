@@ -774,6 +774,8 @@ pub mod log_dinode {
     /// `di_flags2` bits, all three pinned by building a filesystem with
     /// the feature on and one with it off.
     pub mod flags2 {
+        /// Set by `chattr +x` (direct access).
+        pub const DI_FLAGS2_DAX: u64 = 0x01;
         /// `XFS_DIFLAG2_COWEXTSIZE` — `di_cowextsize` at 128 is live.
         pub const DI_FLAGS2_COWEXTSIZE: u64 = 0x04;
         /// `XFS_DIFLAG2_BIGTIME` — timestamps are the 64-bit encoding.
@@ -786,7 +788,8 @@ pub mod log_dinode {
     }
 
     /// `di_flags` bits, each named for the attribute observed to set it.
-    /// These three were pinned; the rest of the mask was not exercised.
+    /// Pinned by setting one at a time on a directory with `xfs_io` and
+    /// reading `core.flags` with `xfs_db`; bits not named here were not.
     pub mod flags {
         /// Set by `chattr +S` (synchronous updates).
         pub const DI_FLAG_SYNC: u16 = 0x0020;
@@ -794,6 +797,18 @@ pub mod log_dinode {
         pub const DI_FLAG_NODUMP: u16 = 0x0080;
         /// Set by giving the inode an extent size hint.
         pub const DI_FLAG_EXTSIZE: u16 = 0x0800;
+        /// Set by `chattr +A` (no access time updates).
+        pub const DI_FLAG_NOATIME: u16 = 0x0040;
+        /// Set on a directory by `chattr +t`: new files are realtime.
+        pub const DI_FLAG_RTINHERIT: u16 = 0x0100;
+        /// Set on a directory by `chattr +P`: new inodes take its project.
+        pub const DI_FLAG_PROJINHERIT: u16 = 0x0200;
+        /// Set by giving a directory an extent size hint to pass on.
+        pub const DI_FLAG_EXTSZINHERIT: u16 = 0x1000;
+        /// Set by `chattr +f` (no defragmentation).
+        pub const DI_FLAG_NODEFRAG: u16 = 0x2000;
+        /// Set on a directory by `xfs_io`'s `chattr +S` (filestream allocator).
+        pub const DI_FLAG_FILESTREAM: u16 = 0x4000;
     }
 
     /// The two timestamp encodings, both proven.
