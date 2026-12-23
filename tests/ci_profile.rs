@@ -3802,9 +3802,10 @@ mod core_pin_parser {
 /// `ci-ok` failed on jobs that were cancelled rather than broken: a red mark on
 /// a commit nobody had finished testing. And GitHub keeps one pending run per
 /// concurrency group, so a third merge cancels a second one still queued even
-/// with cancelling switched off. So a push is a group of its own, keyed by its
-/// commit, and only an ordinary pull request's superseded run is cancelled.
-/// A `red:` run has its own commit group and survives the fix push. The shell
+/// with cancelling switched off. So a run that is not a pull request's is a
+/// group of its own, keyed by the run because two can test one commit (#786),
+/// and only an ordinary pull request's superseded run is cancelled.
+/// A `red:` run has its own group too and survives the fix push. The shell
 /// guard evaluates those expressions for every event instead of pinning their
 /// spelling here as well.
 #[test]
