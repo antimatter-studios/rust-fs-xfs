@@ -395,7 +395,8 @@ int fs_xfs_truncate(fs_xfs_fs_t *fs, const char *path, uint64_t new_size,
  *
  * EEXIST when the name is taken or `path` is the root, ENOENT when the
  * parent is missing, ENOTDIR when it is not a directory, ENAMETOOLONG for
- * a name over 255 bytes.
+ * a name over 255 bytes, ENOTSUP for a file (not a directory) where the
+ * parent makes new files realtime.
  */
 uint64_t fs_xfs_create(fs_xfs_fs_t *fs, const char *path, uint16_t mode);
 uint64_t fs_xfs_mkdir(fs_xfs_fs_t *fs, const char *path, uint16_t mode);

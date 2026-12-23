@@ -45,6 +45,10 @@
 //!   (see `convert_to_block_form`), which is a feature of this module
 //!   rather than a limit of it;
 //! - a name that is already in the directory;
+//! - a file in a directory marked RTINHERIT, on a volume with a realtime
+//!   section. The kernel makes that file realtime, and this driver can
+//!   neither fill nor remove one. On the data device its data would be
+//!   where the directory says it must not go (#777);
 //! - inode trees more than one level deep. A root with no room is not
 //!   checked here — the capacity refusal lives in `unlink`, and this
 //!   list previously promised a guard `create` does not have;
@@ -329,9 +333,8 @@ fn created_core(raw: &[u8], mode: u16, kind: Kind, size: u64, when: Timestamp) -
 /// A hint the parent does not pass on is zeroed, because the slot may hold
 /// its last file's; the kernel zeroes both there too.
 ///
-/// A directory's RTINHERIT goes to a subdirectory and not to a file: on a
-/// volume with a realtime section the kernel makes that file realtime,
-/// which this driver cannot write (#777).
+/// A directory's RTINHERIT goes to a subdirectory and not to a file: a file
+/// it would make realtime was refused before this (#777).
 fn inherit_from_parent(core: &mut [u8], parent: &[u8], kind: Kind) {
     use crate::format::log_items::log_dinode::{flags, flags2, offsets};
     let be16 = |at| crate::endian::be16(parent, at);
@@ -707,7 +710,8 @@ impl Filesystem {
     /// [`Error::AlreadyExists`] if the name is taken,
     /// [`Error::NotADirectory`] if `parent` is not one, and
     /// [`Error::UnsupportedFeature`] for each of the shapes listed in
-    /// this module's documentation.
+    /// this module's documentation, among them a file the kernel would
+    /// make realtime.
     pub fn create_file(&self, parent: u64, name: &[u8], mode: u16) -> Result<(u64, u64)> {
         self.create_inheriting(parent, name, mode, Kind::File)
     }
@@ -870,6 +874,19 @@ impl Filesystem {
         }
         // The create changes the directory, which Linux has to be able to read.
         self.refuse_damaged_cluster(parent, Change::Create, Holder::Folder)?;
+        if kind == Kind::File
+            && self.sb.rblocks != 0
+            && dir_inode.flags & crate::format::log_items::log_dinode::flags::DI_FLAG_RTINHERIT != 0
+        {
+            // A taken name is reported as one, as anywhere else.
+            return Err(match self.entry_ino(&dir_inode, &dir_raw, name)? {
+                Some(_) => Error::AlreadyExists,
+                None => Error::UnsupportedFeature(format!(
+                    "directory inode {parent} makes new files realtime, and writing to the \
+                     realtime device is not supported; nothing was created"
+                )),
+            });
+        }
         // THE NEW INODE'S PARENT POINTER (#373). On a volume with parent
         // pointers every name an inode has is also an attribute of the
         // inode, naming the directory and its generation, so the new inode
