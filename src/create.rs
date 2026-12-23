@@ -1818,6 +1818,43 @@ mod tests {
         }
     }
 
+    /// Under RTINHERIT on a volume with a realtime section the kernel's file
+    /// is realtime. This driver cannot fill or remove one, so it refuses the
+    /// create (#777). Without the section the flag asks for nothing.
+    #[test]
+    fn a_file_that_would_be_realtime_is_refused() {
+        use crate::format::log_items::log_dinode::{flags, offsets};
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tmp");
+        std::fs::create_dir_all(&root).expect("make the volume root");
+        let volume = fs_core::test_support::FileVolume::new_sparse(&root, 320 * 1024 * 1024)
+            .expect("make a volume");
+        let device = std::sync::Arc::new(
+            fs_core::FileDevice::open_rw(volume.path()).expect("open the volume"),
+        );
+        crate::mkfs::format(device.as_ref(), &crate::mkfs::Options::default()).expect("format");
+        let mut fs = Filesystem::mount_rw(device).expect("mount");
+        let (dir, _) = fs
+            .create_directory(fs.sb.rootino, b"inherit", 0o755)
+            .expect("the parent");
+        let (_, mut raw) = fs.read_inode_raw(dir).expect("read the parent");
+        raw[offsets::FLAGS..offsets::FLAGS + 2]
+            .copy_from_slice(&flags::DI_FLAG_RTINHERIT.to_be_bytes());
+        fs.logged_inode(dir, &raw, &[]).expect("mark the parent");
+
+        fs.create_file(dir, b"no-section", 0o644)
+            .expect("no realtime section, so an ordinary file");
+        fs.sb.rblocks = 16384;
+        let made = fs.create_file(dir, b"file", 0o644);
+        assert!(
+            matches!(&made, Err(Error::UnsupportedFeature(why)) if why.contains("realtime")),
+            "the file would be realtime to the kernel, and the create answered {made:?}"
+        );
+        fs.create_directory(dir, b"dir", 0o755)
+            .expect("a directory is never realtime");
+        fs.create_symlink(dir, b"link", b"target")
+            .expect("a symlink is never realtime");
+    }
+
     /// A created file is a regular file with one link and no contents,
     /// and its generation has moved on from whatever the free inode
     /// carried.
