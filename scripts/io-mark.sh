@@ -23,6 +23,14 @@
 # the line names it: its count includes whatever else runs under it. Where
 # there is no cgroup v2 at all (a Mac), it says so. It never fails the run.
 #
+# THE MACHINE'S I/O PRESSURE IS A SECOND LINE, from the second mark on: how
+# long the step took, how many writes a second it got, and the share of that
+# time the whole machine stalled on I/O (/proc/pressure/io, which a container
+# reads for its host). The job's own io.pressure is not used because it does
+# not tell a slow run from a fast one: in #779 a thread waiting on a sync of a
+# busy disk was not charged as stalled, and the job read 11-22% while it ran
+# 16 times slower than a run that read 15-26%.
+#
 # IO_MARK_CGROUP_ROOT, IO_MARK_DEV_BLOCK and IO_MARK_PROC replace /sys/fs/cgroup,
 # /sys/dev/block and /proc, for tests/scripts/io-mark.sh.
 set -uo pipefail
@@ -62,20 +70,30 @@ physical() {
 }
 
 now=0
+writes=0
 while read -r dev fields; do
     physical "$dev" || continue
     for f in $fields; do
-        case "$f" in wbytes=*) now=$((now + ${f#wbytes=})) ;; esac
+        case "$f" in
+        wbytes=*) now=$((now + ${f#wbytes=})) ;;
+        wios=*) writes=$((writes + ${f#wios=})) ;;
+        esac
     done
 done < "$dir/io.stat"
 
 first="$now"
 last="$now"
+p_up="" p_some="" p_full="" p_writes=""
 if [ -r "$state" ]; then
-    read -r first last < "$state" || true
+    read -r first last p_up p_some p_full p_writes < "$state" || true
 fi
+
+# Seconds since boot, and the microseconds the machine has stalled on I/O.
+up="$(cut -d' ' -f1 "$proc/uptime" 2>/dev/null)"
+some="$(sed -n 's/^some .*total=//p' "$proc/pressure/io" 2>/dev/null)"
+full="$(sed -n 's/^full .*total=//p' "$proc/pressure/io" 2>/dev/null)"
 mkdir -p "$(dirname "$state")"
-printf '%s %s\n' "$first" "$now" > "$state"
+printf '%s %s %s %s %s %s\n' "$first" "$now" "${up:--}" "${some:--}" "${full:--}" "$writes" > "$state"
 
 # Is QEMU in the measured cgroup (or under it)? Only then are the guest's
 # writes in the number.
@@ -105,3 +123,15 @@ gb() { awk -v b="$1" 'BEGIN { printf "%.2f GB", b / 1e9 }'; }
 where="this job's cgroup $measured"
 [ "$scope" = ancestor ] && where="ancestor cgroup $measured (includes other work)"
 echo "io: $label: $(gb $((now - last))) written since the last mark, $(gb $((now - first))) since the first ($where, physical disks only; $guest)"
+
+if [ -z "$up" ] || [ -z "$some" ] || [ -z "$full" ]; then
+    echo "io: $label: the machine's I/O pressure not measured (no $proc/pressure/io)"
+elif [ -n "$p_up" ] && [ "$p_up" != - ] && [ "$p_some" != - ] && [ "$p_full" != - ]; then
+    awk -v label="$label" -v t0="$p_up" -v t1="$up" -v s0="$p_some" -v s1="$some" \
+        -v f0="$p_full" -v f1="$full" -v w0="$p_writes" -v w1="$writes" 'BEGIN {
+        t = t1 - t0
+        if (t <= 0) exit
+        printf "io: %s: took %.0f s, %.1f write requests/s; the whole machine stalled on I/O: some %.0f%%, full %.0f%% of that time\n",
+            label, t, (w1 - w0) / t, (s1 - s0) / t / 1e4, (f1 - f0) / t / 1e4
+    }'
+fi
