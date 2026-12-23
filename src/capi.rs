@@ -56,6 +56,7 @@ fn errno_for(e: &Error) -> c_int {
         Error::NotADirectory => libc_enotdir(),
         Error::DirectoryNotEmpty => libc_enotempty(),
         Error::NotAFile => libc_eisdir(),
+        Error::CrossesProjects => libc_exdev(),
         Error::ReadOnly => libc_erofs(),
         Error::UnsupportedFeature(_) => libc_enotsup(),
         // A full volume, which a caller tells from an unsupported shape
@@ -107,6 +108,10 @@ const fn libc_enxio() -> c_int {
 /// `EEXIST` — 17 on both Darwin and Linux.
 const fn libc_eexist() -> c_int {
     17
+}
+/// `EXDEV` — 18 on both Darwin and Linux.
+const fn libc_exdev() -> c_int {
+    18
 }
 const fn libc_eisdir() -> c_int {
     21

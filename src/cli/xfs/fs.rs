@@ -1219,7 +1219,8 @@ pub(super) fn write_error(what: &[u8], e: fs_xfs::Error) -> CliError {
 
 /// A namespace verb's refusal by the volume's current state -- a name that
 /// is not there, a name already taken, a part of the path that is not a
-/// directory, a directory that is not empty -- is the CLI contract's exit 4,
+/// directory, a directory that is not empty, a directory of another
+/// project -- is the CLI contract's exit 4,
 /// `refused` (rust-fs-core's `EXIT_REFUSED`). `Err` hands every other error
 /// back.
 fn state_refusal(what: &[u8], e: fs_xfs::Error) -> Result<CliError, fs_xfs::Error> {
@@ -1228,9 +1229,8 @@ fn state_refusal(what: &[u8], e: fs_xfs::Error) -> Result<CliError, fs_xfs::Erro
         Error::NotFound
         | Error::AlreadyExists
         | Error::NotADirectory
-        | Error::DirectoryNotEmpty => {
-            Ok(CliError::refused_by_state(format!("{}: {e}", show(what))))
-        }
+        | Error::DirectoryNotEmpty
+        | Error::CrossesProjects => Ok(CliError::refused_by_state(format!("{}: {e}", show(what)))),
         other => Err(other),
     }
 }

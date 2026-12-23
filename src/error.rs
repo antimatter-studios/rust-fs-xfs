@@ -86,6 +86,11 @@ pub enum Error {
     /// The operation requires a regular file.
     NotAFile,
 
+    /// A link or a rename would put an inode of one project into a
+    /// directory that passes another on (#775). The kernel answers `EXDEV`,
+    /// and a caller does as it does there: copies, then removes.
+    CrossesProjects,
+
     /// The requested operation would write, but the volume is mounted
     /// read-only or the driver has no write path for this structure.
     ReadOnly,
@@ -152,6 +157,9 @@ impl fmt::Display for Error {
             Error::DirectoryNotEmpty => f.write_str("the directory is not empty"),
             Error::NotADirectory => f.write_str("not a directory"),
             Error::NotAFile => f.write_str("not a regular file"),
+            Error::CrossesProjects => {
+                f.write_str("the directory belongs to another project, so copy instead")
+            }
             Error::ReadOnly => f.write_str("filesystem is read-only"),
             Error::RealtimeDeviceAbsent { ino } => write!(
                 f,
@@ -246,6 +254,7 @@ mod tests {
             (Error::AlreadyExists, "already exists"),
             (Error::NotADirectory, "not a directory"),
             (Error::NotAFile, "not a regular file"),
+            (Error::CrossesProjects, "another project"),
             (Error::ReadOnly, "read-only"),
         ] {
             let s = e.to_string();

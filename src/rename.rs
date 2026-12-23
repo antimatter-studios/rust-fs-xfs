@@ -88,6 +88,33 @@ struct Logged {
     afields: u32,
 }
 
+/// Refuse to put the inode of core `raw` into the directory of core `dir`
+/// when the directory passes on a project the inode is not in (#775).
+///
+/// Observed, not assumed: `tests/project_boundary_kernel.rs` holds it
+/// against the kernel. The name's old directory does not matter, so a
+/// rename within one directory is refused too, and neither does whether
+/// the volume accounts for projects.
+///
+/// A device, FIFO or socket in project 0 is let through, as Linux 7.3.4
+/// does; 6.1 refuses it. No test compares them, because the kernels differ.
+pub(crate) fn refuse_another_project(dir: &[u8], raw: &[u8]) -> Result<()> {
+    use crate::format::log_items::log_dinode::{flags, offsets};
+    if crate::endian::be16(dir, offsets::FLAGS) & flags::DI_FLAG_PROJINHERIT == 0 {
+        return Ok(());
+    }
+    let project = crate::quota::project_id(raw);
+    // S_IFREG, S_IFDIR and S_IFLNK.
+    let special = !matches!(
+        crate::endian::be16(raw, offsets::MODE) & 0o170_000,
+        0o100_000 | 0o040_000 | 0o120_000
+    );
+    if project == crate::quota::project_id(dir) || (special && project == 0) {
+        return Ok(());
+    }
+    Err(Error::CrossesProjects)
+}
+
 impl Filesystem {
     /// Move `from` in directory `from_dir` to `to` in directory `to_dir`,
     /// replacing `to` if it is there.
@@ -102,7 +129,8 @@ impl Filesystem {
     /// directory would replace something else, [`Error::NotAFile`] if a
     /// file would replace a directory, [`Error::DirectoryNotEmpty`] if the
     /// directory replaced is not empty, [`Error::NotFound`] if `from` is
-    /// not there, and [`Error::UnsupportedFeature`] for a directory moved
+    /// not there, [`Error::CrossesProjects`] if `to_dir` passes on a
+    /// project the inode is not in, and [`Error::UnsupportedFeature`] for a directory moved
     /// beneath itself and for the shapes it cannot change. Every refusal
     /// comes before anything is written.
     pub fn rename(&self, from_dir: u64, from: &[u8], to_dir: u64, to: &[u8]) -> Result<u64> {
@@ -160,6 +188,11 @@ impl Filesystem {
                 match (is_dir, inode.is_dir()) {
                     (false, true) => return Err(Error::NotAFile),
                     (true, false) => return Err(Error::NotADirectory),
+                    _ => {}
+                }
+                // Before the emptiness, as the kernel answers.
+                refuse_another_project(&dst_raw, &moved_raw)?;
+                match (is_dir, inode.is_dir()) {
                     (true, true) if !self.read_dir(&inode, &raw)?.is_empty() => {
                         return Err(Error::DirectoryNotEmpty)
                     }
@@ -167,7 +200,10 @@ impl Filesystem {
                 }
                 Some((inode, raw))
             }
-            None => None,
+            None => {
+                refuse_another_project(&dst_raw, &moved_raw)?;
+                None
+            }
         };
         let victim_dir = victim.as_ref().is_some_and(|(v, _)| v.is_dir());
         let victim_freed = victim
@@ -588,7 +624,9 @@ impl Filesystem {
     ///
     /// [`Error::ReadOnly`] unless opened with [`Filesystem::mount_rw`],
     /// [`Error::NotADirectory`] if `dir_ino` is not one,
-    /// [`Error::AlreadyExists`] if `name` is taken, and
+    /// [`Error::AlreadyExists`] if `name` is taken,
+    /// [`Error::CrossesProjects`] if the directory passes on a project the
+    /// inode is not in, and
     /// [`Error::UnsupportedFeature`] for a directory, which cannot have a
     /// second name, a link count already at its limit, and the shapes the
     /// directory cannot be rewritten in. Every refusal comes before
@@ -638,6 +676,7 @@ impl Filesystem {
         if self.entry_ino(&dir, &dir_raw, name)?.is_some() {
             return Err(Error::AlreadyExists);
         }
+        refuse_another_project(&dir_raw, &raw)?;
 
         let mut allocations = Allocations::new();
         let change = self.change_directory(
@@ -925,4 +964,38 @@ fn core_after(
     bump(&mut core);
     stamp_change(&mut core, when, changed);
     Ok(core)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::format::log_items::log_dinode::{flags, offsets};
+
+    fn core(mode: u16, project: u32, flags: u16) -> Vec<u8> {
+        let mut core = vec![0u8; 176];
+        let mut put = |at: usize, v: u16| core[at..at + 2].copy_from_slice(&v.to_be_bytes());
+        put(offsets::MODE, mode);
+        put(offsets::PROJID_LO, project as u16);
+        put(offsets::PROJID_HI, (project >> 16) as u16);
+        put(offsets::FLAGS, flags);
+        core
+    }
+
+    /// The kernel test leaves devices, FIFOs and sockets out, because Linux
+    /// 6.1 and 7.3.4 differ on them; this holds what 7.3.4 did (#775).
+    #[test]
+    fn a_special_file_crosses_into_a_project_only_from_project_0() {
+        let marked = core(0o040_755, 65553, flags::DI_FLAG_PROJINHERIT);
+        for kind in [0o010_000, 0o020_000, 0o060_000, 0o140_000] {
+            assert_eq!(refuse_another_project(&marked, &core(kind, 0, 0)), Ok(()));
+            assert_eq!(
+                refuse_another_project(&marked, &core(kind, 17, 0)),
+                Err(Error::CrossesProjects)
+            );
+        }
+        assert_eq!(
+            refuse_another_project(&marked, &core(0o100_644, 0, 0)),
+            Err(Error::CrossesProjects)
+        );
+    }
 }
