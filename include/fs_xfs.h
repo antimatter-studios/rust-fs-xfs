@@ -433,7 +433,8 @@ int fs_xfs_rmdir(fs_xfs_fs_t *fs, const char *path);
  * Give the file or symlink at `src` a second name, `dst`; its link count
  * goes up by one. Returns 0 or -1. EPERM when `src` is a directory,
  * EEXIST when `dst` is taken, ENOENT when `src` or `dst`'s parent is
- * missing.
+ * missing, EXDEV when `dst`'s directory passes on a project (PROJINHERIT)
+ * that `src` is not in.
  */
 int fs_xfs_link(fs_xfs_fs_t *fs, const char *src, const char *dst);
 
@@ -453,7 +454,9 @@ int fs_xfs_link(fs_xfs_fs_t *fs, const char *src, const char *dst);
  * Returns 0 or -1. EINVAL for an unknown flag, a directory moved beneath
  * itself, and the root, "." or ".."; EISDIR for a file over a directory;
  * ENOTDIR for a directory over a file; ENOTEMPTY for a directory over one
- * that is not empty; ENOENT when `src` is missing.
+ * that is not empty; ENOENT when `src` is missing; EXDEV when `dst`'s
+ * directory passes on a project (PROJINHERIT) that `src` is not in, even
+ * within one directory.
  */
 int fs_xfs_rename(fs_xfs_fs_t *fs, const char *src, const char *dst);
 int fs_xfs_rename2(fs_xfs_fs_t *fs, const char *src, const char *dst,
