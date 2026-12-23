@@ -406,3 +406,80 @@ fn quotas_track_create_write_truncate_unlink_and_refuse_over_limit_write() {
     ));
     repair::assert_agreed(&out, "the volume after quota accounting operations");
 }
+
+/// A create in the slot of a removed file is charged to root, not to the
+/// removed file's user, group and project (#762). The kernel makes the
+/// file and its owners' records, and the kernel reports the usage after.
+#[test]
+fn a_create_in_a_reused_inode_is_charged_to_its_real_owner() {
+    let scratch = scratch::Volume::empty(
+        SUITE,
+        &format!("{}-reused.img", std::process::id()),
+        320 * 1024 * 1024,
+    );
+    let path = scratch.path().to_string_lossy().into_owned();
+    let image = scratch.guest();
+    // The inode counts of the removed file's owners and of root, as
+    // `kind id count` lines. An owner with no usage may have no line.
+    let report = r##"
+        for owner in 'u 17' 'g 18' 'p 65553' 'u 0' 'g 0' 'p 0'; do
+            set -- $owner
+            n=$(xfs_quota -x -c "report -$1 -i -n" "$m" | awk -v id="$2" '$1 == "#" id {print $2; exit}')
+            echo "INODES $1 $2 ${n:-0}"
+        done
+        if ! umount "$m"; then sleep 2; umount "$m" || echo UMOUNT_FAILED; fi
+        rmdir "$m"
+        echo DONE
+    "##;
+    let inodes = |out: &str| -> Vec<u64> {
+        let counts: Vec<u64> = out
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("INODES "))
+            .map(|line| line.rsplit(' ').next().unwrap().parse().unwrap())
+            .collect();
+        assert_eq!(counts.len(), 6, "the kernel's quota report:\n{out}");
+        counts
+    };
+
+    let before = inodes(&kernel_run(&format!(
+        r#"
+        set -e
+        mkfs.xfs -q -f {image}
+        m=$(mktemp -d)
+        mount -o loop,nouuid,uquota,gquota,pquota {image} "$m"
+        touch "$m/removed"
+        xfs_io -c 'chproj 65553' "$m/removed"
+        chown 17:18 "$m/removed"
+        sync
+        {report}
+        "#
+    )));
+    assert_eq!(before[..3], [1, 1, 1], "the file is charged to its owners");
+
+    stage(&path, |fs| {
+        let root = fs.superblock().rootino;
+        let removed = fs.lookup_path("/removed").expect("the kernel's file").ino;
+        fs.unlink_file(root, b"removed").expect("remove the file");
+        let new = fs.create_file(root, b"new", 0o644).expect("create").0;
+        assert_eq!(new, removed, "the create takes the removed file's slot");
+    });
+
+    let after = inodes(&kernel_run(&format!(
+        r#"
+        set -e
+        m=$(mktemp -d)
+        mount -o loop,nouuid,uquota,gquota,pquota {image} "$m"
+        {report}
+        "#
+    )));
+    assert_eq!(
+        after,
+        [0, 0, 0, before[3] + 1, before[4] + 1, before[5] + 1],
+        "inodes charged to u17, g18, p65553, u0, g0, p0 after the reuse; before it: {before:?}"
+    );
+
+    let out = kernel_run(&format!(
+        "echo REPAIR_BEGIN\nxfs_repair -n {image} 2>&1 && echo REPAIR_RC=0 || echo REPAIR_RC=$?\necho REPAIR_END\necho DONE"
+    ));
+    repair::assert_agreed(&out, "the volume after the reuse");
+}
