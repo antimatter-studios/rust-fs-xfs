@@ -9,6 +9,88 @@ pull request; a release gathers them into a section here.
 
 ## [Unreleased]
 
+## [0.16.0] — 2026-12-26
+
+### Added
+
+- Releases carry the command-line tools for Windows, as `windows-x86_64` and `windows-arm64` zips.
+
+### Changed
+
+- **The C ABI is behind an `ffi` feature, off by default** (#641). `capi`
+  and rust-fs-core's `ffi` module beneath it compile only with
+  `features = ["ffi"]`, so a Rust crate depending on this one no longer
+  links a second copy of core's `fs_core_*` symbols. A consumer of the C
+  ABI (the static library and `include/fs_xfs.h`) must now ask for
+  `ffi`; `chore staticlib` does. The crate adopts rust-fs-core 0.7.2, and
+  `chore check:c-abi-symbols` checks the built archive against both
+  headers with `scripts/check-ffi-symbols.sh` (the same scan core's shared
+  check runs, until core releases it).
+
+- **A file is no longer created where the kernel would make it realtime**
+  (#777). In a directory marked RTINHERIT (`chattr +t`, or
+  `mkfs.xfs -d rtinherit=1`) on a volume with a realtime section, the file
+  was made on the data device instead, and nobody was told. The driver cannot
+  write or remove a realtime file, so the create is now refused with
+  `UnsupportedFeature` (ENOTSUP) and changes nothing. Directories, symlinks
+  and volumes without a realtime section are unaffected.
+
+### Fixed
+
+- **A link or a rename into another project's directory is refused, as the
+  kernel refuses it** (#775). A directory marked PROJINHERIT (`chattr +P`)
+  took in an inode of another project, which then sat in the project's tree
+  without being charged to it. `Filesystem::link`, `rename` and
+  `rename_in_directory` now return the new `Error::CrossesProjects`, the C
+  ABI's errno is `EXDEV`, and `ln` and `mv` exit 4. Nothing is written. A
+  `match` on `Error` without a wildcard arm needs the new variant.
+
+- **A new inode uses the timestamp and extent-count encoding of its
+  volume** (#773). On a volume with `bigtime` or `nrext64`, a file,
+  directory or symlink created in a slot no file had used was left in the
+  legacy encoding, whose times end in 2038. It now has the `BIGTIME` and
+  `NREXT64` flags the kernel's own create gives it, with its times and
+  extent counts stored to match. An inode made before this keeps the
+  encoding it has, which stays valid.
+
+- **A new inode takes its project, flags and extent-size hints from its
+  parent, as the kernel's does** (#767). A create under a directory marked
+  PROJINHERIT (`chattr +P`) put the inode in project 0, so it escaped the
+  directory's project quota. It is now in the parent's project and charged
+  to it, and a create the project's hard limit forbids is refused. Files
+  and subdirectories also take the sync, noatime, nodump, nodefrag,
+  filestream and DAX flags and the extent-size and CoW extent-size hints.
+
+- **A create refused for its inherited ACL leaves no name behind** (#764).
+  A new inode's inherited ACLs are written in the create's own record. They
+  used to follow it in records of their own, so on a volume with no block
+  left for them `create_file` and `create_directory` returned an error with
+  the file already in the directory, without its ACLs, and a retry got
+  `AlreadyExists`.
+
+- **A symlink is refused in a directory marked NOSYMLINKS, as the kernel
+  refuses it** (#776). `Filesystem::create_symlink` made one in a directory
+  marked with `xfs_io -c 'chattr +n'`. It now returns the new
+  `Error::SymlinksNotAllowed`, the C ABI's errno is `EPERM`, and
+  `ln --symbolic` exits 4. Nothing is written. A `match` on `Error` without
+  a wildcard arm needs the new variant.
+
+- **A new inode belongs to uid 0, gid 0 and project 0 whatever slot it
+  takes** (#762). A file, directory or symlink created in the slot of a
+  removed file kept that file's owner, group and project id, and was
+  charged to their quotas.
+
+- **A short-form directory's entry offsets are given out again** (#763,
+  #768). They only ever went up. After about 14 renames of a 250-byte
+  name they were past what one directory block holds, and the kernel
+  refused to read the directory; after about 247, every create and rename
+  in it was refused. A new entry now goes in the first free gap once the
+  end is reached, and the entries are laid out again when there is none.
+  A directory an earlier release left in that state is put right by the
+  next create, rename or removal in it.
+- **A create that takes a 2 KiB inode's directory past one directory
+  block** lays it out in leaf form instead of being refused (#763).
+
 ## [0.15.0] — 2026-12-17
 
 ### Added
@@ -1451,6 +1533,7 @@ compatibility boundary. Nothing existing changed — every low-level
 - Inode parsing is cross-validated against the reference XFS debugger.
 - The C ABI, with its tests written alongside it.
 
+[0.16.0]: https://github.com/antimatter-studios/rust-fs-xfs/compare/v0.15.0...v0.16.0
 [0.15.0]: https://github.com/antimatter-studios/rust-fs-xfs/compare/v0.14.2...v0.15.0
 [0.14.2]: https://github.com/antimatter-studios/rust-fs-xfs/compare/v0.14.1...v0.14.2
 [0.14.1]: https://github.com/antimatter-studios/rust-fs-xfs/compare/v0.14.0...v0.14.1
