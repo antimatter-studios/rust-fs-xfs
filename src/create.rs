@@ -339,6 +339,70 @@ fn created_core(raw: &[u8], mode: u16, kind: Kind, size: u64, when: Timestamp) -
     core
 }
 
+/// Give a new inode what its parent directory passes on, as the kernel's
+/// own create does (#767): the parent's project id, its flags and its
+/// extent-size hints. Both cores are v3, in disk order.
+///
+/// Observed, not assumed: `tests/create_inherits_project_kernel.rs` holds
+/// each row against files the kernel makes in the same directory. Only the
+/// project id waits for PROJINHERIT, and it is all a symlink takes.
+///
+/// A hint the parent does not pass on is zeroed, because the slot may hold
+/// its last file's; the kernel zeroes both there too.
+///
+/// A directory's RTINHERIT goes to a subdirectory and not to a file: on a
+/// volume with a realtime section the kernel makes that file realtime,
+/// which this driver cannot write (#777).
+fn inherit_from_parent(core: &mut [u8], parent: &[u8], kind: Kind) {
+    use crate::format::log_items::log_dinode::{flags, flags2, offsets};
+    let be16 = |at| crate::endian::be16(parent, at);
+    let parent_flags = be16(offsets::FLAGS);
+    let parent_flags2 = crate::endian::be64(parent, offsets::FLAGS2);
+
+    let mut new_flags = 0;
+    let mut new_flags2 = 0;
+    let mut extsize = 0;
+    let mut cowextsize = 0;
+    if parent_flags & flags::DI_FLAG_PROJINHERIT != 0 {
+        for at in [offsets::PROJID_LO, offsets::PROJID_HI] {
+            core[at..at + 2].copy_from_slice(&be16(at).to_be_bytes());
+        }
+        if kind == Kind::Directory {
+            new_flags |= flags::DI_FLAG_PROJINHERIT;
+        }
+    }
+    if kind != Kind::Symlink {
+        new_flags |= parent_flags
+            & (flags::DI_FLAG_SYNC
+                | flags::DI_FLAG_NOATIME
+                | flags::DI_FLAG_NODUMP
+                | flags::DI_FLAG_NODEFRAG
+                | flags::DI_FLAG_FILESTREAM);
+        if kind == Kind::Directory {
+            new_flags |= parent_flags & flags::DI_FLAG_RTINHERIT;
+        }
+        if parent_flags & flags::DI_FLAG_EXTSZINHERIT != 0 {
+            new_flags |= match kind {
+                Kind::Directory => flags::DI_FLAG_EXTSZINHERIT,
+                _ => flags::DI_FLAG_EXTSIZE,
+            };
+            extsize = crate::endian::be32(parent, offsets::EXTSIZE);
+        }
+        new_flags2 = parent_flags2 & (flags2::DI_FLAGS2_DAX | flags2::DI_FLAGS2_COWEXTSIZE);
+        if new_flags2 & flags2::DI_FLAGS2_COWEXTSIZE != 0 {
+            cowextsize = crate::endian::be32(parent, offsets::COWEXTSIZE);
+        }
+    }
+
+    let new_flags = crate::endian::be16(core, offsets::FLAGS) | new_flags;
+    let new_flags2 = crate::endian::be64(core, offsets::FLAGS2) | new_flags2;
+    core[offsets::FLAGS..offsets::FLAGS + 2].copy_from_slice(&new_flags.to_be_bytes());
+    core[offsets::FLAGS2..offsets::FLAGS2 + 8].copy_from_slice(&new_flags2.to_be_bytes());
+    core[offsets::EXTSIZE..offsets::EXTSIZE + 4].copy_from_slice(&u32::to_be_bytes(extsize));
+    core[offsets::COWEXTSIZE..offsets::COWEXTSIZE + 4]
+        .copy_from_slice(&u32::to_be_bytes(cowextsize));
+}
+
 /// `di_flags2`, in the v3 core.
 const FLAGS2: usize = 120;
 
@@ -1176,6 +1240,7 @@ impl Filesystem {
             _ => new_fork.len() as u64,
         };
         let mut new_core = created_core(&new_raw, mode, kind, new_size, when);
+        inherit_from_parent(&mut new_core, &dir_raw, kind);
         let new_blocks = symlink.as_ref().map_or(0, |s| s.blocks);
         if new_blocks > 0 {
             new_core[core_at::FORMAT] = Format::Extents as u8;
@@ -1594,6 +1659,31 @@ mod tests {
             DI_FLAGS2_BIGTIME | DI_FLAGS2_NREXT64,
             "di_flags2 keeps only what describes the filesystem"
         );
+    }
+
+    /// The slot's last file had both hints and the parent has neither, so
+    /// the new inode has neither (#767). RTINHERIT reaches a subdirectory
+    /// and does not make a file realtime.
+    #[test]
+    fn a_new_inode_keeps_no_hint_of_the_slots_last_file() {
+        use crate::format::log_items::log_dinode::{flags, offsets};
+        let mut parent = vec![0u8; 512];
+        parent[offsets::FLAGS..offsets::FLAGS + 2]
+            .copy_from_slice(&flags::DI_FLAG_RTINHERIT.to_be_bytes());
+        for (kind, want) in [
+            (Kind::File, 0),
+            (Kind::Directory, flags::DI_FLAG_RTINHERIT),
+            (Kind::Symlink, 0),
+        ] {
+            let mut core = vec![0u8; 512];
+            core[offsets::EXTSIZE..offsets::EXTSIZE + 4].copy_from_slice(&16u32.to_be_bytes());
+            core[offsets::COWEXTSIZE..offsets::COWEXTSIZE + 4]
+                .copy_from_slice(&32u32.to_be_bytes());
+            inherit_from_parent(&mut core, &parent, kind);
+            assert_eq!(crate::endian::be32(&core, offsets::EXTSIZE), 0);
+            assert_eq!(crate::endian::be32(&core, offsets::COWEXTSIZE), 0);
+            assert_eq!(crate::endian::be16(&core, offsets::FLAGS), want);
+        }
     }
 
     /// A created file is a regular file with one link and no contents,
