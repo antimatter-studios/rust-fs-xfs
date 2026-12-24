@@ -179,6 +179,9 @@ mod suite {
     mod salvage_truncated;
     mod scratch_copy;
     mod scratch_isolation;
+    mod short_form_offsets;
+    mod short_form_offsets_oracle;
+    mod short_form_to_leaf_oracle;
     mod sparse_device;
     mod split_checkpoint;
     mod stale_inode_copy_oracle;

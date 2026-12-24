@@ -1121,10 +1121,34 @@ impl Filesystem {
                     ftype: kind.ftype(),
                 })],
             )?)
+        } else if short_form.is_none() {
+            // An inode of 2 KiB holds more short names than one directory
+            // block does, so leaving it can take more than that block.
+            let entries = dir_block::entries_from_short_form(
+                &parsed,
+                parent,
+                Some(dir_block::Entry {
+                    name: name.to_vec(),
+                    ino,
+                    ftype: kind.ftype(),
+                }),
+            );
+            let block = (self.sb.blocksize as usize) << self.sb.dirblklog;
+            if dir_block::space_needed(&entries) > block {
+                Some(self.rewrite_directory(
+                    &mut allocations,
+                    parent,
+                    &dir_inode,
+                    &dir_raw,
+                    &entries,
+                )?)
+            } else {
+                None
+            }
         } else {
             None
         };
-        let converted = match (&short_form, in_block) {
+        let converted = match (&short_form, inserted.is_some()) {
             (_, true) => None,
             (Some(_), _) => None,
             (None, _) => Some(self.convert_to_block_form(

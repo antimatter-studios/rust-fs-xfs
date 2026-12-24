@@ -32,14 +32,21 @@
 //! `bbbb` at `0x70` and `cccc` at `0x80` — the old entry removed and a
 //! new one appended past everything else, though the replacement name
 //! was the same length and would have fit exactly where the old one was.
-//! Those offsets are readdir cookies rather than positions in the fork,
-//! so reusing one would hand the same cookie to a different entry.
+//! Those offsets are readdir cookies rather than positions in the fork.
+//!
+//! # The offsets run out, and are given out again
+//!
+//! An offset is also the place the entry would have in the block the
+//! directory becomes, so it has to leave that block room for its index.
+//! `xfs_repair` calls one past that "offsets too high" and the kernel
+//! refuses to read the directory (#763, #768). `place` keeps to it.
 
 use crate::create::clock_now;
 use crate::dir;
 use crate::error::{Error, Result};
 use crate::format::dir::{
-    XFS_DIR2_DATA_ALIGN, XFS_DIR2_SF_HDR_SIZE_4, XFS_DIR2_SF_HDR_SIZE_8, XFS_DIR3_DATA_HDR_SIZE,
+    XFS_DIR2_BLOCK_TAIL_SIZE, XFS_DIR2_DATA_ALIGN, XFS_DIR2_LEAF_ENTRY_SIZE,
+    XFS_DIR2_SF_HDR_SIZE_4, XFS_DIR2_SF_HDR_SIZE_8, XFS_DIR3_DATA_HDR_SIZE,
 };
 use crate::format::log_items::inode_log_format::{XFS_ILOG_CORE, XFS_ILOG_DDATA};
 use crate::fs::Filesystem;
@@ -364,43 +371,39 @@ impl Filesystem {
         fork_space: usize,
     ) -> Result<Vec<u8>> {
         let has_ftype = self.sb.has_ftype();
-        let next = next_cookie(parsed, has_ftype);
-
         let moved = parsed
             .entries
             .iter()
             .find(|e| e.name == from)
             .expect("the caller checked this");
-
-        let mut entries: Vec<SfEntry> = parsed
-            .entries
-            .iter()
-            .filter(|e| e.name != from)
-            .map(|e| SfEntry {
-                name: &e.name,
-                ino: e.ino,
-                ftype: dir::ftype_to_raw(e.ftype),
-                cookie: e.offset,
-            })
-            .collect();
-        entries.push(SfEntry {
+        let added = SfEntry {
             name: to,
             ino: moved.ino,
             ftype: dir::ftype_to_raw(moved.ftype),
-            cookie: next,
-        });
+            cookie: 0,
+        };
+        let entries = place(
+            kept_entries(parsed, Some(from)),
+            vec![added],
+            next_cookie(parsed, has_ftype),
+            has_ftype,
+            self.dir_block_bytes(),
+        )
+        .ok_or_else(|| past_one_block(parsed.entries.len()))?;
 
         encode_short_form(parsed, has_ftype, &entries, fork_space)
+    }
+
+    /// Bytes in one directory block.
+    fn dir_block_bytes(&self) -> usize {
+        (self.sb.blocksize as usize) << self.sb.dirblklog
     }
 
     /// The directory's fork with `name` added at the end, or `None` if
     /// it will not fit.
     ///
     /// The new entry goes last with a fresh cookie, the same as a
-    /// rename's replacement does, because a cookie is a reader's place
-    /// in the directory and handing out one that has been used before
-    /// would send a reader that is part-way through back to an entry it
-    /// has already seen.
+    /// rename's replacement does, until those run out; see [`place`].
     ///
     /// # Why not fitting is an answer rather than an error
     ///
@@ -417,9 +420,8 @@ impl Filesystem {
     /// A short-form fork holding exactly `entries`, with `..` naming
     /// `parent`, or `None` if it does not fit (#383).
     ///
-    /// A name the directory already had keeps its cookie; a name new to it
-    /// is given the next one, in the order given, so a reader part-way
-    /// through is never sent back to an entry it has seen.
+    /// A name the directory already had keeps its cookie and a name new to
+    /// it is given the next one, in the order given; see [`place`].
     pub(crate) fn short_form_of(
         &self,
         parsed: &dir::ShortFormDir,
@@ -428,28 +430,28 @@ impl Filesystem {
         fork_space: usize,
     ) -> Result<Option<Vec<u8>>> {
         let has_ftype = self.sb.has_ftype();
-        let mut next = next_cookie(parsed, has_ftype);
-        let mut sf = Vec::with_capacity(entries.len());
+        let (mut kept, mut added) = (Vec::new(), Vec::new());
         for e in entries {
-            let cookie = match parsed
+            let had = parsed
                 .entries
                 .iter()
-                .find(|p| p.name == e.name && p.ino == e.ino)
-            {
-                Some(p) => p.offset,
-                None => {
-                    let c = next;
-                    next += cookie_span(e.name.len(), has_ftype);
-                    c
-                }
-            };
-            sf.push(SfEntry {
+                .find(|p| p.name == e.name && p.ino == e.ino);
+            let entry = SfEntry {
                 name: &e.name,
                 ino: e.ino,
                 ftype: e.ftype,
-                cookie,
-            });
+                cookie: had.map_or(0, |p| p.offset),
+            };
+            if had.is_some() {
+                kept.push(entry);
+            } else {
+                added.push(entry);
+            }
         }
+        let next = next_cookie(parsed, has_ftype);
+        let Some(sf) = place(kept, added, next, has_ftype, self.dir_block_bytes()) else {
+            return Ok(None);
+        };
         let header = dir::ShortFormDir {
             parent_ino: parent,
             i8count: parsed.i8count,
@@ -468,38 +470,35 @@ impl Filesystem {
         fork_space: usize,
     ) -> Result<Option<Vec<u8>>> {
         let has_ftype = self.sb.has_ftype();
-        let next = next_cookie(parsed, has_ftype);
-
-        let mut entries: Vec<SfEntry> = parsed
-            .entries
-            .iter()
-            .map(|e| SfEntry {
-                name: &e.name,
-                ino: e.ino,
-                ftype: dir::ftype_to_raw(e.ftype),
-                cookie: e.offset,
-            })
-            .collect();
-        entries.push(SfEntry {
+        let added = SfEntry {
             name,
             ino,
             ftype,
-            cookie: next,
-        });
+            cookie: 0,
+        };
+        // No room in one directory block even when packed: the directory
+        // has outgrown short form, whatever the inode could still hold.
+        let Some(entries) = place(
+            kept_entries(parsed, None),
+            vec![added],
+            next_cookie(parsed, has_ftype),
+            has_ftype,
+            self.dir_block_bytes(),
+        ) else {
+            return Ok(None);
+        };
 
-        // Encoded against no limit, then measured. A cookie past what
-        // the two-byte field holds is still an error from in there — it
-        // is a genuine refusal and converting would not help.
+        // Encoded against no limit, then measured.
         let fork = encode_short_form(parsed, has_ftype, &entries, usize::MAX)?;
         Ok((fork.len() <= fork_space).then_some(fork))
     }
 
     /// The directory's fork with `name` taken out.
     ///
-    /// The entries that remain keep their cookies. A cookie is a
-    /// reader's place in the directory, and shuffling the survivors down
-    /// would move entries a reader part-way through has already passed,
-    /// so it would see them twice.
+    /// The entries that remain keep their cookies: a cookie is a reader's
+    /// place in the directory, and moving the survivors down would hide
+    /// ones a reader part-way through has not reached. Only cookies the
+    /// kernel refuses to read are given out again; see [`place`].
     pub(crate) fn short_form_without_entry(
         &self,
         parsed: &dir::ShortFormDir,
@@ -511,23 +510,21 @@ impl Filesystem {
             return Err(Error::NotFound);
         }
 
-        let entries: Vec<SfEntry> = parsed
-            .entries
-            .iter()
-            .filter(|e| e.name != name)
-            .map(|e| SfEntry {
-                name: &e.name,
-                ino: e.ino,
-                ftype: dir::ftype_to_raw(e.ftype),
-                cookie: e.offset,
-            })
-            .collect();
+        let entries = place(
+            kept_entries(parsed, Some(name)),
+            Vec::new(),
+            next_cookie(parsed, has_ftype),
+            has_ftype,
+            self.dir_block_bytes(),
+        )
+        .ok_or_else(|| past_one_block(parsed.entries.len()))?;
 
         encode_short_form(parsed, has_ftype, &entries, fork_space)
     }
 }
 
 /// One entry, as the encoder below wants it.
+#[derive(Clone, Debug, PartialEq)]
 struct SfEntry<'a> {
     name: &'a [u8],
     ino: u64,
@@ -535,10 +532,127 @@ struct SfEntry<'a> {
     cookie: u32,
 }
 
-/// The cookie the next entry appended to this directory should carry.
+impl SfEntry<'_> {
+    /// Where the entry would end in the directory's block.
+    fn end(&self, has_ftype: bool) -> u32 {
+        self.cookie + cookie_span(self.name.len(), has_ftype)
+    }
+}
+
+/// The directory's entries with the cookies they have, `without` one.
+fn kept_entries<'a>(parsed: &'a dir::ShortFormDir, without: Option<&[u8]>) -> Vec<SfEntry<'a>> {
+    parsed
+        .entries
+        .iter()
+        .filter(|e| Some(e.name.as_slice()) != without)
+        .map(|e| SfEntry {
+            name: &e.name,
+            ino: e.ino,
+            ftype: dir::ftype_to_raw(e.ftype),
+            cookie: e.offset,
+        })
+        .collect()
+}
+
+fn past_one_block(entries: usize) -> Error {
+    Error::UnsupportedFeature(format!(
+        "a short-form directory of {entries} entries needs more than one directory block, \
+         and this change does not move it out of its inode"
+    ))
+}
+
+/// Give the entries of a short-form directory cookies it can have, in the
+/// order they are to be stored, or `None` if one directory block could not
+/// hold them all.
 ///
-/// One past the highest any existing entry reaches, so it can never
-/// collide with one already handed out.
+/// A cookie is the place the entry would have in the block of `block`
+/// bytes the directory becomes. So the cookies increase, no two entries
+/// overlap, and the last ends before that block's index: eight bytes for
+/// each entry, `.` and `..` included, and an eight-byte tail. Measured with
+/// `xfs_db`, `xfs_repair -n` and a mount: three entries may end at 4048 of
+/// 4096, and at 4056 the kernel no longer lists the directory (#768).
+///
+/// `kept` have cookies already, `added` are given theirs, and `next` is
+/// past every cookie in use before the change. Three ways, the first that
+/// works:
+///
+/// 1. **After everything**, from `next`. A reader part-way through sees
+///    every other entry once, and meets the new one ahead of it.
+/// 2. **In the first gap that holds it**, once the end is reached, which is
+///    what the kernel does. No kept entry moves, so a reader part-way
+///    through still sees each of them exactly once. It may miss the new
+///    name, as it may miss any name made behind it.
+/// 3. **All of them again from the start**, in their order, when no gap is
+///    large enough or the cookies found are ones the kernel refuses. The
+///    entries only move down, so a reader part-way through is never shown
+///    one twice, but it may miss one that moved behind it. That is the cost
+///    of the change being possible at all, and the last resort for it.
+fn place<'a>(
+    mut kept: Vec<SfEntry<'a>>,
+    added: Vec<SfEntry<'a>>,
+    next: u32,
+    has_ftype: bool,
+    block: usize,
+) -> Option<Vec<SfEntry<'a>>> {
+    let index = XFS_DIR2_BLOCK_TAIL_SIZE
+        + (kept.len() + added.len() + UNWRITTEN_ENTRIES) * XFS_DIR2_LEAF_ENTRY_SIZE;
+    let limit = u32::try_from(block.checked_sub(index)?).ok()?;
+    let first = first_cookie(has_ftype);
+    // `from` onwards, one after the other.
+    let lay = |entries: &mut [SfEntry<'a>], from: u32| -> u32 {
+        entries.iter_mut().fold(from, |at, e| {
+            e.cookie = at;
+            e.end(has_ftype)
+        })
+    };
+
+    kept.sort_by_key(|e| e.cookie);
+    let sound = kept.iter().all(|e| e.cookie >= first)
+        && kept.windows(2).all(|w| w[0].end(has_ftype) <= w[1].cookie)
+        && kept.last().map_or(first, |e| e.end(has_ftype)) <= limit;
+    if sound {
+        let mut last = added.clone();
+        if last.is_empty() || lay(&mut last, next) <= limit {
+            kept.extend(last);
+            return Some(kept);
+        }
+        if let Some(placed) = in_gaps(&kept, &added, first, limit, has_ftype) {
+            return Some(placed);
+        }
+    }
+    kept.extend(added);
+    (lay(&mut kept, first) <= limit).then_some(kept)
+}
+
+/// `kept` where they are and each of `added` in the first gap that holds
+/// it, or `None` if one fits in none.
+fn in_gaps<'a>(
+    kept: &[SfEntry<'a>],
+    added: &[SfEntry<'a>],
+    first: u32,
+    limit: u32,
+    has_ftype: bool,
+) -> Option<Vec<SfEntry<'a>>> {
+    let mut placed = kept.to_vec();
+    for entry in added {
+        let span = cookie_span(entry.name.len(), has_ftype);
+        let (at, cookie) = (0..=placed.len()).find_map(|at| {
+            let from = at
+                .checked_sub(1)
+                .map_or(first, |before| placed[before].end(has_ftype));
+            let to = placed.get(at).map_or(limit, |after| after.cookie);
+            (from + span <= to).then_some((at, from))
+        })?;
+        let mut entry = entry.clone();
+        entry.cookie = cookie;
+        placed.insert(at, entry);
+    }
+    Some(placed)
+}
+
+/// `.` and `..`, which short form does not store and a block does.
+const UNWRITTEN_ENTRIES: usize = 2;
+
 /// Where the first entry of an empty directory sits.
 ///
 /// A short-form directory stores neither `.` nor `..` — the parent is in
@@ -569,6 +683,11 @@ fn first_cookie(has_ftype: bool) -> u32 {
     XFS_DIR3_DATA_HDR_SIZE as u32 + cookie_span(1, has_ftype) + cookie_span(2, has_ftype)
 }
 
+/// The cookie the next entry appended to this directory should carry.
+///
+/// One past the highest any existing entry reaches, so it can never
+/// collide with one already handed out. It may be past what the directory
+/// can hold, which is [`place`]'s to answer.
 fn next_cookie(parsed: &dir::ShortFormDir, has_ftype: bool) -> u32 {
     parsed
         .entries
@@ -666,9 +785,9 @@ fn encode_short_form(
     }
 
     for e in entries {
-        // A cookie is two bytes, so a directory can outgrow the range
-        // before it outgrows the inode. Refusing is the only correct
-        // answer: a truncated cookie collides with an existing entry's.
+        // A cookie is two bytes, and `place` keeps every one far below
+        // that for a block of up to 64 KiB. Checked all the same: a
+        // truncated cookie collides with an existing entry's.
         if e.cookie > u32::from(u16::MAX) {
             return Err(Error::UnsupportedFeature(format!(
                 "a directory offset of {} is past what the two-byte field holds",
@@ -849,5 +968,78 @@ mod tests {
             24,
             "and the ftype byte pushes it over"
         );
+    }
+
+    fn at(name: &'static [u8], cookie: u32) -> SfEntry<'static> {
+        SfEntry {
+            name,
+            ino: 132,
+            ftype: 1,
+            cookie,
+        }
+    }
+
+    /// Names and cookies as [`place`] stores them.
+    fn placed(
+        kept: Vec<SfEntry<'static>>,
+        added: Vec<SfEntry<'static>>,
+        next: u32,
+    ) -> Option<Vec<(&'static [u8], u32)>> {
+        place(kept, added, next, true, 4096)
+            .map(|all| all.into_iter().map(|e| (e.name, e.cookie)).collect())
+    }
+
+    /// The kernel's own boundary: with three entries the last may end at
+    /// 4048 of 4096, and the next entry after that goes to a gap.
+    #[test]
+    fn a_cookie_is_the_next_one_until_the_index_would_begin() {
+        let kept = || vec![at(b"keep", 0x60), at(b"tail", 0x90)];
+        let new = || vec![at(b"00000000000000000122", 0)];
+        assert_eq!(
+            placed(kept(), new(), 0xfb0).unwrap()[2],
+            (&b"00000000000000000122"[..], 0xfb0)
+        );
+        // Where the kernel put its 122nd rename: between the two.
+        assert_eq!(
+            placed(kept(), new(), 0xfb8).unwrap(),
+            [
+                (&b"keep"[..], 0x60),
+                (&b"00000000000000000122"[..], 0x70),
+                (&b"tail"[..], 0x90),
+            ]
+        );
+    }
+
+    #[test]
+    fn entries_are_packed_when_no_gap_holds_the_new_one() {
+        const LONG: &[u8] = &[b'x'; 250];
+        let kept: Vec<_> = (0..15).map(|i| at(b"k", 0x60 + i * 256)).collect();
+        let all = placed(kept, vec![at(LONG, 0)], 0x1000).expect("they fit packed");
+        let mut want: Vec<(&[u8], u32)> = (0..15).map(|i| (&b"k"[..], 0x60 + i * 16)).collect();
+        want.push((LONG, 0x60 + 15 * 16));
+        assert_eq!(all, want);
+    }
+
+    /// A directory an earlier release left past the block, or out of
+    /// order, is one the kernel refuses; any change to it puts it right.
+    #[test]
+    fn cookies_the_kernel_refuses_are_given_out_again() {
+        let want = [(&b"b"[..], 0x60), (&b"a"[..], 0x70)];
+        assert_eq!(
+            placed(vec![at(b"a", 0x2000), at(b"b", 0x60)], vec![], 0x2010).unwrap(),
+            want
+        );
+        assert_eq!(
+            placed(vec![at(b"a", 0x68), at(b"b", 0x60)], vec![], 0x78).unwrap(),
+            want
+        );
+    }
+
+    /// 165 short names and their index are the most a 4096-byte block holds.
+    #[test]
+    fn more_entries_than_a_block_holds_are_not_placed() {
+        let packed = |n: u32| (0..n).map(|i| at(b"k", 0x60 + i * 16)).collect::<Vec<_>>();
+        assert!(placed(packed(164), vec![at(b"k", 0)], 0x60 + 164 * 16).is_some());
+        assert!(placed(packed(165), vec![at(b"k", 0)], 0x60 + 165 * 16).is_none());
     }
 }
