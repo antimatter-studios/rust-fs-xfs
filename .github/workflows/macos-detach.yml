@@ -8,6 +8,18 @@ on:
     branches: [main]
   merge_group:
 
+# One pull request, one endurance run: a newer push, or the second of the
+# `opened` and `labeled` events a labelled draft sends for one commit, cancels
+# the run before it (#771). Unlike ci.yml this makes no exception for a "red:"
+# title, whose evidence is ci.yml's run. A label other than
+# `run-pipeline:true` gets a group of its own, so it cannot cancel a run
+# waiting for a Mac, and the decide step below gives it no work. A push to main
+# and a merge queue run are each a group of their own, never cancelled.
+# tests/scripts/test-macos-detach-one-run.sh holds all of it.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}${{ (github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'run-pipeline:true' && format('-label-{0}', github.run_id) || '' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   # The run-pipeline gate (#743), as in ci.yml: a draft without the label
   # `run-pipeline:true` takes no runner here.
@@ -29,14 +41,19 @@ jobs:
           EVENT: ${{ github.event_name }}
           DRAFT: ${{ github.event.pull_request.draft }}
           LABELLED: ${{ contains(github.event.pull_request.labels.*.name, 'run-pipeline:true') }}
+          OTHER_LABEL: ${{ (github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'run-pipeline:true' }}
         run: |
-          # Default: run. Only a draft without the label is held back.
+          # Default: run. A draft without the label is held back, and so is
+          # the event of any other label: the commit already has its run.
           run=true
           if [ "$EVENT" = pull_request ] && [ "$DRAFT" = true ] && [ "$LABELLED" != true ]; then
             run=false
           fi
+          if [ "${OTHER_LABEL:-}" = true ]; then
+            run=false
+          fi
           echo "run=$run" >> "$GITHUB_OUTPUT"
-          echo "run-pipeline=$run (event=$EVENT draft=$DRAFT label=$LABELLED)" >> "$GITHUB_STEP_SUMMARY"
+          echo "run-pipeline=$run (event=$EVENT draft=$DRAFT label=$LABELLED other-label=${OTHER_LABEL:-})" >> "$GITHUB_STEP_SUMMARY"
       - name: Memory the job held
         # `always()`: a failed job is the reading worth having, so the report
         # runs after a failed step and not only after a passed one. The limit
