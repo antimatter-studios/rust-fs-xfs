@@ -11,7 +11,8 @@ a library other than the one it was tagged with.
 - **The crate**, `rust-fs-xfs` on crates.io, and the same `.crate` file on the
   GitHub release page.
 - **The command-line tools**, as `rust-fs-xfs-<version>-<platform>.tar.gz` for
-  `darwin-arm64` and `linux-x86_64`. Each is an install prefix: `bin/rust-fs-xfs` and
+  `darwin-arm64`, `linux-x86_64` and `linux-arm64`, and as a `.zip` for
+  `windows-x86_64` and `windows-arm64`. Each is an install prefix: `bin/rust-fs-xfs` and
   the `fs.xfs`, `mkfs.xfs` and `fsck.xfs` links to it; man pages (section 1 for
   `fs.xfs` and its verbs, section 8 for `mkfs.xfs` and `fsck.xfs`) and zsh, bash and fish
   completions under `share/`; `share/rust-fs-xfs/CAVEATS`; and `LICENSE`. The pages and

@@ -81,7 +81,7 @@ crc32c = "0.6"
 # line (#641).
 # To build against a local checkout instead, patch it in outside this
 # manifest: README `## Building` says how.
-rust-fs-core = { version = "=0.7.1", features = ["layers"] }
+rust-fs-core = { version = "=0.7.2", features = ["layers"] }
 # The candidate detail of the shared salvage verbs (`layers`) serializes, as
 # rust-fs-core's evidence types do. MIT OR Apache-2.0, and already in the
 # tree through rust-fs-core's `layers` feature.
@@ -123,7 +123,7 @@ toml = "1.1.5"
 # The same rust-fs-core as above, with its test volumes: a sparse file in
 # the temporary directory for every test that needs a volume of its own,
 # so no test holds a disk image in memory. Test-only, like sha2 above.
-rust-fs-core = { version = "=0.7.1", features = ["test-support"] }
+rust-fs-core = { version = "=0.7.2", features = ["test-support"] }
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dev-dependencies]
 # Test images can share extents on a filesystem that supports cloning.
