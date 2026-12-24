@@ -1,0 +1,25 @@
+name: keep chore
+
+# A copy of chore, kept on main for an outage of the release host
+# (rust-fs-core#658). install-chore falls back on the last tarball it
+# verified, but a cache entry serves every branch only when a run on main
+# saved it, and GitHub drops one nothing has used for seven days. Pushes to
+# main here have been further apart than that. The work is rust-fs-core's
+# (keep-chore.yml): it installs chore on Linux x86_64 and macOS arm64, and
+# the install keeps what it verified.
+#
+# Mondays and Thursdays, so no gap is over four days, inside the seven. The
+# minute is off the hour, away from this repository's other schedules.
+#
+# NEVER A REQUIRED CHECK: it does not report on a pull request.
+on:
+  schedule:
+    - cron: "47 5 * * 1,4"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  keep:
+    uses: antimatter-studios/rust-fs-core/.github/workflows/keep-chore.yml@latest
