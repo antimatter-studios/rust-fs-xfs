@@ -21,10 +21,11 @@
 //! A directory's default ACL is what an inode made in it starts with
 //! (`posix_acl_create`): a new inode's access ACL is the default with its
 //! owner, group-class and other entries narrowed by the mode asked for, and
-//! a new directory carries the default on as its own. The inode is made
-//! with the narrowed mode first and the ACL written after it, so a crash
-//! between the two leaves an inode no more open than intended, never more.
+//! a new directory carries the default on as its own. The inode, its name and
+//! its ACLs are one record, so an ACL that cannot be stored refuses the
+//! create whole (#764).
 
+use crate::attr::Xattr;
 use crate::attr_write::XattrMode;
 use crate::error::{Error, Result};
 use crate::format::acl::{tag, xfs_acl_max_entries, XFS_ACL_ENTRY_SIZE, XFS_ACL_HDR_SIZE};
@@ -35,9 +36,10 @@ const ACCESS: &[u8] = b"trusted.SGI_ACL_FILE";
 /// The stored name of a default ACL.
 const DEFAULT: &[u8] = b"trusted.SGI_ACL_DEFAULT";
 
-/// What a new inode inherits: its narrowed permission bits, the access
-/// ACL to store when it says more than they do, and a directory's default.
-pub(crate) type Inherited = (u16, Option<Vec<u8>>, Option<Vec<u8>>);
+/// What a new inode inherits: its narrowed permission bits, and the ACLs to
+/// store with it as attributes: the access ACL when it says more than the
+/// bits do, and a directory's default.
+pub(crate) type Inherited = (u16, Vec<Xattr>);
 
 /// Which of an inode's two ACLs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -315,9 +317,9 @@ impl Filesystem {
     }
 
     /// What an inode made in `parent` with `mode` inherits: the mode
-    /// narrowed by the parent's default ACL, the access ACL to write when it
-    /// says more than that mode, and, for a directory, the default to carry
-    /// on. `None` when the parent has no default ACL.
+    /// narrowed by the parent's default ACL, and the ACLs to store: the
+    /// access ACL when it says more than that mode and, for a directory, the
+    /// default to carry on. `None` when the parent has no default ACL.
     pub(crate) fn inherited_acl(
         &self,
         parent: u64,
@@ -329,25 +331,18 @@ impl Filesystem {
         };
         let access = narrowed(default.clone(), mode);
         let bits = (mode & !0o777 & 0o7777) | mode_of(&access);
-        let access_bytes = (access.len() > 3).then(|| encode(&access));
-        let default_bytes = is_dir.then(|| encode(&default));
-        Ok(Some((bits, access_bytes, default_bytes)))
-    }
-
-    /// Give a newly made inode the ACLs it inherited.
-    pub(crate) fn write_inherited_acl(
-        &self,
-        ino: u64,
-        access: Option<Vec<u8>>,
-        default: Option<Vec<u8>>,
-    ) -> Result<()> {
-        if let Some(bytes) = access {
-            self.write_xattr(ino, ACCESS, Some((&bytes, XattrMode::Create)), None)?;
+        let stored = |name: &[u8], entries: &[AclEntry]| Xattr {
+            name: name.to_vec(),
+            value: encode(entries),
+        };
+        let mut acls = Vec::new();
+        if access.len() > 3 {
+            acls.push(stored(ACCESS, &access));
         }
-        if let Some(bytes) = default {
-            self.write_xattr(ino, DEFAULT, Some((&bytes, XattrMode::Create)), None)?;
+        if is_dir {
+            acls.push(stored(DEFAULT, &default));
         }
-        Ok(())
+        Ok(Some((bits, acls)))
     }
 }
 

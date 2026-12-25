@@ -86,6 +86,8 @@
 //! mtime and ctime are the same moment, because its entries changed then
 //! and the kernel's `xfs_create` stamps them with it (#279).
 
+use crate::attr::Xattr;
+use crate::attr_write::{ParentChange, ParentFork};
 use crate::dir;
 use crate::dir_block;
 use crate::error::{Error, Result};
@@ -780,15 +782,15 @@ impl Filesystem {
     /// [`Error::UnsupportedFeature`] for an empty target, one longer than
     /// the 1023 bytes XFS stores, or one holding a NUL.
     pub fn create_symlink(&self, parent: u64, name: &[u8], target: &[u8]) -> Result<(u64, u64)> {
-        self.create(parent, name, 0o777, Kind::Symlink, target)
+        self.create(parent, name, 0o777, Kind::Symlink, target, &[])
     }
 
     /// Create an inode, giving it what `parent`'s default ACL passes on
     /// (#390, #284).
     ///
-    /// The inode is made with its mode already narrowed by the default, and
-    /// the inherited ACLs are written after it, so a crash between the two
-    /// leaves it no more open than intended.
+    /// The inode's mode is narrowed by the default, and the ACLs go in the
+    /// create's own record: one that finds no block or quota refuses the
+    /// create, and no name is left behind (#764).
     fn create_inheriting(
         &self,
         parent: u64,
@@ -799,12 +801,9 @@ impl Filesystem {
         let inherited = self.inherited_acl(parent, mode & 0o7777, kind == Kind::Directory)?;
         let mode = inherited
             .as_ref()
-            .map_or(mode, |(bits, _, _)| (mode & !0o7777) | bits);
-        let made = self.create(parent, name, mode, kind, &[])?;
-        if let Some((_, access, default)) = inherited {
-            self.write_inherited_acl(made.0, access, default)?;
-        }
-        Ok(made)
+            .map_or(mode, |(bits, _)| (mode & !0o7777) | bits);
+        let acls = inherited.map_or_else(Vec::new, |(_, acls)| acls);
+        self.create(parent, name, mode, kind, &[], &acls)
     }
 
     /// Refuse a cluster of inodes an older release damaged.
@@ -866,6 +865,7 @@ impl Filesystem {
         mode: u16,
         kind: Kind,
         target: &[u8],
+        acls: &[Xattr],
     ) -> Result<(u64, u64)> {
         self.writable_device()?;
         if !self.sb.is_v5() {
@@ -1275,7 +1275,24 @@ impl Filesystem {
         // The parent pointer's fork, placed in the literal area beside the
         // data fork as an attribute write places one (#373). The core then
         // holds it, which is what the overlay and the record both carry.
-        if let Some(fork) = &parent_fork {
+        //
+        // With ACLs to inherit (#764), the fork holds those too, and is
+        // rebuilt in blocks of this record's when the inode has no room.
+        let mut inherited = None;
+        if !acls.is_empty() {
+            let mut changes = Vec::with_capacity(acls.len() + 1);
+            if parent_fork.is_some() {
+                changes.push(ParentChange::Add {
+                    name,
+                    parent,
+                    generation: dir_inode.gen,
+                });
+            }
+            changes.extend(acls.iter().map(ParentChange::Inherit));
+            let mut fork = self.with_parent_pointers(&mut allocations, ino, &new_core, &changes)?;
+            new_core = std::mem::take(&mut fork.core);
+            inherited = Some(fork);
+        } else if let Some(fork) = &parent_fork {
             let litino = new_core.len() - crate::inode::XFS_DINODE_V3_SIZE;
             let data_required = if new_blocks > 0 { 16 } else { new_fork.len() };
             let forkoff = crate::attr_write::shortform_forkoff(litino, data_required, fork.len())
@@ -1300,33 +1317,32 @@ impl Filesystem {
             .checked_sub(dir_inode.nblocks)
             .and_then(|blocks| i64::try_from(blocks).ok())
             .ok_or_else(|| Error::UnsupportedFeature("quota block delta overflowed".into()))?;
-        let quota_items = crate::quota::accounting_items(
-            self,
-            &[
-                crate::quota::QuotaChange {
-                    uid: crate::endian::be32(
-                        &new_core,
-                        crate::format::log_items::log_dinode::offsets::UID,
-                    ),
-                    gid: crate::endian::be32(
-                        &new_core,
-                        crate::format::log_items::log_dinode::offsets::GID,
-                    ),
-                    project_id: crate::quota::project_id(&new_core),
-                    blocks_fs: i64::try_from(new_blocks).map_err(|_| {
-                        Error::UnsupportedFeature("quota block delta overflowed".into())
-                    })?,
-                    inodes: 1,
-                },
-                crate::quota::QuotaChange {
-                    uid: dir_inode.uid,
-                    gid: dir_inode.gid,
-                    project_id: crate::quota::project_id(&dir_raw),
-                    blocks_fs: quota_block_delta,
-                    inodes: 0,
-                },
-            ],
-        )?;
+        let mut quota_changes = vec![
+            crate::quota::QuotaChange {
+                uid: crate::endian::be32(
+                    &new_core,
+                    crate::format::log_items::log_dinode::offsets::UID,
+                ),
+                gid: crate::endian::be32(
+                    &new_core,
+                    crate::format::log_items::log_dinode::offsets::GID,
+                ),
+                project_id: crate::quota::project_id(&new_core),
+                blocks_fs: i64::try_from(new_blocks).map_err(|_| {
+                    Error::UnsupportedFeature("quota block delta overflowed".into())
+                })?,
+                inodes: 1,
+            },
+            crate::quota::QuotaChange {
+                uid: dir_inode.uid,
+                gid: dir_inode.gid,
+                project_id: crate::quota::project_id(&dir_raw),
+                blocks_fs: quota_block_delta,
+                inodes: 0,
+            },
+        ];
+        quota_changes.extend(inherited.as_ref().and_then(|f| f.quota));
+        let quota_items = crate::quota::accounting_items(self, &quota_changes)?;
 
         let dir_logged = log_dinode_from_disk(&dir_core)
             .map_err(|why| Error::UnsupportedFeature(format!("inode {parent}: {why}")))?;
@@ -1351,8 +1367,11 @@ impl Filesystem {
         // and two or three for the new inode, depending on whether it
         // has a fork. That one operation is the whole difference between
         // a create's fourteen and a mkdir's fifteen.
-        let new_asize = parent_fork.as_ref().map_or(0, Vec::len);
-        let mut new_attr_op = parent_fork.clone().unwrap_or_default();
+        let (mut new_attr_op, new_attr_field) = match &inherited {
+            Some(f) => (f.fork.clone(), f.fields),
+            None => (parent_fork.unwrap_or_default(), XFS_ILOG_ADATA),
+        };
+        let new_asize = new_attr_op.len();
         new_attr_op.resize(new_asize.div_ceil(OP_ALIGN) * OP_ALIGN, 0);
         let new_ops = 2 + usize::from(new_dsize > 0) + usize::from(new_asize > 0);
 
@@ -1375,6 +1394,7 @@ impl Filesystem {
             + inode_tree_items.iter().map(|i| i.op_count()).sum::<usize>()
             + extra.iter().map(|i| i.op_count()).sum::<usize>()
             + symlink_items.iter().map(|i| i.op_count()).sum::<usize>()
+            + inherited.as_ref().map_or(0, ParentFork::buffer_op_count)
             + quota_items.iter().map(|i| i.op_count()).sum::<usize>()
             + 3
             + new_ops;
@@ -1389,7 +1409,10 @@ impl Filesystem {
             None => fork_op[..dsize].to_vec(),
         };
         let logged_new_fork = new_fork_op[..new_dsize].to_vec();
-        let lsn = self.commit_record(|tid| {
+        // An ACL stored in blocks of its own is not logged: it goes to the
+        // device ahead of the record, into blocks free until it commits.
+        let remote = || inherited.as_ref().map_or(Ok(()), |f| f.write_remote(self));
+        let lsn = self.commit_record_after(remote, |tid| {
             let mut ops = vec![
                 Op {
                     flags: XLOG_START_TRANS,
@@ -1421,6 +1444,9 @@ impl Filesystem {
             for item in &symlink_items {
                 ops.extend(item.ops());
             }
+            if let Some(f) = &inherited {
+                ops.extend(f.buffer_ops());
+            }
             for item in &quota_items {
                 ops.extend(item.ops());
             }
@@ -1444,10 +1470,11 @@ impl Filesystem {
                 data: fork_op,
             });
             if new_asize > 0 {
-                // With its parent pointer's fork (#373): data fork, when
-                // there is one, then the attribute fork.
+                // With its attribute fork, a parent pointer (#373) or
+                // inherited ACLs (#764): data fork, when there is one, then
+                // the attribute fork.
                 let fields =
-                    XFS_ILOG_CORE | if new_dsize > 0 { new_field } else { 0 } | XFS_ILOG_ADATA;
+                    XFS_ILOG_CORE | if new_dsize > 0 { new_field } else { 0 } | new_attr_field;
                 ops.push(Op {
                     flags: 0,
                     data: crate::log_write::inode_log_format_with_forks(
@@ -1514,6 +1541,9 @@ impl Filesystem {
         self.logged_buffers(&inode_tree_items);
         self.logged_buffers(&extra);
         self.logged_buffers(&symlink_items);
+        if let Some(f) = &inherited {
+            self.logged_buffers(f.buffers());
+        }
         for item in &quota_items {
             item.apply_overlay(self)?;
         }

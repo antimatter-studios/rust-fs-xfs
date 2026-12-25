@@ -976,7 +976,8 @@ pub(crate) fn parent_fork(name: &[u8], parent: u64, generation: u32) -> Result<V
 
 /// A parent pointer to take out of an inode's attribute fork, or to put in
 /// (#373): the directory entry's name, the directory, and for one put in,
-/// the directory's generation.
+/// the directory's generation. Or an attribute a new inode is made with
+/// (#764).
 pub(crate) enum ParentChange<'a> {
     Remove {
         name: &'a [u8],
@@ -987,6 +988,7 @@ pub(crate) enum ParentChange<'a> {
         parent: u64,
         generation: u32,
     },
+    Inherit(&'a Xattr),
 }
 
 /// An inode's attribute fork rebuilt around its changed parent pointers
@@ -1120,6 +1122,7 @@ impl Filesystem {
         let mut attrs = self.stored_xattrs(inode, raw)?;
         for change in changes {
             match change {
+                ParentChange::Inherit(attr) => attrs.push((*attr).clone()),
                 ParentChange::Remove { name, parent } => {
                     let at = attrs
                         .iter()

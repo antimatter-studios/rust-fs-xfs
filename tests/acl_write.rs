@@ -149,3 +149,78 @@ fn a_new_inode_inherits_its_directorys_default() {
         .expect("mkdir under a default");
     assert_eq!(fs.acl(sub, AclKind::Default).expect("read"), Some(default));
 }
+
+/// Take every free block of the volume for file `ino`, so that nothing more
+/// can be allocated. In pieces large enough that the file's extents still
+/// fit in its inode.
+fn fill(fs: &Filesystem, ino: u64) {
+    let bs = u64::from(fs.superblock().blocksize);
+    let mut at = 0u64;
+    loop {
+        let piece = (free_blocks(fs) * bs).min(64 << 20);
+        if piece == 0 {
+            return;
+        }
+        fs.write(ino, at, &vec![0u8; piece as usize])
+            .unwrap_or_else(|e| panic!("filling the volume at {at}: {e}"));
+        at += piece;
+    }
+}
+
+fn free_blocks(fs: &Filesystem) -> u64 {
+    (0..fs.superblock().agcount)
+        .map(|ag| u64::from(fs.agf(ag).expect("agf").freeblks))
+        .sum()
+}
+
+fn free_inodes(fs: &Filesystem) -> Vec<(u32, u32)> {
+    (0..fs.superblock().agcount)
+        .map(|ag| fs.read_agi(ag).expect("agi"))
+        .map(|agi| (agi.count, agi.freecount))
+        .collect()
+}
+
+/// A create whose inherited ACL needs a block no group has is refused whole
+/// (#764): no name, no inode, not a byte of the volume changed, and a retry
+/// is refused for the same reason rather than told the name exists.
+#[test]
+fn a_create_whose_inherited_acl_has_no_block_leaves_no_name() {
+    let (volume, fs) = mounted();
+    let root = fs.superblock().rootino;
+    let (d, _) = fs.create_directory(root, b"d", 0o040755).expect("mkdir");
+    // Forty named users: too long for the inode, so it needs a leaf block.
+    let mut default = named();
+    default.extend((2000..2040).map(|id| e(tag::USER, id, 4)));
+    fs.set_acl(d, AclKind::Default, &default).expect("default");
+    let (big, _) = fs.create_file(root, b"big", 0o100644).expect("create");
+    fill(&fs, big);
+
+    fs.sync().expect("sync");
+    let before = volume.snapshot();
+    let inodes = free_inodes(&fs);
+    let parent = fs.read_inode_raw(d).expect("the directory").1;
+    for _ in 0..2 {
+        for (what, made) in [
+            ("create_file", fs.create_file(d, b"f", 0o100644)),
+            ("create_directory", fs.create_directory(d, b"s", 0o040755)),
+        ] {
+            assert!(matches!(made, Err(Error::NoSpace(_))), "{what}: {made:?}");
+            let names = fs.list_path("/d").expect("list");
+            assert!(
+                names.iter().all(|n| n.name == b"." || n.name == b".."),
+                "{what} was refused and left a name: {names:?}"
+            );
+        }
+    }
+    assert_eq!(free_inodes(&fs), inodes, "a refused create kept an inode");
+    assert_eq!(
+        fs.read_inode_raw(d).expect("the directory").1,
+        parent,
+        "a refused create changed the directory"
+    );
+    fs.sync().expect("sync");
+    assert!(
+        volume.same_as(&before),
+        "a refused create wrote to the volume"
+    );
+}

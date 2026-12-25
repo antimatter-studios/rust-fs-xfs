@@ -208,3 +208,195 @@ fn a_create_under_a_default_acl_inherits_it_as_the_kernels_own_create_does() {
         "the volume after the kernel replayed the creates",
     );
 }
+
+/// A create whose inherited ACL needs a block on a full volume leaves the
+/// volume as it was (#764): `xfs_db` reads the same free space, inode and
+/// quota counts before and after, and `xfs_repair -n` finds nothing.
+///
+/// The driver fills the volume, since the kernel keeps a reserve back. The
+/// guest does not mount it once full: the counts are read off the disk.
+#[test]
+fn a_create_refused_for_its_inherited_acl_changes_no_count() {
+    let volume = scratch::Volume::empty(
+        SUITE,
+        &format!("full-{}.img", std::process::id()),
+        320 * 1024 * 1024,
+    );
+    let name = volume.guest();
+    let built = kernel_run(&format!(
+        r#"
+        mkfs.xfs -q -f {name} 2>&1 && echo MKFS_OK
+        m=$(mktemp -d)
+        mount -o loop,uquota,gquota {name} "$m" && echo MOUNT_OK
+        mkdir "$m/d"
+        : > "$m/big"
+        acl=$(seq -f 'u:%.0f:r' -s , 2000 2039)
+        setfacl -d -m "$acl" "$m/d" && echo SET_OK
+        for n in d big; do echo "INO $n $(stat -c %i "$m/$n")"; done
+        if ! umount "$m"; then sleep 2; umount "$m" || echo UMOUNT_FAILED; fi
+        rmdir "$m"
+        echo DONE
+        "#
+    ));
+    for step in ["MKFS_OK", "MOUNT_OK", "SET_OK", "DONE"] {
+        assert!(built.contains(step), "no {step}:\n{built}");
+    }
+    assert!(!built.contains("UMOUNT_FAILED"), "{built}");
+    let (d, big) = (inode_of(&built, "d"), inode_of(&built, "big"));
+    let mounted = || {
+        let dev = FileDevice::open_rw(volume.path()).expect("open read-write");
+        Filesystem::mount_rw(Arc::new(dev)).expect("mount read-write")
+    };
+    let counts = |when: &str| -> Vec<String> {
+        let out = kernel_run(&format!(
+            r#"
+            xfs_db -r -c 'sb 0' -c 'p icount ifree fdblocks' {name} | sed 's/^/COUNT /'
+            for kind in u g; do
+                xfs_db -r -c "dquot -$kind 0" -c 'p diskdq.bcount diskdq.icount' {name} \
+                    | sed "s/^/COUNT $kind /"
+            done
+            img=$(mktemp -u /tmp/oracle-XXXXXX.img)
+            cp --reflink=auto --sparse=always -- {name} "$img"
+            {repair}
+            rm -f "$img"
+            echo DONE
+            "#,
+            repair = repair::script("\"$img\""),
+        ));
+        assert!(out.contains("DONE"), "{when}:\n{out}");
+        repair::assert_agreed(&out, when);
+        let found: Vec<String> = out
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix("COUNT "))
+            .map(str::to_string)
+            .collect();
+        assert_eq!(found.len(), 7, "{when}: the counts xfs_db read:\n{out}");
+        found
+    };
+
+    let fs = mounted();
+    let mut at = 0u64;
+    loop {
+        // In pieces large enough that the file's extents fit in its inode.
+        let free: u64 = (0..fs.superblock().agcount)
+            .map(|ag| u64::from(fs.agf(ag).expect("agf").freeblks))
+            .sum();
+        let piece = (free * u64::from(fs.superblock().blocksize)).min(64 << 20);
+        if piece == 0 {
+            break;
+        }
+        fs.write(big, at, &vec![0u8; piece as usize])
+            .unwrap_or_else(|e| panic!("filling the volume at {at}: {e}"));
+        at += piece;
+    }
+    fs.unmount().expect("unmount");
+    let before = counts("the full volume");
+
+    let fs = mounted();
+    for (what, made) in [
+        ("create_file", fs.create_file(d, b"f", 0o100644)),
+        ("create_directory", fs.create_directory(d, b"s", 0o040755)),
+    ] {
+        assert!(
+            matches!(made, Err(fs_xfs::Error::NoSpace(_))),
+            "{what}: {made:?}"
+        );
+    }
+    fs.unmount().expect("unmount");
+    assert_eq!(
+        counts("the volume after the refused creates"),
+        before,
+        "a refused create changed what xfs_db counts"
+    );
+}
+
+/// An inherited ACL past the inode, in a leaf block and in remote value
+/// blocks, reads back through the kernel's replay as the kernel's own
+/// create under the same default has it (#764).
+#[test]
+fn a_long_inherited_acl_is_what_the_kernels_own_create_inherits() {
+    let volume = scratch::Volume::empty(
+        SUITE,
+        &format!("long-{}.img", std::process::id()),
+        400 * 1024 * 1024,
+    );
+    let name = volume.guest();
+    let built = kernel_run(&format!(
+        r#"
+        mkfs.xfs -q -f {name} 2>&1 && echo MKFS_OK
+        m=$(mktemp -d)
+        mount -o loop {name} "$m" && echo MOUNT_OK
+        mkdir "$m/leaf" "$m/remote"
+        setfacl -d -m "$(seq -f 'u:%.0f:r' -s , 2000 2039)" "$m/leaf" \
+            && setfacl -d -m "$(seq -f 'u:%.0f:r' -s , 2000 2399)" "$m/remote" \
+            && echo SET_OK
+        for d in leaf remote; do
+            : > "$m/$d/by-kernel"
+            mkdir "$m/$d/by-kernel-dir"
+            echo "INO $d $(stat -c %i "$m/$d")"
+        done
+        if ! umount "$m"; then sleep 2; umount "$m" || echo UMOUNT_FAILED; fi
+        rmdir "$m"
+        echo DONE
+        "#
+    ));
+    for step in ["MKFS_OK", "MOUNT_OK", "SET_OK", "DONE"] {
+        assert!(built.contains(step), "no {step}:\n{built}");
+    }
+    assert!(!built.contains("UMOUNT_FAILED"), "{built}");
+    {
+        let dev = FileDevice::open_rw(volume.path()).expect("open read-write");
+        let fs = Filesystem::mount_rw(Arc::new(dev)).expect("mount read-write");
+        for dir in ["leaf", "remote"] {
+            let parent = inode_of(&built, dir);
+            fs.create_file(parent, b"new-file", 0o100666)
+                .unwrap_or_else(|e| panic!("{dir}: create_file: {e}"));
+            fs.create_directory(parent, b"new-dir", 0o040777)
+                .unwrap_or_else(|e| panic!("{dir}: create_directory: {e}"));
+        }
+    }
+    let replayed = kernel_run(&format!(
+        r#"
+        img=$(mktemp -u /tmp/oracle-XXXXXX.img)
+        cp --reflink=auto --sparse=always -- {name} "$img"
+        m=$(mktemp -d)
+        mount -o loop,nouuid "$img" "$m" && echo MOUNT_OK
+        for d in leaf remote; do
+            for pair in 'new-file by-kernel' 'new-dir by-kernel-dir'; do
+                set -- $pair
+                a=$(getfacl -n -p "$m/$d/$1" | grep -v '^#')
+                b=$(getfacl -n -p "$m/$d/$2" | grep -v '^#')
+                echo "LINES $d $1 $(echo "$a" | grep -c '^user:2')"
+                [ "$a" = "$b" ] && echo "SAME $d $1"
+            done
+        done
+        if ! umount "$m"; then sleep 2; umount "$m" || echo UMOUNT_FAILED; fi
+        rmdir "$m"
+        {repair}
+        rm -f "$img"
+        echo DONE
+        "#,
+        repair = repair::script("\"$img\""),
+    ));
+    assert!(
+        replayed.contains("MOUNT_OK") && !replayed.contains("UMOUNT_FAILED"),
+        "the kernel could not replay the creates:\n{replayed}"
+    );
+    for (dir, users) in [("leaf", 40), ("remote", 400)] {
+        for made in ["new-file", "new-dir"] {
+            for want in [
+                format!("LINES {dir} {made} {users}"),
+                format!("SAME {dir} {made}"),
+            ] {
+                assert!(
+                    replayed.lines().any(|l| l.trim() == want),
+                    "no {want:?}:\n{replayed}"
+                );
+            }
+        }
+    }
+    repair::assert_agreed(
+        &replayed,
+        "the volume after the kernel replayed the creates",
+    );
+}
