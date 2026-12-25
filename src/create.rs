@@ -778,7 +778,8 @@ impl Filesystem {
     ///
     /// # Errors
     ///
-    /// As [`Filesystem::create_file`], and
+    /// As [`Filesystem::create_file`],
+    /// [`Error::SymlinksNotAllowed`] if `parent` is marked NOSYMLINKS, and
     /// [`Error::UnsupportedFeature`] for an empty target, one longer than
     /// the 1023 bytes XFS stores, or one holding a NUL.
     pub fn create_symlink(&self, parent: u64, name: &[u8], target: &[u8]) -> Result<(u64, u64)> {
@@ -891,6 +892,13 @@ impl Filesystem {
         }
         // The create changes the directory, which Linux has to be able to read.
         self.refuse_damaged_cluster(parent, Change::Create, Holder::Folder)?;
+        if kind == Kind::Symlink && dir_inode.flags & crate::inode::flags::NOSYMLINKS != 0 {
+            // A name already there is the refusal the kernel gives first.
+            return Err(match self.entry_ino(&dir_inode, &dir_raw, name)? {
+                Some(_) => Error::AlreadyExists,
+                None => Error::SymlinksNotAllowed,
+            });
+        }
         // THE NEW INODE'S PARENT POINTER (#373). On a volume with parent
         // pointers every name an inode has is also an attribute of the
         // inode, naming the directory and its generation, so the new inode

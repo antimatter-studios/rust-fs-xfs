@@ -86,6 +86,10 @@ pub enum Error {
     /// The operation requires a regular file.
     NotAFile,
 
+    /// A symlink would go into a directory marked NOSYMLINKS (#776). The
+    /// kernel answers `EPERM`.
+    SymlinksNotAllowed,
+
     /// The requested operation would write, but the volume is mounted
     /// read-only or the driver has no write path for this structure.
     ReadOnly,
@@ -152,6 +156,9 @@ impl fmt::Display for Error {
             Error::DirectoryNotEmpty => f.write_str("the directory is not empty"),
             Error::NotADirectory => f.write_str("not a directory"),
             Error::NotAFile => f.write_str("not a regular file"),
+            Error::SymlinksNotAllowed => {
+                f.write_str("the directory is marked to hold no symlinks (NOSYMLINKS)")
+            }
             Error::ReadOnly => f.write_str("filesystem is read-only"),
             Error::RealtimeDeviceAbsent { ino } => write!(
                 f,
@@ -246,6 +253,7 @@ mod tests {
             (Error::AlreadyExists, "already exists"),
             (Error::NotADirectory, "not a directory"),
             (Error::NotAFile, "not a regular file"),
+            (Error::SymlinksNotAllowed, "no symlinks"),
             (Error::ReadOnly, "read-only"),
         ] {
             let s = e.to_string();
@@ -281,6 +289,7 @@ mod tests {
             Error::AlreadyExists,
             Error::NotADirectory,
             Error::NotAFile,
+            Error::SymlinksNotAllowed,
             Error::ReadOnly,
         ];
         for e in all {

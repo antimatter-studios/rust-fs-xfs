@@ -56,6 +56,7 @@ fn errno_for(e: &Error) -> c_int {
         Error::NotADirectory => libc_enotdir(),
         Error::DirectoryNotEmpty => libc_enotempty(),
         Error::NotAFile => libc_eisdir(),
+        Error::SymlinksNotAllowed => libc_eperm(),
         Error::ReadOnly => libc_erofs(),
         Error::UnsupportedFeature(_) => libc_enotsup(),
         // A full volume, which a caller tells from an unsupported shape
@@ -1447,7 +1448,8 @@ pub unsafe extern "C" fn fs_xfs_mkdir(fs: *mut fs_xfs_fs, path: *const c_char, m
 ///
 /// Returns the new link's inode number, or 0 with the errno set: ENOENT
 /// for an empty target, as `symlink(2)` gives, ENAMETOOLONG for one over
-/// the 1023 bytes XFS stores, and otherwise as [`fs_xfs_create`].
+/// the 1023 bytes XFS stores, EPERM in a directory marked NOSYMLINKS, and
+/// otherwise as [`fs_xfs_create`].
 ///
 /// # Safety
 ///

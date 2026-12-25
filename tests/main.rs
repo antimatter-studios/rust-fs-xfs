@@ -140,6 +140,8 @@ mod suite {
     mod new_chunk_unmount_oracle;
     mod node_directories;
     mod node_directories_oracle;
+    #[cfg(feature = "ffi")]
+    mod nosymlinks_kernel;
     mod oracle_mkfs;
     mod oracle_vm_fixtures;
     mod overwrite_ranges_oracle;
