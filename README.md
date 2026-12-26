@@ -215,8 +215,8 @@ documents every function and its errors.
 
 ```toml
 [dependencies]
-rust-fs-xfs = "0.14"
-rust-fs-core = "0.3"
+rust-fs-xfs = "0.16"
+rust-fs-core = "0.7"
 ```
 
 ```rust
@@ -259,7 +259,8 @@ The tools are one multi-call binary, `rust-fs-xfs`, and `fs.xfs`, `mkfs.xfs` and
 `fsck.xfs` are links to it; `rust-fs-xfs fs ...` (and `mkfs`, `fsck`) is the same
 program under the one name nothing else on `PATH` can shadow, and `rust-fs-xfs doctor`
 says whether every name `PATH` resolves is this program and, if not, what wins and the
-fix. Each release attaches a tarball for `darwin-arm64` and `linux-x86_64` holding the
+fix. Each release attaches a tarball for `darwin-arm64`, `linux-x86_64` and
+`linux-arm64`, and a zip for `windows-x86_64` and `windows-arm64`, holding the
 binary, its links, man pages and shell completions ([docs/releases.md](docs/releases.md));
 from a checkout, `chore cli:install` stages the same under `tmp/cli/`.
 
@@ -465,6 +466,12 @@ to get wrong, and which bugs they caused here.
 
 The latest releases; every release, with the reasoning behind each change, is in [CHANGELOG.md](CHANGELOG.md).
 
+### v0.16.0 — 2026-12-26
+
+- Every release ships the command-line tools for Windows, on x86_64 and arm64, as zips beside the tarballs.
+- The C ABI is behind an `ffi` feature, off by default: a consumer of the static library or `include/fs_xfs.h` builds with `--features ffi`.
+- Creates and renames match the kernel: a new inode keeps root ownership and takes its parent's project, flags and hints, its inherited ACLs are written with it, a short-form directory gives its entry offsets out again, and a symlink in a NOSYMLINKS directory is refused with nothing written.
+
 ### v0.15.0 — 2026-12-17
 
 - Every release ships a `linux-arm64` tarball beside darwin-arm64 and linux-x86_64, with the same checksum and attestation.
@@ -523,19 +530,6 @@ The latest releases; every release, with the reasoning behind each change, is in
 - `Error` gains `RealtimeDeviceAbsent { ino }`.
 - A create in a directory with a default ACL is refused.
 - A POSIX ACL is listed as root lists it through the kernel.
-
-### v0.9.0 — 2026-09-30
-
-- In-image paths cross the C ABI as bytes, not UTF-8 (#269).
-- `fs.xfs`, a command-line tool over the library.
-
-### v0.8.0 — 2026-09-27
-
-- `fs_xfs_readlink` follows the readlink contract every driver in the family now shares.
-- The parsers are fuzzed, on two tiers.
-- A checkpoint larger than one in-core log buffer is written as several records.
-- A volume with a dirty log mounts, replaying into memory.
-- A directory takes entries after it has outgrown the inode.
 
 ## License
 

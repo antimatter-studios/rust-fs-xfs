@@ -107,7 +107,7 @@ jobs:
   # and checks it, and runs the packaged tools' --version before anything
   # is attached; then one job attests every tarball and attaches them to
   # the release `publish` made. The linux-arm64 leg arrived in core v0.6.0
-  # (rust-fs-core#618); the pin below is v0.7.1. What the tarball
+  # (rust-fs-core#618); the pin below is v0.7.2. What the tarball
   # ships is this repository's, declared in Cargo.toml under
   # [package.metadata.package-cli]. This repository used to carry its own
   # copy of all of it, and ten such copies had drifted
@@ -127,10 +127,14 @@ jobs:
       contents: write
       id-token: write
       attestations: write
-    uses: antimatter-studios/rust-fs-core/.github/workflows/release-cli.yml@194332d50feb9b2ae540457b46c7a7d0cd8065ae # latest
+    uses: antimatter-studios/rust-fs-core/.github/workflows/release-cli.yml@f0d455ca5b064e7c329eef781f7fc11be81eb161 # latest
     with:
       core-ref: latest
       toolchain: 1.95.0
+      # The Windows zips, windows-x86_64 and windows-arm64, beside the
+      # tarballs (rust-fs-core#618); ci.yml's cli-windows jobs run the CLI
+      # suite against the same two zips.
+      windows: true
 
   publish-gate:
     needs: [verify-tag, ci]
