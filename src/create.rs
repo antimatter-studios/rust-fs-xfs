@@ -320,6 +320,16 @@ fn created_core(raw: &[u8], mode: u16, kind: Kind, size: u64, when: Timestamp) -
     // and the timestamps and extent counts are encoded by them.
     reset_flags(&mut core);
 
+    // OWNED BY ROOT, AND IN NO PROJECT (#762). A freed slot keeps its last
+    // file's owner whoever freed it: the kernel's own `rm` leaves the uid,
+    // gid and project id there, and its next create writes all three. The
+    // quota charge is read from this core, so it follows.
+    use crate::format::log_items::log_dinode::offsets;
+    core[offsets::UID..offsets::UID + 4].fill(0);
+    core[offsets::GID..offsets::GID + 4].fill(0);
+    core[offsets::PROJID_LO..offsets::PROJID_LO + 2].fill(0);
+    core[offsets::PROJID_HI..offsets::PROJID_HI + 2].fill(0);
+
     // THE TIME IT WAS MADE (#276). The slot's own times are its previous
     // life's, or zero on a fresh volume, and zero is 1970. The kernel
     // stamps all four with the current time (`xfs_init_new_inode`); crtime
