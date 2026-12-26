@@ -863,7 +863,9 @@ tasks:
     # selection it was measured on, and this pass only lost suites, so it
     # cannot print more than that run did.
     timeout: 120m
+    # Marked first: a tier stopped by the limit says what the disks were doing.
     on_timeout:
+      - cmd: 'scripts/io-mark.sh "the tier the time limit stopped" || true'
       - cmd: 'echo "timeout: reclaiming the harness VM (spent $TIMEOUT)"'
       - cmd: '../fs-linux-test-harness/scripts/vm.sh down || true'
       - cmd: 'for g in $TIMEOUT_PGID; do kill -TERM -"$g" 2>/dev/null || true; done'

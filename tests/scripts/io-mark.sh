@@ -78,4 +78,40 @@ rm -f "$root/state"
 out="$(mark root)"
 case "$out" in *"ancestor cgroup / (includes other work"*) ;; *) fail "root not named: $out" ;; esac
 
+# THE MACHINE'S I/O PRESSURE, BESIDE THE BYTES. A runner whose disks are busy
+# with other work slows a tier that writes no more than usual (#779), so each
+# mark after the first says how long the tier took, how many writes a second
+# it got, and what share of that time the whole machine stalled on I/O.
+pressure() { # uptime-seconds some-us full-us writes-on-sda
+    echo "$1 999.00" > "$root/proc/uptime"
+    mkdir -p "$root/proc/pressure"
+    printf 'some avg10=0.00 avg60=0.00 avg300=0.00 total=%s\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=%s\n' \
+        "$2" "$3" > "$root/proc/pressure/io"
+    echo "8:0 rbytes=1 wbytes=1000000000 rios=1 wios=$4 dbytes=0 dios=0
+9:0 rbytes=1 wbytes=1000000000 rios=1 wios=$4 dbytes=0 dios=0" > "$root/cg/io.stat"
+}
+rm -f "$root/state"
+pressure 1000.50 5000000 1000000 100
+mark start > /dev/null
+pressure 1200.50 91000000 73000000 8100
+out="$(mark slow)"
+case "$out" in *"io: slow: took 200 s, 40.0 write requests/s; the whole machine stalled on I/O: some 43%, full 36% of that time"*) ;;
+    *) fail "the machine's I/O pressure since the last mark: $out" ;; esac
+
+# Only the time since the last mark counts, not the time since the first.
+pressure 1300.50 91000000 73000000 8100
+out="$(mark calm)"
+case "$out" in *"io: calm: took 100 s, 0.0 write requests/s; the whole machine stalled on I/O: some 0%, full 0% of that time"*) ;;
+    *) fail "a calm tier after a slow one: $out" ;; esac
+
+# A kernel without pressure figures says so and still passes.
+rm "$root/proc/pressure/io"
+out="$(mark none)"
+case "$out" in *"I/O pressure not measured"*) ;; *) fail "no pressure file: $out" ;; esac
+
+# A run stopped by its time limit is the one that needs the figure most.
+awk '/^  test:native:/ { t = 1; next } t && /^  [a-z]/ { exit } t && /^    on_timeout:/ { o = 1; next }
+     o && /^    [a-z#]/ { exit } o' "$REPO/chores.yml" | grep -q 'scripts/io-mark.sh' ||
+    fail "test:native's on_timeout does not mark the tier it stopped"
+
 echo "io-mark: ok"
