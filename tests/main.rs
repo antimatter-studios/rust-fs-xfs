@@ -149,6 +149,8 @@ mod suite {
     mod parent_exchrange_oracle;
     mod parent_pointer_replay_kernel;
     mod posix_acl_view_oracle;
+    #[cfg(feature = "ffi")]
+    mod project_boundary_kernel;
     mod quota_accounting_oracle;
     mod quota_records_oracle;
     mod random_operations_replay;
