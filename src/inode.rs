@@ -320,8 +320,8 @@ pub struct Inode {
 /// kernel's `xfs_dinode_has_large_extent_counts` makes (#510).
 ///
 /// The superblock's NREXT64 bit only allows the layout. A slot that never
-/// carried the flag -- every slot of a chunk `mkfs.xfs` or the kernel
-/// initialised, which this driver creates inodes in -- keeps `di_nextents`
+/// carried the flag -- every unused slot of a chunk `mkfs.xfs` or the kernel
+/// initialised, and an inode this driver made in one before #773 -- keeps `di_nextents`
 /// at 76 and `di_anextents` at 80 on a volume with the feature, and the
 /// kernel, `xfs_db` and this driver's writers all put them there.
 pub(crate) fn has_large_extent_counts(core: &[u8]) -> bool {

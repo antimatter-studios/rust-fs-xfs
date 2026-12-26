@@ -59,6 +59,7 @@ mod suite {
     mod cli_xattr_transfer_kernel;
     mod counter_repair_kernel;
     mod create_default_acl_oracle;
+    mod create_encoding_flags_kernel;
     mod create_free_slot_oracle;
     mod create_inherits_project_kernel;
     mod create_replay_oracle;

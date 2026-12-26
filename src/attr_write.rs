@@ -1268,7 +1268,7 @@ impl Filesystem {
             };
         }
         // Where the inode's own flag keeps the count, not the volume's:
-        // an inode this driver made carries no NREXT64 flag (#510).
+        // an inode this driver made before #773 has no NREXT64 flag (#510).
         crate::inode::set_attr_extent_count(&mut new, extents);
         new[64..72].copy_from_slice(&nblocks.to_be_bytes());
         // The attribute fork's blocks are the inode's, so its owners are
