@@ -90,6 +90,11 @@ pub enum Error {
     /// kernel answers `EPERM`.
     SymlinksNotAllowed,
 
+    /// A link or a rename would put an inode of one project into a
+    /// directory that passes another on (#775). The kernel answers `EXDEV`,
+    /// and a caller does as it does there: copies, then removes.
+    CrossesProjects,
+
     /// The requested operation would write, but the volume is mounted
     /// read-only or the driver has no write path for this structure.
     ReadOnly,
@@ -158,6 +163,9 @@ impl fmt::Display for Error {
             Error::NotAFile => f.write_str("not a regular file"),
             Error::SymlinksNotAllowed => {
                 f.write_str("the directory is marked to hold no symlinks (NOSYMLINKS)")
+            }
+            Error::CrossesProjects => {
+                f.write_str("the directory belongs to another project, so copy instead")
             }
             Error::ReadOnly => f.write_str("filesystem is read-only"),
             Error::RealtimeDeviceAbsent { ino } => write!(
@@ -254,6 +262,7 @@ mod tests {
             (Error::NotADirectory, "not a directory"),
             (Error::NotAFile, "not a regular file"),
             (Error::SymlinksNotAllowed, "no symlinks"),
+            (Error::CrossesProjects, "another project"),
             (Error::ReadOnly, "read-only"),
         ] {
             let s = e.to_string();

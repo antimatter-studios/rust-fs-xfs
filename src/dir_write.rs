@@ -84,7 +84,9 @@ impl Filesystem {
     ///
     /// [`Error::ReadOnly`] unless opened with [`Filesystem::mount_rw`],
     /// [`Error::NotADirectory`], [`Error::NotFound`] if `from` is not
-    /// there, [`Error::AlreadyExists`] if `to` is, and
+    /// there, [`Error::AlreadyExists`] if `to` is,
+    /// [`Error::CrossesProjects`] if the directory passes on a project the
+    /// inode is not in, and
     /// [`Error::UnsupportedFeature`] naming which restriction was met
     /// for a directory this cannot yet rewrite.
     pub fn rename_in_directory(&self, dir_ino: u64, from: &[u8], to: &[u8]) -> Result<u64> {
@@ -210,6 +212,7 @@ impl Filesystem {
         // it and a replay that found only one of the two items would leave
         // the pair disagreeing about when the change happened.
         let (_, mut moved_core) = self.read_inode_raw(moved_ino)?;
+        crate::rename::refuse_another_project(&dir_raw, &moved_core)?;
         bump_changecount(&mut moved_core, self.sb.is_v5());
         stamp_change(&mut moved_core, when, Changed::Status);
         // The moved inode's parent pointer follows its new name (#373), in
