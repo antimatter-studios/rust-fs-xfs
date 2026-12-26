@@ -71,19 +71,6 @@ fn driver_creates(volume: &scratch::Volume, parents: &[&str]) {
     }
 }
 
-/// An `INODE` line without the BIGTIME (0x8) and NREXT64 (0x10) bits of
-/// `v3.flags2`. They say how the inode is encoded, not what its parent
-/// passed on, and a create in a never-used slot leaves them clear (#773).
-fn without_encoding_bits(inode: &str) -> String {
-    let key = "v3.flags2 = ";
-    let at = inode.find(key).expect("v3.flags2") + key.len();
-    let end = at + inode[at..].find(' ').expect("a field after v3.flags2");
-    let text = &inode[at..end];
-    let flags2 = u64::from_str_radix(text.trim_start_matches("0x"), 16)
-        .unwrap_or_else(|e| panic!("v3.flags2 {text}: {e}"));
-    format!("{}{:#x}{}", &inode[..at], flags2 & !0x18, &inode[end..])
-}
-
 /// The rest of the line in `out` that starts with `key`.
 fn line<'a>(out: &'a str, key: &str) -> &'a str {
     out.lines()
@@ -156,7 +143,6 @@ fn a_new_inode_takes_from_its_parent_what_the_kernels_does() {
                 kernel.contains("core.projid_lo = ") && kernel.contains("v3.cowextsize = "),
                 "xfs_db did not print the kernel's {parent}/{kind}: {kernel}"
             );
-            let (kernel, driver) = (without_encoding_bits(kernel), without_encoding_bits(driver));
             if kernel != driver {
                 wrong.push(format!(
                     "{parent}/{kind}:\n  kernel: {kernel}\n  driver: {driver}"
