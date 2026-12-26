@@ -172,6 +172,7 @@ mod suite {
     mod rmap_check_oracle;
     mod rmap_oracle;
     mod rmdir_replay_oracle;
+    mod rtinherit_create_kernel;
     mod salvage_groups;
     mod salvage_groups_oracle;
     mod salvage_headers;
