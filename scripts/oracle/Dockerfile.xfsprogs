@@ -27,9 +27,24 @@ WORKDIR /build
 # g++ AS WELL AS gcc, and to a file before extracting: configure probes for a
 # C++ compiler, and a truncated archive is caught by the pinned SHA-256 here
 # rather than by a compile half way through.
-RUN curl -sSfL --retry 5 --retry-all-errors --connect-timeout 30 --max-time 600 \
-        -o xfsprogs.tar.xz \
+#
+# THREE HOSTS FOR ONE ARCHIVE, each asked only when the one before it gave
+# nothing: www.kernel.org did not resolve for 74 seconds once, and that failed
+# the job (#788). deb.debian.org is outside kernel.org and apt needs it above;
+# its pool holds only the versions Debian ships, so a mirror with kernel.org's
+# own paths follows it. The SHA-256 is checked once, on whichever answered, and
+# a mismatch fails the build: it is not a reason to try the next host.
+RUN fetched=no; \
+    for url in \
         "https://www.kernel.org/pub/linux/utils/fs/xfs/xfsprogs/xfsprogs-${version}.tar.xz" \
+        "https://deb.debian.org/debian/pool/main/x/xfsprogs/xfsprogs_${version}.orig.tar.xz" \
+        "https://mirror.math.princeton.edu/pub/kernel/linux/utils/fs/xfs/xfsprogs/xfsprogs-${version}.tar.xz"; \
+    do \
+        if curl -sSfL --retry 5 --retry-all-errors --connect-timeout 30 --max-time 600 \
+            -o xfsprogs.tar.xz "$url"; then fetched=yes; break; fi; \
+        echo "oracle: no archive from $url" >&2; \
+    done; \
+    [ "$fetched" = yes ] \
     && echo "${sha256}  xfsprogs.tar.xz" | sha256sum -c - \
     && tar -xJf xfsprogs.tar.xz
 RUN cd "xfsprogs-${version}" \
