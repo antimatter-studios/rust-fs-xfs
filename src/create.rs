@@ -42,6 +42,10 @@
 //! - a name no directory entry can hold: empty, longer than 255 bytes,
 //!   `.` or `..`, or holding a `/` or a NUL;
 //! - a name that is already in the directory;
+//! - a file in a directory marked RTINHERIT, on a volume with a realtime
+//!   section. The kernel makes that file realtime, and this driver can
+//!   neither fill nor remove one. On the data device its data would be
+//!   where the directory says it must not go (#777);
 //! - a mode whose type bits are another kind's;
 //! - a symlink target that is empty, longer than 1023 bytes, or holds a
 //!   NUL;
@@ -362,9 +366,8 @@ fn created_core(raw: &[u8], mode: u16, kind: Kind, size: u64, when: Timestamp) -
 /// A hint the parent does not pass on is zeroed, because the slot may hold
 /// its last file's; the kernel zeroes both there too.
 ///
-/// A directory's RTINHERIT goes to a subdirectory and not to a file: on a
-/// volume with a realtime section the kernel makes that file realtime,
-/// which this driver cannot write (#777).
+/// A directory's RTINHERIT goes to a subdirectory and not to a file: a file
+/// it would make realtime was refused before this (#777).
 fn inherit_from_parent(core: &mut [u8], parent: &[u8], kind: Kind) {
     use crate::format::log_items::log_dinode::{flags, flags2, offsets};
     let be16 = |at| crate::endian::be16(parent, at);
@@ -770,7 +773,8 @@ impl Filesystem {
     /// [`Error::AlreadyExists`] if the name is taken,
     /// [`Error::NotADirectory`] if `parent` is not one, and
     /// [`Error::UnsupportedFeature`] for each of the shapes listed in
-    /// this module's documentation.
+    /// this module's documentation, among them a file the kernel would
+    /// make realtime.
     pub fn create_file(&self, parent: u64, name: &[u8], mode: u16) -> Result<(u64, u64)> {
         self.create_inheriting(parent, name, mode, Kind::File)
     }
@@ -937,6 +941,19 @@ impl Filesystem {
             return Err(match self.entry_ino(&dir_inode, &dir_raw, name)? {
                 Some(_) => Error::AlreadyExists,
                 None => Error::SymlinksNotAllowed,
+            });
+        }
+        if kind == Kind::File
+            && self.sb.rblocks != 0
+            && dir_inode.flags & crate::format::log_items::log_dinode::flags::DI_FLAG_RTINHERIT != 0
+        {
+            // A taken name is reported as one, as anywhere else.
+            return Err(match self.entry_ino(&dir_inode, &dir_raw, name)? {
+                Some(_) => Error::AlreadyExists,
+                None => Error::UnsupportedFeature(format!(
+                    "directory inode {parent} makes new files realtime, and writing to the \
+                     realtime device is not supported; nothing was created"
+                )),
             });
         }
         // THE NEW INODE'S PARENT POINTER (#373). On a volume with parent
@@ -1816,6 +1833,43 @@ mod tests {
                 assert_eq!(core[76..82], [0; 6], "di_nextents and di_anextents");
             }
         }
+    }
+
+    /// Under RTINHERIT on a volume with a realtime section the kernel's file
+    /// is realtime. This driver cannot fill or remove one, so it refuses the
+    /// create (#777). Without the section the flag asks for nothing.
+    #[test]
+    fn a_file_that_would_be_realtime_is_refused() {
+        use crate::format::log_items::log_dinode::{flags, offsets};
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tmp");
+        std::fs::create_dir_all(&root).expect("make the volume root");
+        let volume = fs_core::test_support::FileVolume::new_sparse(&root, 320 * 1024 * 1024)
+            .expect("make a volume");
+        let device = std::sync::Arc::new(
+            fs_core::FileDevice::open_rw(volume.path()).expect("open the volume"),
+        );
+        crate::mkfs::format(device.as_ref(), &crate::mkfs::Options::default()).expect("format");
+        let mut fs = Filesystem::mount_rw(device).expect("mount");
+        let (dir, _) = fs
+            .create_directory(fs.sb.rootino, b"inherit", 0o755)
+            .expect("the parent");
+        let (_, mut raw) = fs.read_inode_raw(dir).expect("read the parent");
+        raw[offsets::FLAGS..offsets::FLAGS + 2]
+            .copy_from_slice(&flags::DI_FLAG_RTINHERIT.to_be_bytes());
+        fs.logged_inode(dir, &raw, &[]).expect("mark the parent");
+
+        fs.create_file(dir, b"no-section", 0o644)
+            .expect("no realtime section, so an ordinary file");
+        fs.sb.rblocks = 16384;
+        let made = fs.create_file(dir, b"file", 0o644);
+        assert!(
+            matches!(&made, Err(Error::UnsupportedFeature(why)) if why.contains("realtime")),
+            "the file would be realtime to the kernel, and the create answered {made:?}"
+        );
+        fs.create_directory(dir, b"dir", 0o755)
+            .expect("a directory is never realtime");
+        fs.create_symlink(dir, b"link", b"target")
+            .expect("a symlink is never realtime");
     }
 
     /// A created file is a regular file with one link and no contents,
