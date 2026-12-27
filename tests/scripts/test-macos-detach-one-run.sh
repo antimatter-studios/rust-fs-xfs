@@ -136,6 +136,9 @@ for title in ("the run-end bound is checked", "red: the run-end bound is checked
     expect(said + "labeled then opened", left(labeled(), opened()), ["opened a"])
     expect(said + "a newer push", left(opened(), labeled(), start(pr, "synchronize", "b", title=title)),
            ["synchronize b"])
+    expect(said + "a labelled draft marked ready",
+           left(opened(), start(pr, "ready_for_review", draft=False, title=title)),
+           ["ready_for_review a"])
     expect(said + "converted to an unlabelled draft",
            left(opened(draft=False, labels=()), start(pr, "converted_to_draft", labels=(), title=title)), [])
     expect(said + "the pipeline label taken off a draft",
