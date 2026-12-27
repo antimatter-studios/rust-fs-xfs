@@ -190,6 +190,9 @@ vars:
   # guest run gets a private disk-backed temporary directory.
   # v0.11.1: ci-setup-linux.sh leaves an already read-write /dev/kvm alone,
   # so a runner with no udev daemon passes setup.
+  # v0.17.0: QEMU is the only engine and the default, so no consumer selects
+  # one; host setup installs no retired engine or plugins, and guest
+  # provisioning lives under guest/ (harness #355).
   # latest: the harness's moving tag (v0.13.0 when this changed). Every repo
   # follows it rather than pinning a release; the install-virtiofsd action refs
   # in .github/workflows say @latest to match.

@@ -174,7 +174,14 @@ fn indirect_spawns(text: &str) -> Vec<String> {
 /// judged by two different kernels. There is one kernel now, it is the
 /// guest's, and nothing in this repository elevates on the host.
 const HARNESS: [&str; 8] = [
-    "vagrant", "ssh", "sudo", "mount", "umount", "losetup", "vm.sh", "modprobe",
+    "qemu-system-x86_64",
+    "ssh",
+    "sudo",
+    "mount",
+    "umount",
+    "losetup",
+    "vm.sh",
+    "modprobe",
 ];
 
 /// Places in `text` that spawn one of those.
@@ -329,6 +336,8 @@ fn the_scans_recognise_the_shapes_they_refuse() {
         "let vm = Command",
         "::new(\"../fs-linux-test-harness/scripts/vm.sh\");\n",
         "Command",
+        "::new(\"qemu-system-x86_64\").args([\"-machine\", \"accel=kvm\"]);\n",
+        "Command",
         "::new(\"sudo\").args([\"-n\", \"bash\"]);\n",
         "Command",
         "::new(\"mount\").args([\"-o\", \"loop\"]);\n",
@@ -340,6 +349,7 @@ fn the_scans_recognise_the_shapes_they_refuse() {
         harness_spawns(&harness),
         [
             "../fs-linux-test-harness/scripts/vm.sh".to_string(),
+            "qemu-system-x86_64".to_string(),
             "sudo".to_string(),
             "mount".to_string()
         ]
