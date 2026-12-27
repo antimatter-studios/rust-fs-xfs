@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # io-mark.sh counts physical disks once, names the cgroup it read, and says
-# whether the guest's QEMU was in it (scripts/io-mark.sh).
+# whether the guest's QEMU was in it. The script is rust-fs-core's, called in
+# place (../rust-fs-core/scripts/io-mark.sh); this repository keeps no copy.
 #
 # The fixture is the stack that made the first version count every byte
 # several times: an LVM volume (dm) on an md RAID1 on a disk, each with its
@@ -45,7 +46,7 @@ echo "0::/job/vm" > "$root/proc/100/cgroup"
 mark() {
     IO_MARK_CGROUP_ROOT="$root/cg" IO_MARK_DEV_BLOCK="$root/dev/block" \
         IO_MARK_PROC="$root/proc" IO_MARK_STATE="$root/state" \
-        bash "$REPO/scripts/io-mark.sh" "$1"
+        bash "$REPO/../rust-fs-core/scripts/io-mark.sh" "$1"
 }
 
 stat 1 1 2 2
@@ -77,5 +78,51 @@ mv "$root/cg/job/io.stat" "$root/cg/io.stat"
 rm -f "$root/state"
 out="$(mark root)"
 case "$out" in *"ancestor cgroup / (includes other work"*) ;; *) fail "root not named: $out" ;; esac
+
+# THE MACHINE'S I/O PRESSURE, BESIDE THE BYTES. A runner whose disks are busy
+# with other work slows a tier that writes no more than usual (#779), so each
+# mark after the first says how long the tier took, how many writes a second
+# it got, and what share of that time the whole machine stalled on I/O.
+pressure() { # uptime-seconds some-us full-us writes-on-sda
+    echo "$1 999.00" > "$root/proc/uptime"
+    mkdir -p "$root/proc/pressure"
+    printf 'some avg10=0.00 avg60=0.00 avg300=0.00 total=%s\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=%s\n' \
+        "$2" "$3" > "$root/proc/pressure/io"
+    echo "8:0 rbytes=1 wbytes=1000000000 rios=1 wios=$4 dbytes=0 dios=0
+9:0 rbytes=1 wbytes=1000000000 rios=1 wios=$4 dbytes=0 dios=0" > "$root/cg/io.stat"
+}
+rm -f "$root/state"
+pressure 1000.50 5000000 1000000 100
+mark start > /dev/null
+pressure 1200.50 91000000 73000000 8100
+out="$(mark slow)"
+case "$out" in *"io: slow: took 200 s, 40.0 write requests/s; the whole machine stalled on I/O: some 43%, full 36% of that time"*) ;;
+    *) fail "the machine's I/O pressure since the last mark: $out" ;; esac
+
+# Only the time since the last mark counts, not the time since the first.
+pressure 1300.50 91000000 73000000 8100
+out="$(mark calm)"
+case "$out" in *"io: calm: took 100 s, 0.0 write requests/s; the whole machine stalled on I/O: some 0%, full 0% of that time"*) ;;
+    *) fail "a calm tier after a slow one: $out" ;; esac
+
+# A kernel without pressure figures says so and still passes.
+rm "$root/proc/pressure/io"
+out="$(mark none)"
+case "$out" in *"I/O pressure not measured"*) ;; *) fail "no pressure file: $out" ;; esac
+
+# A run stopped by its time limit is the one that needs the figure most.
+awk '/^  test:native:/ { t = 1; next } t && /^  [a-z]/ { exit } t && /^    on_timeout:/ { o = 1; next }
+     o && /^    [a-z#]/ { exit } o' "$REPO/chores.yml" | grep -q '\.\./rust-fs-core/scripts/io-mark.sh' ||
+    fail "test:native's on_timeout does not mark the tier it stopped"
+
+# Adoption: the script and its test are rust-fs-core's, and every call in
+# chores.yml runs core's copy in place.
+[ ! -e "$REPO/scripts/io-mark.sh" ] || fail "scripts/io-mark.sh is a local copy of rust-fs-core's"
+mentions="$(grep -nE 'scripts/io-mark\.sh' "$REPO/chores.yml" |
+    grep -vE '^[0-9]+:[[:space:]]*#' || true)"
+bare="$(grep -v 'rust-fs-core/scripts/io-mark\.sh' <<<"$mentions" || true)"
+[ -z "$bare" ] || fail "chores.yml runs a local io-mark.sh instead of core's: $bare"
+calls="$(grep -c 'rust-fs-core/scripts/io-mark\.sh' <<<"$mentions" || true)"
+[ "$calls" -ge 8 ] || fail "chores.yml calls core's io-mark.sh only $calls times"
 
 echo "io-mark: ok"
