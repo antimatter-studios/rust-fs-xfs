@@ -13,12 +13,11 @@ Cargo.lock.bak
 .idea/
 *.swp
 
-# VM harness scratch (per-VM Vagrant state, cached boot assets).
+# VM harness scratch (per-VM state, cached boot assets).
 # The harness keeps its machine directory outside the repository; what is
 # left here is whatever an older checkout produced. Re-runnable, never in
 # source control.
 .qemu/
-**/.vagrant/
 .claude/
 # VM harness shared dir (the fixtures, and the files one guest call
 # leaves behind). Built by `chore fixtures`, large, and regenerable.

@@ -124,7 +124,6 @@ mount, such as parent pointers and exchange-range.
 
 ```sh
 chore siblings          # ../rust-fs-core and ../fs-linux-test-harness at their pinned refs
-export FLTH_ENGINE=qemu # use the same QEMU engine as CI
 chore tools             # install host tools and check VM prerequisites
 chore fixtures          # every set but stress, built in the guest, into .vm-share/
 chore fixtures -- log truncate   # just those sets
@@ -133,7 +132,8 @@ chore fixtures -- stress         # asked for by name; see below
 ```
 
 `chore tools` installs ripgrep and the Linux test-mount tools, then checks the
-host prerequisites for the selected VM engine. See the [QEMU host prerequisites](../AGENTS.md#qemu-host-prerequisites)
+host prerequisites for the QEMU engine, the only one the harness runs since
+v0.17.0 and its default, so no shell variable selects it. See the [QEMU host prerequisites](../AGENTS.md#qemu-host-prerequisites)
 and the [harness configuration](https://github.com/antimatter-studios/fs-linux-test-harness/blob/latest/README.md#environment).
 `tests/test_contract.rs` keeps the oracle calls inside the guest, where xfsprogs is installed.
 

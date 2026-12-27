@@ -424,14 +424,15 @@ sit at 5% line coverage underneath a green oracle suite.
 
 ### QEMU host prerequisites
 
-Set `FLTH_ENGINE=qemu` in your shell before running `chore tools` and the VM tasks
-locally. Run `chore vm:host:check` to see which prerequisites the harness needs.
+The harness has run the guest on QEMU only since v0.17.0, where QEMU is the
+default engine and any other value is refused, so no shell variable selects
+one. Run `chore vm:host:check` to see which prerequisites the harness needs.
 On Linux, install the QEMU system emulator for the guest architecture, `qemu-img`,
 and the harness-supported `virtiofsd`. Give your user read-write access to `/dev/kvm`
 for hardware acceleration. An arm64 Linux guest also needs AAVMF UEFI firmware.
 On Apple Silicon, use the harness's Homebrew builds of QEMU and `virtiofsd`, with
 arm64 UEFI firmware and HVF acceleration. The [harness configuration](https://github.com/antimatter-studios/fs-linux-test-harness/blob/latest/README.md#environment)
-describes `FLTH_ENGINE`, firmware paths, and supported `virtiofsd` versions.
+describes the QEMU engine's firmware paths and supported `virtiofsd` versions.
 
 
 ## Adding a parsed structure
