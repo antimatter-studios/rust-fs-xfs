@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # io-mark.sh counts physical disks once, names the cgroup it read, and says
-# whether the guest's QEMU was in it (scripts/io-mark.sh).
+# whether the guest's QEMU was in it. The script is rust-fs-core's, called in
+# place (../rust-fs-core/scripts/io-mark.sh); this repository keeps no copy.
 #
 # The fixture is the stack that made the first version count every byte
 # several times: an LVM volume (dm) on an md RAID1 on a disk, each with its
@@ -45,7 +46,7 @@ echo "0::/job/vm" > "$root/proc/100/cgroup"
 mark() {
     IO_MARK_CGROUP_ROOT="$root/cg" IO_MARK_DEV_BLOCK="$root/dev/block" \
         IO_MARK_PROC="$root/proc" IO_MARK_STATE="$root/state" \
-        bash "$REPO/scripts/io-mark.sh" "$1"
+        bash "$REPO/../rust-fs-core/scripts/io-mark.sh" "$1"
 }
 
 stat 1 1 2 2
@@ -111,7 +112,17 @@ case "$out" in *"I/O pressure not measured"*) ;; *) fail "no pressure file: $out
 
 # A run stopped by its time limit is the one that needs the figure most.
 awk '/^  test:native:/ { t = 1; next } t && /^  [a-z]/ { exit } t && /^    on_timeout:/ { o = 1; next }
-     o && /^    [a-z#]/ { exit } o' "$REPO/chores.yml" | grep -q 'scripts/io-mark.sh' ||
+     o && /^    [a-z#]/ { exit } o' "$REPO/chores.yml" | grep -q '\.\./rust-fs-core/scripts/io-mark.sh' ||
     fail "test:native's on_timeout does not mark the tier it stopped"
+
+# Adoption: the script and its test are rust-fs-core's, and every call in
+# chores.yml runs core's copy in place.
+[ ! -e "$REPO/scripts/io-mark.sh" ] || fail "scripts/io-mark.sh is a local copy of rust-fs-core's"
+mentions="$(grep -nE 'scripts/io-mark\.sh' "$REPO/chores.yml" |
+    grep -vE '^[0-9]+:[[:space:]]*#' || true)"
+bare="$(grep -v 'rust-fs-core/scripts/io-mark\.sh' <<<"$mentions" || true)"
+[ -z "$bare" ] || fail "chores.yml runs a local io-mark.sh instead of core's: $bare"
+calls="$(grep -c 'rust-fs-core/scripts/io-mark\.sh' <<<"$mentions" || true)"
+[ "$calls" -ge 8 ] || fail "chores.yml calls core's io-mark.sh only $calls times"
 
 echo "io-mark: ok"
