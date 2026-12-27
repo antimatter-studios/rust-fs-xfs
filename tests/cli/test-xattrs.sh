@@ -4,7 +4,9 @@
 # names have no namespace, an attribute XFS cannot hold refuses its item
 # and is never dropped. What the kernel lists is
 # tests/cli_xattr_transfer_kernel.rs. A transfer that cannot carry the
-# attributes is a usage error, not a copy without them.
+# attributes is a usage error, not a copy without them. Windows has no
+# extended attributes, so there every item is refused by name, and the same
+# tree imports once they are not asked for.
 source "$(dirname "$0")/lib.sh"
 
 need_fixture xfscli-v5.img
@@ -31,6 +33,16 @@ if [ "$(uname -s)" = Darwin ]; then
         '[.items[] | select(.path | endswith("/f")) | .status] == ["refused"] and .failed == 0' "$SANDBOX/r.json"
     jq_check "the refusal names the namespaces XFS holds" \
         '[.items[] | select(.reason | test("namespaces are user, trusted and security"))] | length >= 1' "$SANDBOX/r.json"
+elif command -v cygpath >/dev/null 2>&1; then
+    fs.xfs "$img" import --recursive --preserve=xattrs "$tree" /t >"$SANDBOX/r.json" 2>/dev/null
+    check "asking for attributes the host cannot hold fails the import" test $? -ne 0
+    jq_check "every item is refused, none completed or failed" \
+        '.refused == 2 and .completed == 0 and .failed == 0' "$SANDBOX/r.json"
+    jq_check "the refusals say why" \
+        '[.items[] | select(.reason | test("host extended attributes are unsupported"))] | length == 2' "$SANDBOX/r.json"
+    fs.xfs "$img" import --recursive "$tree" /plain >"$SANDBOX/p.json" 2>/dev/null
+    jq_check "the tree imports without them" '.completed == 2 and .refused == 0 and .failed == 0' "$SANDBOX/p.json"
+    check "the imported file reads back" test "$(fs.xfs "$img" read /plain/f)" = data
 else
     python3 -I -c 'import os, sys; os.setxattr(sys.argv[1], b"user.colour", b"blue"); os.setxattr(sys.argv[1], b"user.bin", b"\x00\xff")' "$tree/f"
     fs.xfs "$img" import --recursive --preserve=xattrs "$tree" /t >"$SANDBOX/r.json" 2>"$SANDBOX/e"
