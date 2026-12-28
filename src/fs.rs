@@ -1522,7 +1522,8 @@ impl Filesystem {
         let device_bytes = if inode.is_realtime() {
             self.realtime
                 .as_deref()
-                .map_or(0, |device| device.size_bytes())
+                .ok_or(Error::RealtimeDeviceAbsent { ino: inode.ino })?
+                .size_bytes()
         } else {
             self.device.size_bytes()
         };

@@ -2,6 +2,7 @@
 //! and never overwrite the image being read.
 
 use crate::cli_support;
+use crate::common::image::small_file;
 use crate::common::volume::FileVolume;
 
 use cli_support::{scratch_dir, stderr, tool};
@@ -52,7 +53,7 @@ fn read_and_xattr_output_refuse_a_symlinked_partial_and_an_image_alias() {
             stderr(&out)
         );
         assert_eq!(
-            std::fs::read(&sentinel).unwrap(),
+            small_file(&sentinel).unwrap(),
             b"keep",
             "{verb} -o followed DEST.partial and overwrote the sentinel"
         );

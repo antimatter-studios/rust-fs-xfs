@@ -6,46 +6,13 @@
 //! a large `di_size` aborted the process or returned a buffer far larger
 //! than the image.
 
-use fs_core::BlockRead;
+use crate::common::volume::FileVolume;
 use fs_xfs::inode::{Format, Inode, Timestamp};
 use fs_xfs::Filesystem;
-use std::sync::Arc;
-
-struct TinyDev(Vec<u8>);
-
-impl BlockRead for TinyDev {
-    fn read_at(&self, offset: u64, buf: &mut [u8]) -> fs_core::Result<()> {
-        let start = usize::try_from(offset).map_err(|_| fs_core::Error::OutOfBounds {
-            offset,
-            len: buf.len() as u64,
-            size: self.0.len() as u64,
-        })?;
-        let end = start
-            .checked_add(buf.len())
-            .ok_or(fs_core::Error::OutOfBounds {
-                offset,
-                len: buf.len() as u64,
-                size: self.0.len() as u64,
-            })?;
-        if end > self.0.len() {
-            return Err(fs_core::Error::OutOfBounds {
-                offset,
-                len: buf.len() as u64,
-                size: self.0.len() as u64,
-            });
-        }
-        buf.copy_from_slice(&self.0[start..end]);
-        Ok(())
-    }
-
-    fn size_bytes(&self) -> u64 {
-        self.0.len() as u64
-    }
-}
 
 /// A syntactically valid v4 superblock on a 1 MiB device claiming a
 /// 4 TiB data section, with an empty internal log and an empty AGI.
-fn tiny_device_claiming_a_huge_filesystem() -> Arc<TinyDev> {
+fn tiny_device_claiming_a_huge_filesystem() -> FileVolume {
     let len = 1 << 20;
     let mut bytes = vec![0u8; len];
     let sb = &mut bytes[..512];
@@ -75,12 +42,15 @@ fn tiny_device_claiming_a_huge_filesystem() -> Arc<TinyDev> {
         let at = agi + 40 + slot * 4;
         bytes[at..at + 4].copy_from_slice(&u32::MAX.to_be_bytes());
     }
-    Arc::new(TinyDev(bytes))
+    let volume = FileVolume::new("security-bounds", len as u64);
+    volume.write(0, &bytes);
+    volume
 }
 
 #[test]
 fn read_file_is_bounded_by_the_device_not_the_claimed_superblock() {
-    let device = tiny_device_claiming_a_huge_filesystem();
+    let volume = tiny_device_claiming_a_huge_filesystem();
+    let device = volume.read_only();
     let fs = Filesystem::mount(device).expect("the synthetic superblock mounts");
     let inode = Inode {
         ino: 128,
