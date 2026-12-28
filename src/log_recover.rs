@@ -1168,4 +1168,89 @@ mod tests {
         assert!(apply_buffer(&sb, &into, &fresh, &mut cancelled).expect("the fresh item"));
         assert_eq!(read(&into, at, 4), vec![0xBB; 4]);
     }
+    /// A device whose reads past its reported size fail rather than
+    /// panic, so a log claiming more blocks than exist is a clean error.
+    struct BoundedDev(Vec<u8>);
+
+    impl BlockRead for BoundedDev {
+        fn read_at(&self, offset: u64, buf: &mut [u8]) -> fs_core::Result<()> {
+            let start = offset as usize;
+            let end = start + buf.len();
+            if end > self.0.len() {
+                return Err(fs_core::Error::OutOfBounds {
+                    offset,
+                    len: buf.len() as u64,
+                    size: self.0.len() as u64,
+                });
+            }
+            buf.copy_from_slice(&self.0[start..end]);
+            Ok(())
+        }
+        fn size_bytes(&self) -> u64 {
+            self.0.len() as u64
+        }
+    }
+
+    fn record_sb(logblocks: u32) -> Superblock {
+        let mut sb = sb();
+        sb.logblocks = logblocks;
+        sb
+    }
+
+    fn put_dirty_header(bytes: &mut [u8], log_at: usize, sb: &Superblock, len: u32) {
+        let h = &mut bytes[log_at..log_at + BBSIZE];
+        h[rec_header::offsets::MAGICNO..rec_header::offsets::MAGICNO + 4]
+            .copy_from_slice(&crate::log::XLOG_HEADER_MAGIC.to_be_bytes());
+        h[rec_header::offsets::CYCLE..rec_header::offsets::CYCLE + 4]
+            .copy_from_slice(&1u32.to_be_bytes());
+        h[rec_header::offsets::VERSION..rec_header::offsets::VERSION + 4]
+            .copy_from_slice(&rec_header::XLOG_VERSION_1.to_be_bytes());
+        h[rec_header::offsets::LEN..rec_header::offsets::LEN + 4]
+            .copy_from_slice(&len.to_be_bytes());
+        let lsn = 1u64 << 32;
+        h[rec_header::offsets::LSN..rec_header::offsets::LSN + 8]
+            .copy_from_slice(&lsn.to_be_bytes());
+        h[rec_header::offsets::TAIL_LSN..rec_header::offsets::TAIL_LSN + 8]
+            .copy_from_slice(&lsn.to_be_bytes());
+        h[rec_header::offsets::NUM_LOGOPS..rec_header::offsets::NUM_LOGOPS + 4]
+            .copy_from_slice(&0u32.to_be_bytes());
+        h[rec_header::offsets::FMT..rec_header::offsets::FMT + 4]
+            .copy_from_slice(&rec_header::XLOG_FMT_LINUX_LE.to_be_bytes());
+        h[rec_header::offsets::FS_UUID..rec_header::offsets::FS_UUID + 16]
+            .copy_from_slice(&sb.uuid);
+        h[rec_header::offsets::SIZE..rec_header::offsets::SIZE + 4]
+            .copy_from_slice(&(BBSIZE as u32).to_be_bytes());
+    }
+
+    #[test]
+    fn a_record_longer_than_the_maximum_is_refused() {
+        let sb = record_sb(128);
+        let log_at = sb.fsblock_offset(sb.logstart) as usize;
+        let bytes_len = log_at + 128 * 4096;
+        let mut bytes = vec![0u8; bytes_len];
+        let len = 1023 * BBSIZE as u32; // 523776 bytes, before padding
+        put_dirty_header(&mut bytes, log_at, &sb, len);
+        let dev = BoundedDev(bytes);
+        let into = overlay(4096);
+        let result = replay(&dev, &sb, &into);
+        assert!(
+            matches!(result, Err(Error::CorruptLog(_))),
+            "a record with h_len {len} was accepted: {result:?}"
+        );
+    }
+
+    #[test]
+    fn a_log_claiming_more_blocks_than_the_device_is_refused_before_replay() {
+        let sb = record_sb(1 << 20);
+        let log_at = sb.fsblock_offset(sb.logstart) as usize;
+        let mut bytes = vec![0u8; log_at + 64 * 1024];
+        put_dirty_header(&mut bytes, log_at, &sb, 0xFFFF_FFFF);
+        let dev = BoundedDev(bytes);
+        let into = overlay(4096);
+        let result = replay(&dev, &sb, &into);
+        assert!(
+            matches!(result, Err(Error::BadSuperblock(_))),
+            "a 4 GiB log on a tiny device was replayed: {result:?}"
+        );
+    }
 }

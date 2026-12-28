@@ -104,6 +104,7 @@ mod suite {
     // The whole file is ptrace and /proc: it holds a writer at its own
     // calls, which no other platform offers, so it does not build to a test
     // that can pass there.
+    mod cli_security_outputs;
     #[cfg(target_os = "linux")]
     mod held_writer;
     mod image_bytes;
@@ -186,6 +187,7 @@ mod suite {
     mod salvage_truncated;
     mod scratch_copy;
     mod scratch_isolation;
+    mod security_bounds;
     mod short_form_offsets;
     mod short_form_offsets_oracle;
     mod short_form_to_leaf_oracle;
