@@ -67,6 +67,49 @@ pub(crate) struct Recovered {
     pub deferred: BTreeMap<u16, usize>,
 }
 
+/// The longest payload a log record may carry: 256 KiB.
+///
+/// `h_len` is a raw 32-bit field in the on-disk header and the kernel's
+/// largest in-core log buffer is 256 KiB.
+const MAX_RECORD_BYTES: usize = 256 * 1024;
+
+/// A bounded allocation budget for one replay pass, proportional to the
+/// log's own measured size, so a crafted record stream cannot make replay
+/// allocate without bound.
+struct Budget {
+    left: usize,
+}
+
+impl Budget {
+    fn for_log(log_bytes: u64) -> Self {
+        let bytes = usize::try_from(log_bytes).unwrap_or(usize::MAX);
+        Budget {
+            left: bytes.saturating_mul(4).saturating_add(1 << 20),
+        }
+    }
+
+    fn charge(&mut self, bytes: usize, what: &str) -> Result<()> {
+        self.left = self.left.checked_sub(bytes).ok_or_else(|| {
+            Error::CorruptLog(format!(
+                "log replay's {what} allocation exceeds the bound the log's size allows"
+            ))
+        })?;
+        Ok(())
+    }
+}
+
+/// A zeroed buffer, or a clean error if memory will not hold it.
+fn zeroed(len: usize, what: &str) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    out.try_reserve_exact(len).map_err(|_| {
+        Error::CorruptLog(format!(
+            "{what}: a {len}-byte buffer does not fit in memory"
+        ))
+    })?;
+    out.resize(len, 0);
+    Ok(out)
+}
+
 /// The log as a ring of basic blocks, read wherever the read lands.
 struct Ring<'a> {
     device: &'a dyn BlockRead,
@@ -74,6 +117,7 @@ struct Ring<'a> {
     start: u64,
     /// Basic blocks in the ring.
     blocks: u64,
+    budget: Budget,
 }
 
 impl Ring<'_> {
@@ -83,14 +127,20 @@ impl Ring<'_> {
     /// rather than straddle, but the kernel's does not — so a read that
     /// stopped at the end of the ring would return the blocks a record
     /// was written over.
-    fn read(&self, at: u64, count: u64) -> Result<Vec<u8>> {
+    fn read(&mut self, at: u64, count: u64) -> Result<Vec<u8>> {
         if count > self.blocks {
             return Err(Error::CorruptLog(format!(
                 "a log record claims {count} basic blocks, more than the {} in the whole ring",
                 self.blocks
             )));
         }
-        let mut out = vec![0u8; (count * BBSIZE as u64) as usize];
+        let len = usize::try_from(count.saturating_mul(BBSIZE as u64)).map_err(|_| {
+            Error::CorruptLog(format!(
+                "a log record claims {count} basic blocks, too many to hold"
+            ))
+        })?;
+        self.budget.charge(len, "record")?;
+        let mut out = zeroed(len, "log record")?;
         let mut block = at % self.blocks;
         let mut done = 0usize;
         while done < out.len() {
@@ -138,12 +188,14 @@ where
 {
     use rec_header::offsets as h;
 
-    let (start, log_bytes) = crate::log::extent(sb)?;
-    let ring = Ring {
+    let (start, log_bytes) = crate::log::extent_in_device(device, sb)?;
+    let mut ring = Ring {
         device,
         start,
         blocks: log_bytes / BBSIZE as u64,
+        budget: Budget::for_log(log_bytes),
     };
+    let mut item_budget = Budget::for_log(log_bytes);
 
     // WHERE TO BEGIN IS THE NEWEST RECORD'S BUSINESS. `h_tail_lsn` is
     // the sequence number of the oldest record whose items the kernel
@@ -179,7 +231,14 @@ where
         }
         let lsn = crate::endian::be64(&header, h::LSN);
         let header_blocks = crate::log::header_blocks(&header);
-        let len = crate::endian::be32(&header, h::LEN) as usize;
+        let len_u32 = crate::endian::be32(&header, h::LEN);
+        if len_u32 as usize > MAX_RECORD_BYTES {
+            return Err(Error::CorruptLog(format!(
+                "the log record at basic block {at} claims a {len_u32}-byte payload, more \
+                 than the {MAX_RECORD_BYTES}-byte maximum"
+            )));
+        }
+        let len = len_u32 as usize;
         let data_blocks = (len as u64).div_ceil(BBSIZE as u64);
 
         // THE PAYLOAD AS IT WAS WRITTEN, for the checksum, and then as
@@ -197,6 +256,7 @@ where
             crate::endian::be32(&header, h::NUM_LOGOPS),
             &mut in_flight,
             &mut visit,
+            &mut item_budget,
         )?;
         records += 1;
 
@@ -286,6 +346,7 @@ fn read_ops<F>(
     num_logops: u32,
     in_flight: &mut HashMap<u32, Vec<Item>>,
     visit: &mut F,
+    budget: &mut Budget,
 ) -> Result<()>
 where
     F: FnMut(&[Item]) -> Result<()>,
@@ -333,13 +394,13 @@ where
         let Some(items) = in_flight.get_mut(&tid) else {
             continue;
         };
-        add_region(items, body, flags);
+        add_region(items, body, flags, budget)?;
     }
     Ok(())
 }
 
 /// Add one operation's bytes to the transaction it belongs to.
-fn add_region(items: &mut Vec<Item>, body: &[u8], flags: u8) {
+fn add_region(items: &mut Vec<Item>, body: &[u8], flags: u8, budget: &mut Budget) -> Result<()> {
     // A REGION TOO BIG FOR ONE RECORD IS SPLIT ACROSS TWO. The second
     // half arrives as operation 0 of the next record and belongs on the
     // end of the first, not in a region of its own — a directory block
@@ -351,12 +412,19 @@ fn add_region(items: &mut Vec<Item>, body: &[u8], flags: u8) {
     // which meaning is not established.
     if flags & op_header::XLOG_OP_CONTINUATION != 0 {
         if let Some(region) = items.last_mut().and_then(|i| i.regions.last_mut()) {
+            budget.charge(body.len(), "item continuation")?;
+            region.try_reserve(body.len()).map_err(|_| {
+                Error::CorruptLog(format!(
+                    "a {}-byte log item continuation does not fit in memory",
+                    body.len()
+                ))
+            })?;
             region.extend_from_slice(body);
         }
-        return;
+        return Ok(());
     }
     if body.is_empty() {
-        return;
+        return Ok(());
     }
     // The first operation of a transaction is its header, which names
     // the transaction rather than describing a change.
@@ -365,10 +433,19 @@ fn add_region(items: &mut Vec<Item>, body: &[u8], flags: u8) {
         && u32::from_ne_bytes(body[0..4].try_into().expect("4 bytes"))
             == trans_header::XFS_TRANS_HEADER_MAGIC
     {
-        return;
+        return Ok(());
     }
+    budget.charge(body.len(), "item")?;
+    let mut copy = Vec::new();
+    copy.try_reserve_exact(body.len()).map_err(|_| {
+        Error::CorruptLog(format!(
+            "a {}-byte log item does not fit in memory",
+            body.len()
+        ))
+    })?;
+    copy.extend_from_slice(body);
     match items.last_mut() {
-        Some(item) if item.regions.len() < item.total => item.regions.push(body.to_vec()),
+        Some(item) if item.regions.len() < item.total => item.regions.push(copy),
         _ => {
             // Every item format begins with its type and then the number
             // of operations it occupies, this one included.
@@ -378,16 +455,17 @@ fn add_region(items: &mut Vec<Item>, body: &[u8], flags: u8) {
                 1
             };
             items.push(Item {
-                regions: vec![body.to_vec()],
+                regions: vec![copy],
                 total: total.max(1),
             });
         }
     }
+    Ok(())
 }
 
 /// Replay everything the log holds into `into`, and say what that was.
 pub(crate) fn replay(device: &dyn BlockRead, sb: &Superblock, into: &Overlay) -> Result<Recovered> {
-    let (start, log_bytes) = crate::log::extent(sb)?;
+    let (start, log_bytes) = crate::log::extent_in_device(device, sb)?;
     let Some(newest) = crate::log::scan_for_newest_record(device, sb, start, log_bytes)? else {
         return Ok(Recovered::default());
     };

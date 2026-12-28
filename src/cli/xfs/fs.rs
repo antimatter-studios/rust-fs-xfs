@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 use clap::{value_parser, Arg, ArgAction, ArgMatches, Command as Cmd};
 
 use fs_core::cli::listing::{bound_reached, recursive_args, ListBounds};
-use fs_core::cli::{CliError, Format as CliFormat, Json, Outcome, Tool};
+use fs_core::cli::{transfer, CliError, Format as CliFormat, Json, Outcome, Tool};
 use fs_core::{BlockDevice, BlockRead};
 use fs_xfs::endian::{be16, be32};
 use fs_xfs::format::log_items::log_dinode::offsets;
@@ -540,12 +540,14 @@ fn run(matches: &ArgMatches) -> Result<Outcome, CliError> {
         "stat" => stat(&super::device::mount(target, offset)?, path_arg(sub)?),
         "xattr" => xattr(
             &super::device::mount(target, offset)?,
+            target,
             path_arg(sub)?,
             sub.get_one::<OsString>("name").map(os_bytes).transpose()?,
             sub.get_one("output"),
         ),
         "read" => read(
             &super::device::mount(target, offset)?,
+            target,
             path_arg(sub)?,
             sub.get_one("output"),
         ),
@@ -1043,11 +1045,52 @@ fn ls_recursive(
     }
 }
 
+/// Stage an output in a new `DEST.partial`, refusing an existing partial
+/// instead of truncating or following a symlink, then rename it into place.
+/// The destination may not identify the image being read.
+fn stage_output(
+    target: &OsString,
+    output: &OsString,
+    write: impl FnOnce(&mut std::fs::File) -> Result<(), CliError>,
+) -> Result<(), CliError> {
+    let dest = std::path::Path::new(output);
+    transfer::refuse_image_alias(std::path::Path::new(target), dest)?;
+    let mut partial = dest.as_os_str().to_owned();
+    partial.push(".partial");
+    let partial = std::path::PathBuf::from(partial);
+    let mut staged = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&partial)
+        .map_err(|e| {
+            CliError::failed(if e.kind() == std::io::ErrorKind::AlreadyExists {
+                format!(
+                    "{}: already exists, so it is not overwritten; remove it if it is a \
+                     leftover, and run again",
+                    partial.display()
+                )
+            } else {
+                format!("create {}: {e}", partial.display())
+            })
+        })?;
+    let written = write(&mut staged);
+    drop(staged);
+    let delivered = written.and_then(|()| {
+        std::fs::rename(&partial, dest)
+            .map_err(|e| CliError::failed(format!("rename to {}: {e}", dest.display())))
+    });
+    if delivered.is_err() {
+        let _ = std::fs::remove_file(&partial);
+    }
+    delivered
+}
+
 /// Inspect attributes on a read-only mount. Read the whole value before
 /// opening an output, so a missing attribute or a damaged fork emits no
 /// content and leaves an existing destination alone.
 fn xattr(
     fs: &Filesystem,
+    target: &OsString,
     path: &[u8],
     name: Option<&[u8]>,
     output: Option<&OsString>,
@@ -1061,20 +1104,11 @@ fn xattr(
                 CliError::failed(format!("{}: no such attribute: {}", show(path), show(name)))
             })?;
         if let Some(dest) = output {
-            let dest = std::path::Path::new(dest);
-            let mut partial = dest.as_os_str().to_owned();
-            partial.push(".partial");
-            let partial = std::path::PathBuf::from(partial);
-            let written = (|| {
-                std::fs::write(&partial, &value)
-                    .map_err(|e| CliError::failed(format!("write {}: {e}", partial.display())))?;
-                std::fs::rename(&partial, dest)
-                    .map_err(|e| CliError::failed(format!("rename to {}: {e}", dest.display())))
-            })();
-            if written.is_err() {
-                let _ = std::fs::remove_file(&partial);
-            }
-            written?;
+            stage_output(target, dest, |staged| {
+                staged
+                    .write_all(&value)
+                    .map_err(|e| CliError::failed(format!("write: {e}")))
+            })?;
         } else {
             let mut stdout = std::io::stdout().lock();
             stdout
@@ -1122,7 +1156,12 @@ fn xattr(
 /// written, so a device that fails part-way stops with status 1 and what
 /// came before stays on stdout. `-o FILE` writes `FILE.partial` and renames
 /// it, so FILE is never left half written.
-fn read(fs: &Filesystem, path: &[u8], output: Option<&OsString>) -> Result<Outcome, CliError> {
+fn read(
+    fs: &Filesystem,
+    target: &OsString,
+    path: &[u8],
+    output: Option<&OsString>,
+) -> Result<Outcome, CliError> {
     let file = fs.open_bytes(path).map_err(|e| read_error(path, e))?;
     if file.is_dir() {
         return Err(CliError::failed(format!("{}: is a directory", show(path))));
@@ -1182,19 +1221,7 @@ fn read(fs: &Filesystem, path: &[u8], output: Option<&OsString>) -> Result<Outco
     match output {
         None => copy(&mut std::io::stdout().lock())?,
         Some(dest) => {
-            let dest = std::path::Path::new(dest);
-            let mut partial = dest.as_os_str().to_owned();
-            partial.push(".partial");
-            let partial = std::path::PathBuf::from(partial);
-            let mut f = std::fs::File::create(&partial)
-                .map_err(|e| CliError::failed(format!("create {}: {e}", partial.display())))?;
-            if let Err(e) = copy(&mut f) {
-                drop(f);
-                let _ = std::fs::remove_file(&partial);
-                return Err(e);
-            }
-            std::fs::rename(&partial, dest)
-                .map_err(|e| CliError::failed(format!("rename to {}: {e}", dest.display())))?;
+            stage_output(target, dest, |staged| copy(staged))?;
         }
     }
     Ok(Outcome::done())

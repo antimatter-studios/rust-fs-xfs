@@ -137,6 +137,14 @@ const DEFAULT_CACHE_BLOCKS: usize = 512;
 /// it is small enough that a mount cannot grow without bound (#89).
 const MAX_DIRTY_BYTES: usize = 16 * 1024 * 1024;
 
+/// The largest file [`Filesystem::read_file`] materialises: 1 GiB.
+///
+/// A fixed ceiling in addition to the device bound, because a fallible
+/// reservation can succeed for a range no process could fill on an
+/// overcommitting allocator, and zeroing it then commits every page.
+/// Anything larger is read in pieces with [`Filesystem::read_at`].
+pub const MAX_WHOLE_FILE_READ: u64 = 1 << 30;
+
 impl Filesystem {
     /// Refuse an in-place write once this mount has written a checkpoint.
     ///
@@ -1487,13 +1495,15 @@ impl Filesystem {
 
     /// Read a whole file into a new buffer.
     ///
-    /// Materialises the file, so it is bounded by the size of the
-    /// filesystem: a whole-file read cannot need more memory than the
-    /// filesystem has bytes. `di_size` is unconstrained for a
-    /// `Format::Extents` regular file -- `Inode::validate` bounds it
-    /// only for `Format::Local` -- so 0xFFFF_FFFF_FFFF_FFFF reached
-    /// this allocation as "capacity overflow", and merely large values
-    /// reached it as an abort.
+    /// Materialises the file, so it is bounded both by the filesystem the
+    /// superblock claims and by the bytes the backing device actually
+    /// holds, and by a fixed whole-file-read ceiling. `di_size` is
+    /// unconstrained for a `Format::Extents` regular file -- `Inode::validate`
+    /// bounds it only for `Format::Local` -- so a tiny image with an
+    /// untrusted superblock claiming a huge data section could otherwise
+    /// choose an arbitrarily large allocation. Past the ceiling the read is
+    /// refused cleanly; within it the reservation is fallible, so an
+    /// overcommitted allocator returns an error rather than aborting.
     pub fn read_file(&self, inode: &Inode, raw: &[u8]) -> Result<Vec<u8>> {
         // The data section, and the realtime section when there is a
         // realtime device to hold it: a realtime file can be as large as the
@@ -1504,19 +1514,40 @@ impl Filesystem {
         } else {
             0
         };
-        let filesystem_bytes = self
+        let declared_bytes = self
             .sb
             .dblocks
             .saturating_add(realtime_blocks)
             .saturating_mul(u64::from(self.sb.blocksize));
+        let device_bytes = if inode.is_realtime() {
+            self.realtime
+                .as_deref()
+                .map_or(0, |device| device.size_bytes())
+        } else {
+            self.device.size_bytes()
+        };
+        let filesystem_bytes = declared_bytes.min(device_bytes);
         if inode.size > filesystem_bytes {
             return Err(Error::BadSuperblock(format!(
                 "inode {} says it is {} bytes, and reading it whole would need more \
-                 memory than the {filesystem_bytes} the filesystem holds",
+                 memory than the {filesystem_bytes} the filesystem can hold on its device",
                 inode.ino, inode.size
             )));
         }
-        let mut out = vec![0u8; inode.size as usize];
+        let too_large = || {
+            Error::UnsupportedFeature(format!(
+                "inode {} is {} bytes, more than a whole-file read will hold in memory; \
+                 read it in pieces with read_at",
+                inode.ino, inode.size
+            ))
+        };
+        if inode.size > MAX_WHOLE_FILE_READ {
+            return Err(too_large());
+        }
+        let len = usize::try_from(inode.size).map_err(|_| too_large())?;
+        let mut out = Vec::new();
+        out.try_reserve_exact(len).map_err(|_| too_large())?;
+        out.resize(len, 0);
         let n = self.read_at(inode, raw, 0, &mut out)?;
         out.truncate(n);
         Ok(out)
