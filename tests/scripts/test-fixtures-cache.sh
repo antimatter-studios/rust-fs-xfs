@@ -39,7 +39,11 @@ for step in steps:
 # The kept path: fetch and unpack, and the artifact every later job reads.
 for needle in ("kept-fixtures.sh fetch", "build-fixtures.sh --check"):
     assert run(needle)["if"] == "steps.source.outputs.kept == 'true'", needle
-upload = next(s for s in steps if str(s.get("uses", "")).startswith("actions/upload-artifact@"))
+CORE_UPLOAD = "antimatter-studios/rust-fs-core/.github/actions/upload-artifact@"
+uploads = [s for s in steps if "upload-artifact" in str(s.get("uses", ""))]
+direct = [s for s in uploads if str(s.get("uses", "")).startswith("actions/upload-artifact@")]
+assert not direct, f"fixtures job uploads directly with actions/upload-artifact: {direct}"
+upload = next(s for s in uploads if str(s.get("uses", "")).startswith(CORE_UPLOAD))
 assert "if" not in upload and upload["with"]["path"].endswith("fixtures.tar.gz")
 
 fresh = read(".github/workflows/fixtures-fresh.yml")

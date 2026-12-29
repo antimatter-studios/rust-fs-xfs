@@ -459,7 +459,7 @@ struct Step {
     run: String,
     /// The step's `id:`, which is what `steps.<id>.outcome` names.
     id: Option<String>,
-    /// The action a `uses:` step runs, such as `actions/upload-artifact@v4`.
+    /// The action a `uses:` step runs, such as the core upload-artifact action.
     uses: Option<String>,
     /// The `if:` value, kept for the steps whose condition is the
     /// property: the tier-log uploads (#334).
@@ -3825,6 +3825,15 @@ fn ci_cancels_only_a_pull_requests_superseded_run() {
     );
 }
 
+/// The shared wrapper that waits for the artifact service before uploading
+/// (rust-fs-core#680), up to its `@`. Every upload goes through it so a
+/// brief refusal does not fail a job whose tests passed.
+const CORE_UPLOAD: &str = "antimatter-studios/rust-fs-core/.github/actions/upload-artifact@";
+
+/// The direct action that does not wait for the artifact service. A log
+/// upload that calls it directly is reported as a gap.
+const DIRECT_UPLOAD: &str = "actions/upload-artifact@";
+
 /// Every step that keeps the tier logs, in every job, that does not wait
 /// for a tier to have run (#334).
 ///
@@ -3851,10 +3860,8 @@ fn tier_log_upload_gaps(workflow: &str) -> Vec<String> {
                     .find(|(key, _)| key == name)
                     .map(|(_, value)| value.as_str())
             };
-            let is_upload = step
-                .uses
-                .as_deref()
-                .is_some_and(|uses| uses.starts_with("actions/upload-artifact@"));
+            let uses = step.uses.as_deref().unwrap_or("");
+            let is_upload = uses.starts_with(CORE_UPLOAD) || uses.starts_with(DIRECT_UPLOAD);
             if !is_upload || !input("path").is_some_and(|path| path.contains("tmp/logs")) {
                 continue;
             }
@@ -3863,6 +3870,12 @@ fn tier_log_upload_gaps(workflow: &str) -> Vec<String> {
                 job.id,
                 input("name").unwrap_or("tmp/logs")
             );
+            if uses.starts_with(DIRECT_UPLOAD) {
+                gaps.push(format!(
+                    "{what} calls actions/upload-artifact directly; every upload must use \
+                     {CORE_UPLOAD} so it waits for the artifact service"
+                ));
+            }
             if input("if-no-files-found") != Some("error") {
                 gaps.push(format!(
                     "{what} does not keep `if-no-files-found: error`, so a tier that \
@@ -3930,10 +3943,50 @@ fn every_tier_log_upload_waits_for_a_tier_that_ran() {
     assert!(gaps.is_empty(), "{}: {gaps:#?}", path.display());
 }
 
-mod tier_log_upload {
-    use super::tier_log_upload_gaps as gaps;
+/// No workflow anywhere in this repository may upload with the direct
+/// `actions/upload-artifact` action: every upload waits for the artifact
+/// service through [CORE_UPLOAD] (rust-fs-core#680).
+#[test]
+fn no_workflow_uploads_with_actions_upload_artifact_directly() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut checked = 0;
+    let mut direct = Vec::new();
+    for entry in std::fs::read_dir(root.join(".github/workflows")).expect("read .github/workflows")
+    {
+        let path = entry.expect("a workflow").path();
+        if path.extension().and_then(|ext| ext.to_str()) != Some("yml") {
+            continue;
+        }
+        let wf = parse_workflow(&read_or_panic(&path));
+        for job in &wf.jobs {
+            for step in &job.steps {
+                let Some(uses) = step.uses.as_deref() else {
+                    continue;
+                };
+                if !uses.contains("upload-artifact") {
+                    continue;
+                }
+                checked += 1;
+                if !uses.starts_with(CORE_UPLOAD) {
+                    direct.push(format!("{}: job {}: {uses}", path.display(), job.id));
+                }
+            }
+        }
+    }
+    assert!(
+        checked > 0,
+        "control: no upload-artifact step was found under .github/workflows"
+    );
+    assert!(
+        direct.is_empty(),
+        "these uploads bypass {CORE_UPLOAD}: {direct:#?}"
+    );
+}
 
-    fn workflow(tier: &str, condition: &str, missing: &str) -> String {
+mod tier_log_upload {
+    use super::{tier_log_upload_gaps as gaps, CORE_UPLOAD, DIRECT_UPLOAD};
+
+    fn workflow_with(uses: &str, tier: &str, condition: &str, missing: &str) -> String {
         format!(
             "\
 on: pull_request
@@ -3942,13 +3995,17 @@ jobs:
     steps:
       - run: chore lint
 {tier}      - if: {condition}
-        uses: actions/upload-artifact@v4
+        uses: {uses}
         with:
           name: tier-logs-unit
           path: tmp/logs/*.log
           if-no-files-found: {missing}
 "
         )
+    }
+
+    fn workflow(tier: &str, condition: &str, missing: &str) -> String {
+        workflow_with(CORE_UPLOAD, tier, condition, missing)
     }
 
     const TIER: &str = "      - id: tier\n        run: chore test:unit\n";
@@ -4020,6 +4077,23 @@ jobs:
     fn dropping_if_no_files_found_error_is_reported() {
         let wf = workflow(TIER, "always() && steps.tier.outcome != 'skipped'", "warn");
         assert_eq!(gaps(&wf).len(), 1);
+    }
+
+    /// A direct upload does not wait for the artifact service and is refused.
+    #[test]
+    fn a_direct_upload_is_reported() {
+        let wf = workflow_with(
+            DIRECT_UPLOAD,
+            TIER,
+            "always() && steps.tier.outcome != 'skipped'",
+            "error",
+        );
+        let gaps = gaps(&wf);
+        assert_eq!(gaps.len(), 1, "{gaps:?}");
+        assert!(
+            gaps[0].contains("actions/upload-artifact directly"),
+            "{gaps:?}"
+        );
     }
 }
 
