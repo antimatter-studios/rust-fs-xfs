@@ -32,7 +32,18 @@ fn write(image: &str, args: &[&str], bytes: &[u8]) -> Output {
         .stderr(Stdio::piped())
         .spawn()
         .expect("spawn fs.xfs write");
-    child.stdin.take().unwrap().write_all(bytes).unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    if let Err(e) = stdin.write_all(bytes) {
+        // A command that refuses its arguments exits before reading stdin;
+        // the closed pipe reports that refusal, not a failure of the test.
+        // The caller still asserts the status and the refusal message.
+        assert_eq!(
+            e.kind(),
+            std::io::ErrorKind::BrokenPipe,
+            "writing stdin of fs.xfs write: {e}"
+        );
+    }
+    drop(stdin);
     child.wait_with_output().unwrap()
 }
 

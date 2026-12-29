@@ -250,7 +250,7 @@ pub fn inspect(device: &dyn BlockRead, sb: &Superblock) -> Result<LogState> {
         ));
     }
 
-    let (log_start, log_bytes) = extent(sb)?;
+    let (log_start, log_bytes) = extent_in_device(device, sb)?;
 
     let Some(newest) = scan_for_newest_record(device, sb, log_start, log_bytes)? else {
         // No record anywhere in the ring. A log that has never been
@@ -320,6 +320,28 @@ pub(crate) fn extent(sb: &Superblock) -> Result<(u64, u64)> {
         ));
     }
     Ok((sb.fsblock_offset(sb.logstart), bytes))
+}
+
+/// [`extent`], checked against what the backing device actually holds.
+///
+/// The superblock's `logblocks` is untrusted and bounded only by the
+/// claimed allocation-group geometry, so a tiny image could otherwise
+/// make the log scanner and replayer walk a range far past the end of the
+/// device, or size allocations from it.
+pub(crate) fn extent_in_device(device: &dyn BlockRead, sb: &Superblock) -> Result<(u64, u64)> {
+    let (start, bytes) = extent(sb)?;
+    let end = start.checked_add(bytes).ok_or_else(|| {
+        Error::BadSuperblock(format!(
+            "the internal log at byte {start} of {bytes} bytes overflows the byte address space"
+        ))
+    })?;
+    let have = device.size_bytes();
+    if end > have {
+        return Err(Error::BadSuperblock(format!(
+            "the internal log runs from byte {start} to {end}, past the {have}-byte device"
+        )));
+    }
+    Ok((start, bytes))
 }
 
 /// Where the next record would go, and what it has to say about the one
@@ -438,7 +460,7 @@ fn default_iclog_size(log_bytes: u64) -> Result<u32> {
 /// plus [`Error::CorruptLog`] if the newest record claims to end beyond
 /// the ring — which is not a head this driver will guess its way past.
 pub fn head(device: &dyn BlockRead, sb: &Superblock) -> Result<Head> {
-    let (log_start, log_bytes) = extent(sb)?;
+    let (log_start, log_bytes) = extent_in_device(device, sb)?;
     let total = (log_bytes / BBSIZE as u64) as u32;
 
     let Some(newest) = scan_for_newest_record(device, sb, log_start, log_bytes)? else {
