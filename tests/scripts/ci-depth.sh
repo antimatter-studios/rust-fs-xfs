@@ -49,7 +49,7 @@ assert set(jobs["ci-ok"]["needs"]) == set(jobs) - {"ci-ok"}
 
 scripts = jobs["scripts-darwin"]
 assert scripts["runs-on"] == "${{ needs.scripts-darwin-gate.outputs.runner }}"  # picked by the runner gate, as a macOS runner
-# Owner decision on diskjockey#677, carried by #790: every macOS job allows
+# The owner's decision of 2026-12-24, carried by #790: every macOS job allows
 # at least 120 minutes; a job with no timeout keeps GitHub's 360-minute default.
 macos_gates = {
     name for name, job in jobs.items()
