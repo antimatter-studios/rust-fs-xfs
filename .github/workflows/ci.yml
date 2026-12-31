@@ -490,7 +490,8 @@ jobs:
     needs: [run-pipeline, scripts-darwin-gate]
     name: scripts-darwin (Bash 3.2)
     runs-on: ${{ needs.scripts-darwin-gate.outputs.runner }}
-    timeout-minutes: 5
+    # Every macOS job allows at least 120 minutes (the owner's decision of 2026-12-24).
+    timeout-minutes: 120
     env:
       OUTPUT_BUDGET_FAIL_TAIL: "30"
     steps:
@@ -1030,7 +1031,8 @@ jobs:
     # arm64 by label, not by whatever macos-latest resolves to: the tests
     # built for aarch64-apple-darwin have to run on the host.
     runs-on: ${{ needs.test-darwin-gate.outputs.runner }}
-    timeout-minutes: 60
+    # Every macOS job allows at least 120 minutes (the owner's decision of 2026-12-24).
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
       # The job's own cgroup is what it held: sampled from here, after
