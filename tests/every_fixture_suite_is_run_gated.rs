@@ -210,11 +210,76 @@ fn every_suite_is_in_exactly_one_tier() {
     let members: BTreeMap<&str, BTreeSet<String>> =
         TIERS.iter().map(|t| (*t, tier_members(t))).collect();
     let suites = all_suites();
+    let cargo = include_str!("../Cargo.toml");
+    assert!(
+        cargo.lines().any(|line| line.trim() == "autotests = false"),
+        "Cargo.toml must set autotests = false so tests/*.rs build as one program"
+    );
+    let mut targets: BTreeMap<String, (String, bool)> = BTreeMap::new();
+    let mut current: Option<(String, String, bool)> = None;
+    let mut reason = false;
+    for line in cargo.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed.starts_with('#') {
+            if !trimmed.trim_start_matches('#').trim().is_empty() {
+                reason = true;
+            }
+            continue;
+        }
+        if trimmed.starts_with('[') {
+            if let Some((name, path, has_reason)) = current.take() {
+                if !name.is_empty() {
+                    targets.insert(name, (path, has_reason));
+                }
+            }
+            if trimmed == "[[test]]" {
+                current = Some((String::new(), String::new(), reason));
+            }
+            reason = false;
+            continue;
+        }
+        if let Some((name, path, _)) = current.as_mut() {
+            for (key, slot) in [("name", &mut *name), ("path", &mut *path)] {
+                if let Some(rest) = trimmed.strip_prefix(key) {
+                    if let Some(value) = rest.trim_start().strip_prefix('=') {
+                        *slot = value.trim().trim_matches('"').to_string();
+                    }
+                }
+            }
+        }
+        reason = false;
+    }
+    if let Some((name, path, has_reason)) = current.take() {
+        if !name.is_empty() {
+            targets.insert(name, (path, has_reason));
+        }
+    }
+    let (main_path, _) = targets
+        .remove("main")
+        .expect("Cargo.toml must declare the tests/main.rs test target");
+    assert_eq!(main_path, "tests/main.rs");
+    let exceptions: BTreeSet<String> = targets.keys().cloned().collect();
+    assert_eq!(
+        exceptions,
+        BTreeSet::from(["fuzz_decoders".to_string(), "realtime_bounds".to_string()]),
+        "only explicitly listed [[test]] exceptions may build separately"
+    );
+    for (name, (path, has_reason)) in &targets {
+        assert_eq!(path, &format!("tests/{name}.rs"));
+        assert!(
+            *has_reason,
+            "{name} is a [[test]] exception with no reason comment above it"
+        );
+    }
+
     let registered: BTreeSet<_> = include_str!("main.rs")
         .lines()
         .filter_map(|line| line.strip_prefix("    mod ")?.strip_suffix(';'))
         .map(str::to_string)
-        .chain(["fuzz_decoders".to_string(), "realtime_bounds".to_string()])
+        .chain(exceptions)
         .collect();
     assert_eq!(
         registered, suites,
