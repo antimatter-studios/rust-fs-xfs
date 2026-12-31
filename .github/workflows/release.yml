@@ -107,8 +107,9 @@ jobs:
   # and checks it, and runs the packaged tools' --version before anything
   # is attached; then one job attests every tarball and attaches them to
   # the release `publish` made. The linux-arm64 leg arrived in core v0.6.0
-  # (rust-fs-core#618); the pin below is v0.7.2. What the tarball
-  # ships is this repository's, declared in Cargo.toml under
+  # (rust-fs-core#618); the pin below is v0.8.0, which carries the draft
+  # release create and publish-last interface (rust-fs-core#674, #675).
+  # What the tarball ships is this repository's, declared in Cargo.toml under
   # [package.metadata.package-cli]. This repository used to carry its own
   # copy of all of it, and ten such copies had drifted
   # (antimatter-studios/rust-fs-core#193).
@@ -127,7 +128,7 @@ jobs:
       contents: write
       id-token: write
       attestations: write
-    uses: antimatter-studios/rust-fs-core/.github/workflows/release-cli.yml@f0d455ca5b064e7c329eef781f7fc11be81eb161 # latest
+    uses: antimatter-studios/rust-fs-core/.github/workflows/release-cli.yml@95594bd352781e0429f8bf0a969a9d3f6b7147be # latest
     with:
       core-ref: latest
       toolchain: 1.95.0
@@ -135,6 +136,11 @@ jobs:
       # tarballs (rust-fs-core#618); ci.yml's cli-windows jobs run the CLI
       # suite against the same two zips.
       windows: true
+      # The release is created as a draft with its .crate by `publish`
+      # (rust-fs-core#674, #675); release-cli's attach job refuses to publish
+      # it until it holds that crate and every tool, so it never becomes
+      # latest before the tools are attached.
+      crate: true
 
   publish-gate:
     needs: [verify-tag, ci]
@@ -242,25 +248,11 @@ jobs:
       # checksum crates.io records for this version, so the attestation
       # speaks for the crates.io download, not merely for a file that was
       # on this runner. The index can trail the upload by a few seconds.
+      # Core's script is the family's one copy (rust-fs-core#594); its
+      # release gate refuses a release job that carries this check inline.
       - name: the packaged crate is the one crates.io serves
         shell: bash
-        run: |
-          set -euo pipefail
-          name="$(grep -m1 '^name = ' Cargo.toml | sed 's/name = //; s/"//g')"
-          version="$(grep -m1 '^version = ' Cargo.toml | sed 's/version = //; s/"//g')"
-          crate="target/package/$name-$version.crate"
-          local_sum="$(sha256sum "$crate" | cut -d' ' -f1)"
-          remote_sum=""
-          for _ in 1 2 3 4 5 6 7 8 9 10; do
-            remote_sum="$(curl -sf "https://crates.io/api/v1/crates/$name/$version" \
-              -H 'User-Agent: release-workflow' | jq -r '.version.checksum')" && break
-            sleep 6
-          done
-          if [ "$local_sum" != "$remote_sum" ]; then
-            echo "::error::$crate is sha256 $local_sum but crates.io records ${remote_sum:-nothing} for $name $version; the file here is not the published one, so it is not attested"
-            exit 1
-          fi
-          echo "$crate is the crates.io download: sha256 $local_sum"
+        run: bash ../rust-fs-core/scripts/crate-is-on-crates-io.sh
 
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
@@ -276,7 +268,13 @@ jobs:
         with:
           tag: ${{ github.ref_name }}
           output-file: ${{ runner.temp }}/release-notes.md
-      - name: attach the crate to the GitHub release
+
+      # A DRAFT, SO ONLY release-cli PUBLISHES IT (rust-fs-core#674, #675).
+      # A public release is what an install from latest gets, so the release
+      # stays a draft until release-cli's attach job has uploaded every tool
+      # and checked the assets back from GitHub. `cli` passes `crate: true`,
+      # so that job refuses to publish until this crate is attached too.
+      - name: attach the crate to a draft GitHub release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -286,7 +284,8 @@ jobs:
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             gh release edit "$GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/release-notes.md"
           else
-            gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/release-notes.md"
+            gh release create "$GITHUB_REF_NAME" --draft --verify-tag \
+              --title "$GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/release-notes.md"
           fi
           gh release upload "$GITHUB_REF_NAME" target/package/*.crate --clobber
       - name: Memory the job held
