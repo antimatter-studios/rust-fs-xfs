@@ -13,6 +13,7 @@ import tempfile
 import yaml
 
 doc = yaml.safe_load(Path(sys.argv[1]).read_text())
+detach = yaml.safe_load(Path(sys.argv[1]).with_name("macos-detach.yml").read_text())
 events = doc.get("on", doc.get(True))
 assert {"pull_request", "merge_group", "workflow_dispatch"} <= set(events)
 assert not (events.get("pull_request") or {}).get("branches"), "all stack bases need PR checks"
@@ -48,7 +49,28 @@ assert set(jobs["ci-ok"]["needs"]) == set(jobs) - {"ci-ok"}
 
 scripts = jobs["scripts-darwin"]
 assert scripts["runs-on"] == "${{ needs.scripts-darwin-gate.outputs.runner }}"  # picked by the runner gate, as a macOS runner
-assert scripts["timeout-minutes"] <= 5
+# Owner decision on diskjockey#677, carried by #790: every macOS job allows
+# at least 120 minutes; a job with no timeout keeps GitHub's 360-minute default.
+macos_gates = {
+    name for name, job in jobs.items()
+    if any("runner-gate pick macos-" in step.get("run", "")
+           for step in job.get("steps", []))
+}
+def macos_job(job):
+    runs_on = str(job.get("runs-on", ""))
+    if runs_on.startswith("macos-"):
+        return True
+    return any(runs_on == "${{ needs.%s.outputs.runner }}" % gate
+               for gate in macos_gates)
+macos_jobs = {name: job for name, job in jobs.items() if macos_job(job)}
+assert {"scripts-darwin", "test-darwin"} <= set(macos_jobs), macos_jobs
+for name, job in macos_jobs.items():
+    assert job.get("timeout-minutes", 360) >= 120, (name, job.get("timeout-minutes"))
+detach_jobs = {name: job for name, job in detach["jobs"].items()
+               if str(job.get("runs-on", "")).startswith("macos-")}
+assert detach_jobs, "macos-detach.yml has no macOS job"
+for name, job in detach_jobs.items():
+    assert job.get("timeout-minutes", 360) >= 120, ("macos-detach", name, job.get("timeout-minutes"))
 scripts_needs = scripts.get("needs")
 scripts_needs = [scripts_needs] if isinstance(scripts_needs, str) else scripts_needs
 assert not without_guard(scripts.get("if")) and set(scripts_needs) == {"run-pipeline", "scripts-darwin-gate"}, "shell guards must run on every PR without fixtures"
